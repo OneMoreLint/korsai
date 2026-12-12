@@ -1,0 +1,9 @@
+[package]
+name = "clock"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
+
+[workspace]
