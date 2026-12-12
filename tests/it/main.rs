@@ -131,6 +131,11 @@ fn field_leak_shapes() {
         ),
         case("setter", None, &["field-leak setter::guard::MoveGuard::ticks"]),
         case(
+            "two_crates",
+            Some("getter_across"),
+            &["field-leak lib::versioned::Versioned::value"],
+        ),
+        case(
             "macros",
             None,
             &[
@@ -177,6 +182,8 @@ fn module_cycle() {
             &["module-cycle a::p,a::q", "module-cycle a::x,a::y"],
         ),
         case("two_crates", None, &[]),
+        case("two_crates", Some("foreign_impl"), &[]),
+        case("foreign_macro", None, &[]),
         case("clean", None, &[]),
     ]);
 }
@@ -243,6 +250,7 @@ fn shallow_module() {
         case("shallow", Some("some_free_functions"), store),
         case("shallow", Some("free_functions"), store),
         case("shallow", Some("deep"), &[]),
+        case("generic_bound", None, &["shallow-module rng"]),
     ]);
 }
 
