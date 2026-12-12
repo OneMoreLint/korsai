@@ -1,17 +1,17 @@
 [package]
-name = "onemorelint"
+name = "korsai"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Architecture lints for Rust workspaces, analyzed by rustc_driver"
-repository = "https://github.com/OneMoreLint/onemorelint-rs"
+description = "Deterministic Rust linter against AI slop — whole-workspace semantic analysis via rustc_driver"
+repository = "https://github.com/OneMoreLint/korsai"
 
 [[bin]]
-name = "onemorelint"
+name = "korsai"
 path = "src/main.rs"
 
 [[bin]]
-name = "onemorelint-driver"
+name = "korsai-driver"
 path = "src/driver/main.rs"
 
 [dependencies]

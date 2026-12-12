@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compare the finding keys of onemorelint and deslop-please on every fixture.
+"""Compare the finding keys of korsai and deslop-please on every fixture.
 
 Each fixture in tests/fixtures, and each variant in tests/variants/<fixture>/<variant>
 copied over it, is linted by both tools. The script prints the keys that only one
 tool reports and exits 1 when a difference is not listed in DELIBERATE.
-DESLOP_PLEASE names the deslop binary, ONEMORELINT the onemorelint one.
+DESLOP_PLEASE names the deslop binary, KORSAI the korsai one.
 """
 import json
 import os
@@ -15,9 +15,9 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DESLOP = os.environ.get("DESLOP_PLEASE", "deslop-please")
-ONEMORELINT = os.environ.get("ONEMORELINT", os.path.join(ROOT, "target", "release", "onemorelint"))
+KORSAI = os.environ.get("KORSAI", os.path.join(ROOT, "target", "release", "korsai"))
 
-# Differences that onemorelint makes on purpose: (keys only deslop reports, keys only onemorelint reports).
+# Differences that korsai makes on purpose: (keys only deslop reports, keys only korsai reports).
 DELIBERATE = {
     # A setter that only stores a parameter does not lend the field, unless a getter also reads it.
     "setter": ({"field-leak setter::guard::MoveGuard::pending_teleport"}, set()),
@@ -61,7 +61,7 @@ def main():
             if variant is not None:
                 shutil.copytree(os.path.join(ROOT, "tests", "variants", fixture, variant), workspace, dirs_exist_ok=True)
             theirs = keys([DESLOP, "--lang", "rust"], workspace)
-            ours = keys([ONEMORELINT], workspace)
+            ours = keys([KORSAI], workspace)
         expected = DELIBERATE.get(name, (set(), set()))
         found = (theirs - ours, ours - theirs)
         status = "same" if theirs == ours else "chosen" if found == expected else "DIFFER"
@@ -70,7 +70,7 @@ def main():
         for key in sorted(theirs - ours):
             print(f"         only deslop:      {key}")
         for key in sorted(ours - theirs):
-            print(f"         only onemorelint: {key}")
+            print(f"         only korsai: {key}")
     sys.exit(1 if differ else 0)
 
 

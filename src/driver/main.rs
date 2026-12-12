@@ -30,7 +30,7 @@ use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::Compiler;
 use rustc_middle::ty::TyCtxt;
 
-use onemorelint::wire::{TargetInfo, WorkspacePlan};
+use korsai::wire::{TargetInfo, WorkspacePlan};
 
 struct DefaultCallbacks;
 
@@ -46,7 +46,7 @@ impl Callbacks for ExtractCallbacks {
     fn after_analysis(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
         let facts = extract::extract(tcx, &self.plan, &self.target, self.is_test_harness);
         if let Err(error) = write_facts(&self.plan.facts_dir, &self.target, self.is_test_harness, &facts) {
-            eprintln!("onemorelint-driver: {error}");
+            eprintln!("korsai-driver: {error}");
         }
         Compilation::Continue
     }
@@ -82,7 +82,7 @@ fn load_context(args: &[String]) -> Option<(WorkspacePlan, TargetInfo, bool)> {
     if is_probe(args) {
         return None;
     }
-    let plan_path = std::env::var_os("ONEMORELINT_PLAN")?;
+    let plan_path = std::env::var_os("KORSAI_PLAN")?;
     let bytes = fs::read(&plan_path).ok()?;
     let plan: WorkspacePlan = serde_json::from_slice(&bytes).ok()?;
 
@@ -146,7 +146,7 @@ fn write_facts(
     facts_dir: &str,
     target: &TargetInfo,
     is_test_harness: bool,
-    facts: &onemorelint::wire::CrateFacts,
+    facts: &korsai::wire::CrateFacts,
 ) -> Result<(), String> {
     let mut hasher = DefaultHasher::new();
     target.package.hash(&mut hasher);

@@ -3,32 +3,35 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).peekable();
-    if args.peek().is_some_and(|arg| arg == "onemorelint") {
+    if args.peek().is_some_and(|arg| arg == "korsai") {
         args.next();
     }
-    let (request, configuration) = match onemorelint::parse(args) {
+    if args.peek().is_some_and(|arg| arg == "check") {
+        args.next();
+    }
+    let (request, configuration) = match korsai::parse(args) {
         Ok(parsed) => parsed,
         Err(error) => {
-            eprintln!("onemorelint: {error}\n\n{}", onemorelint::USAGE);
+            eprintln!("korsai: {error}\n\n{}", korsai::USAGE);
             return ExitCode::from(2);
         }
     };
     match request {
-        onemorelint::Request::Help => {
-            println!("{}", onemorelint::USAGE);
+        korsai::Request::Help => {
+            println!("{}", korsai::USAGE);
             ExitCode::SUCCESS
         }
-        onemorelint::Request::Version => {
-            println!("onemorelint {}", env!("CARGO_PKG_VERSION"));
+        korsai::Request::Version => {
+            println!("korsai {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        onemorelint::Request::Run => match onemorelint::run(&configuration) {
+        korsai::Request::Run => match korsai::run(&configuration) {
             Ok(diagnostics) => {
-                let rendered = onemorelint::render(&configuration, &diagnostics);
+                let rendered = korsai::render(&configuration, &diagnostics);
                 if let Err(error) = std::io::stdout().write_all(rendered.as_bytes())
                     && error.kind() != std::io::ErrorKind::BrokenPipe
                 {
-                    eprintln!("onemorelint: failed to write output: {error}");
+                    eprintln!("korsai: failed to write output: {error}");
                     return ExitCode::from(2);
                 }
                 if diagnostics.is_empty() {
@@ -38,7 +41,7 @@ fn main() -> ExitCode {
                 }
             }
             Err(error) => {
-                eprintln!("onemorelint: {error}");
+                eprintln!("korsai: {error}");
                 ExitCode::from(2)
             }
         },

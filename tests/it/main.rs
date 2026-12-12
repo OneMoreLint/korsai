@@ -3,9 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use onemorelint::{Configuration, run};
+use korsai::{Configuration, run};
 
-const _: &str = env!("CARGO_BIN_EXE_onemorelint-driver");
+const _: &str = env!("CARGO_BIN_EXE_korsai-driver");
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 

@@ -1,0 +1,182 @@
+<p align="center">
+  <img src="assets/banner.png" alt="korsai (釵) — Cut AI slop at the core." width="760" />
+</p>
+
+<p align="center">
+  <strong>Deterministic Rust linter against AI slop — whole-workspace semantic analysis via <code>rustc_driver</code> for coding agents and teams.</strong>
+</p>
+
+<p align="center">
+  <a href="#install--usage">Install &amp; Usage</a> &nbsp;·&nbsp;
+  <a href="#why-korsai">Why korsai?</a> &nbsp;·&nbsp;
+  <a href="#rules">Rules (12)</a> &nbsp;·&nbsp;
+  <a href="#using-with-coding-agents">Coding Agents</a> &nbsp;·&nbsp;
+  <a href="#benchmarks--corpus-validation">Benchmarks</a> &nbsp;·&nbsp;
+  <a href="#development">Development</a>
+</p>
+
+---
+
+Coding agents routinely write Rust that passes `cargo check`, Clippy, and unit tests while quietly accumulating structural slop: unwired subsystems kept alive only by tests or bare `#[allow(dead_code)]`, blocking filesystem/process calls buried inside `async fn` call chains, `Result<_, String>` leaking across crate boundaries, silently swallowed `Result` errors, single-implementation traits with no mocks, module cycles, leaked struct internals, and flaky test clocks.
+
+`korsai` catches that whole-workspace slop **deterministically** using a two-phase **`rustc_driver`** architecture — exact compiler types, full macro/trait resolution, zero LLM-as-a-judge, byte-identical output on every run.
+
+```text
+error[blocking-in-async]: async `claw_rag_service::search::query_index` transitively calls blocking operations: `std::fs::create_dir_all`
+  --> crates/claw-rag-service/src/search.rs:11:1
+  = note: call chain: claw_rag_service::search::query_index -> claw_rag_service::db::open_db
+  = note: crates/claw-rag-service/src/db.rs:34:1: `std::fs::create_dir_all`
+
+error[single-impl-trait]: trait `runtime::plugin_lifecycle::PluginLifecycle` has no production implementations
+  --> crates/runtime/src/plugin_lifecycle.rs:238:1
+  = note: remove the unused trait or wire an implementation
+
+error[unwired-code]: `runtime::session_settings::SettingApplicator::apply_global` is only referenced from tests (11 test references)
+  --> crates/runtime/src/session_settings.rs:282:1
+
+korsai: 3 errors
+```
+
+---
+
+## Install & Usage
+
+### 1. Install with Cargo
+
+`korsai-driver` hooks directly into `rustc` (`#![feature(rustc_private)]`). Building requires a nightly toolchain with `rustc-dev` and `llvm-tools-preview` — [`rust-toolchain.toml`](rust-toolchain.toml) configures `rustup` automatically:
+
+```bash
+git clone https://github.com/OneMoreLint/korsai.git
+cd korsai
+cargo install --path .
+```
+
+> Your **target workspaces** do **not** need nightly or any `Cargo.toml` changes — `korsai` analyzes any stable Rust workspace in its own isolated cache directory (`target/korsai`).
+
+### 2. Common commands
+
+Point `korsai` at any Cargo workspace (defaults to `.`):
+
+```bash
+# Lint the current workspace
+korsai check
+
+# Or run as a Cargo subcommand
+cargo korsai
+
+# Lint a specific workspace
+korsai check path/to/workspace
+
+# Skip specific rules
+korsai check . --ignore silent-error,long-file
+
+# Enable features or pick a target triple
+korsai check . --all-features
+korsai check . -F serde,tokio --target x86_64-unknown-linux-gnu
+
+# Machine-readable JSON output
+korsai check . --json
+```
+
+`korsai` exits with **`0`** when clean, **`1`** when findings are reported, and **`2`** on build or CLI errors — ready for CI and coding-agent verification loops out of the box.
+
+---
+
+## Why *korsai*?
+
+**korsai** (*釵*) — **kor** (core) + **rs** (Rust) + **sai** (steel twin-pronged blade) + **ai** (cuts AI slop at the core). It is the Rust sibling of [`tsuka`](https://github.com/OneMoreLint/tsuka) (our TypeScript linter in the [`OneMoreLint`](https://github.com/OneMoreLint) family).
+
+Good Rust workspaces have deep crates, tight encapsulation, explicit error handling, and clean async boundaries. Under fast iteration and coding agents, workspaces rot from the inside even when every crate compiles cleanly:
+
+- dead subsystems tested in isolation and never wired into production,
+- `std::fs::*` or synchronous I/O called directly or transitively from `async fn`,
+- internal `pub fn -> Result<_, String>` erasing structured error types,
+- traits invented for a single concrete struct with zero test doubles,
+- errors silently discarded with `let _ = ...` or `.unwrap_or_default()`,
+- circular module dependencies and leaked private fields.
+
+### How it fits your stack
+
+| Tool | What it owns |
+|---|---|
+| **`rustc`** | Soundness, borrow checking, local unused warnings |
+| **Clippy** | Per-crate idioms, style, and local correctness lints |
+| **`cargo-machete` / `cargo-shear`** | Unused `Cargo.toml` dependencies |
+| **`korsai`** | Whole-workspace architecture, cross-crate dead/unwired code, transitive blocking in async, stringly/silent errors, single-impl traits, state leaks, and flaky test clocks |
+
+### Architecture (two-phase `rustc_driver`)
+
+1. **Phase 1 — Per-crate extraction (`korsai-driver`)**: Invoked via `RUSTC_WORKSPACE_WRAPPER` during `cargo check --workspace --all-targets --keep-going --target-dir target/korsai`. External crates.io dependencies compile normally and stay cached; workspace crates emit resolved semantic facts from `TyCtxt` / HIR to `target/korsai/facts/`.
+2. **Phase 2 — Whole-workspace analysis (`korsai`)**: Merges all crate facts (including production vs `--test` diffs) into a unified workspace graph and runs all 12 rules across crate boundaries.
+
+---
+
+## Rules
+
+All 12 rules were tuned and validated across **12 real-world Rust repositories** (7 hand-crafted reference codebases alongside 5 large AI-generated codebases).
+
+| Category | Rule | What it catches |
+|---|---|---|
+| **Error discipline** | `silent-error` | Production code that silently discards `Result` values (`let _ = <Result>`, `.ok();`, `.unwrap_or[_default]()`, `.unwrap_or_else(\|_\| ...)`, `Err(_) => {}`). |
+| | `stringly-error` | Public functions and `async fn`s (including through type aliases) returning `Result<_, String>`, `Result<_, &str>`, or `Result<_, Cow<str>>`. |
+| **Async safety** | `blocking-in-async` | Blocking stdlib calls (`std::fs::*`, `std::thread::sleep`, `Command::output/status`, `TcpStream::connect`, etc.) called directly or **transitively** (cross-crate BFS up to depth 4) from `async fn` / `async {}` without `spawn_blocking` / `thread::spawn`. |
+| **Dead & hollow layers** | `unwired-code` | Production functions, types, and constants with zero production callers (test-only code, bare `#[allow(dead_code)]`, or unwired `pub` items in binaries and `publish = false` crates). |
+| | `single-impl-trait` | Internal or non-publishable traits with 0 production implementations, or 1 production implementation and 0 test doubles. |
+| | `shallow-module` | Modules that re-expose a large fraction of their internals instead of hiding complexity behind a narrow interface. |
+| **Architecture & state** | `module-cycle` | Circular dependencies between sibling modules within a package. |
+| | `tangle` | Strongly connected cycles of tightly coupled types/functions spanning modules or exceeding complexity bounds. |
+| | `field-leak` | Struct internals mutated or leaked outside their owning type (directly or through mutating accessors). |
+| **Layout** | `wide-directory` | Directories with more than 15 source files/subdirectories (excluding pure test/bench files). |
+| | `long-file` | Non-generated production files exceeding 2,000 non-doc, non-test lines. |
+| **Tests** | `time-in-test` | Tests relying on real wall-clock sleeps or elapsed-time measurements without fake/paused clocks (`tokio::time::pause` / `start_paused = true`). |
+
+<details>
+<summary><strong>When rules stay silent (built-in noise guards)</strong></summary>
+
+- **Publishable libraries:** Reachable public APIs (`effective_visibilities.is_reachable`) in publishable library crates are exempt from closed-world checks (`unwired-code`, `single-impl-trait`).
+- **Generated & macro code:** Files marked `@generated` / `do not edit`, external bang-macro items (`peg::parser!`, `thread_local!`), `#[derive(...)]` impls, and `macro_rules!`-expanded items are handled safely — references from `#[derive(Parser)]`, `#[derive(Deserialize)]`, `peg::parser!`, and `thread_local!` still count as live production uses for `unwired-code`.
+- **`unwired-code`:** Respects `#[allow(dead_code, reason = "...")]`, `#[cfg(...)]`-gated items, leading `_`-prefixed compile-time assertions, FFI/entry points (`main`, `extern "C"`, `#[no_mangle]`, `#[wasm_bindgen]`, proc macros), and trait impls.
+- **`silent-error`:** Ignores `Drop` impls, tests, `saturating_*` methods, `Infallible`, `fmt::Error`, `TryFromIntError`, `StripPrefixError`, `VarError`, `AccessError` (`LocalKey::try_with`), `SendError`/`TrySendError`, `binary_search`/`compare_exchange` primitive `Err`, `available_parallelism()`, `canonicalize()`, `metadata()`, `flush()`/`stdout`/`stderr`, and `serde_json::to_string*(&Value)`.
+- **`blocking-in-async`:** Respects offloading via `tokio::task::spawn_blocking`, `Handle::spawn_blocking`, `async_std::task::spawn_blocking`, `std::thread::spawn`, and `rayon::spawn` (including transitive calls inside offloaded closures).
+- **`field-leak`:** Ignores `#[derive(clap::Parser/Args/Subcommand)]` CLI DTOs, consuming builders (`mut self -> Self`), scalar/fieldless enums, `Option<Scalar>`, derived impls, and standard `get_mut()`/`into_inner()` adapters.
+- **`long-file`:** Excludes `///` / `//!` doc-comment lines, top-level inline `#[cfg(test)]` modules, pure test/bench files, and generated files.
+- **`time-in-test`:** Ignores zero-duration yields (`Duration::ZERO`), paused Tokio clocks, and single deterministic `Instant::now()` anchors with no `sleep` and no `.elapsed()`.
+
+</details>
+
+---
+
+## Using with coding agents
+
+Drop this line into your `AGENTS.md` or `CLAUDE.md` so agents verify whole-workspace architecture right after `cargo test`:
+
+```markdown
+After Rust changes, run `korsai check` and fix all architectural and anti-slop findings.
+```
+
+---
+
+## Benchmarks & Corpus Validation
+
+Validated across **12 real-world Rust repositories** — 7 hand-written reference projects (~180 KLOC: `anyhow`, `bytes`, `serde_json`, `fd`, `ripgrep`, `jiff`, `jrsonnet`) vs 5 AI-generated codebases (`StartripAI_claw_code`, `wulawulu_learn-claude-code-rs`, `srothgan_claude-code-rust`, `ultraworkers_claw-code`, `2AMLogic_vibesql`):
+
+| Corpus | Repositories | Architectural (7 rules) | Anti-slop (5 rules) | `blocking-in-async` | `single-impl-trait` | `stringly-error` | `unwired-code` | `silent-error` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Reference (GOLD)** | 7 (~180 KLOC) | 66 | **24** | **0** | **0** | **1** | **10** | **13** |
+| **AI-generated (SLOP)** | 5 | 510 | **1,138** | **71** | **4** | **130** | **513** | **420** |
+
+- **47.4× signal separation** on the 5 anti-slop rules (**24** findings across 7 gold-standard libraries vs **1,138** across 5 AI-generated repos).
+- **0 false positives** across all 7 reference repos for `blocking-in-async`, `single-impl-trait`, and `unwired-code` (`anyhow`: 0, `bytes`: 0, `fd`: 0, `jiff` 70 KLOC: 1 true dead helper, `jrsonnet`: 5/5 true dead `#[allow(dead_code)]` items).
+- **Incremental speed:** `fd` 0.6s, `anyhow` 0.9s, `serde_json` 1.4s, `ripgrep` 2.4s, `jrsonnet` 4.9s, `jiff` 8.3s.
+
+---
+
+## Development
+
+`korsai` dogfoods itself (`korsai check .` must output `korsai: ok`) with `unsafe_code = "forbid"` and pedantic Clippy:
+
+```bash
+cargo clippy --all-targets -- -D warnings -W clippy::pedantic
+cargo test
+cargo run --release --bin korsai -- check .
+```

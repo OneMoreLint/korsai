@@ -14,7 +14,7 @@ pub use diagnostic::{Diagnostic, Error, Lint, Location};
 ///
 /// # Errors
 ///
-/// Returns an error when Cargo or `onemorelint-driver` cannot analyze the workspace.
+/// Returns an error when Cargo or `korsai-driver` cannot analyze the workspace.
 pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
     let program = facts::analyze(configuration)?;
     let mut diagnostics = lints::check(&program);

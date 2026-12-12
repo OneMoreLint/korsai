@@ -13,7 +13,7 @@ use rustc_hir::{
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, FileName, MacroKind, Span};
 
-use onemorelint::wire::{
+use korsai::wire::{
     CanonicalKey, CrateFacts, RawAccessor, RawBlockingCall, RawClock, RawFile, RawForwarder,
     RawItem, RawModule, RawRef, RawSwallowedError, RawTraitImpl, RawTraitInfo, Role, TargetInfo,
     WireAccess, WireFieldFacts, WireItemKind, WorkspacePlan,

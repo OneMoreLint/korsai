@@ -1,6 +1,6 @@
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 
-use onemorelint::wire::WireShape;
+use korsai::wire::WireShape;
 
 const SCALAR_NAMES: [&str; 16] = [
     "bool", "char", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "isize",

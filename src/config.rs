@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::diagnostic::{Error, Lint};
 
-pub const USAGE: &str = "usage: onemorelint [<workspace>] [--target <triple>] [-F, --features <features>]
+pub const USAGE: &str = "usage: korsai [check] [<workspace>] [--target <triple>] [-F, --features <features>]
        [--all-features] [--no-default-features] [--ignore <lint>] [--json]
 
 Runs the architecture and anti-slop lints (module-cycle, tangle, field-leak,

@@ -4,7 +4,7 @@ use rustc_hir::def::{CtorOf, DefKind};
 use rustc_hir::def_id::DefId;
 use rustc_middle::ty::{self, TyCtxt};
 
-use onemorelint::wire::{CanonicalKey, WireItemKind, WorkspacePlan};
+use korsai::wire::{CanonicalKey, WireItemKind, WorkspacePlan};
 
 use super::types;
 

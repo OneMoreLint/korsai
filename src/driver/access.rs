@@ -6,7 +6,7 @@ use rustc_hir::{
 };
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 
-use onemorelint::wire::WireAccess;
+use korsai::wire::WireAccess;
 
 const COPIES: [&str; 5] = ["clone", "cloned", "copied", "to_owned", "load"];
 

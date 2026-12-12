@@ -9,7 +9,7 @@ use rustc_hir::{
 };
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 
-use onemorelint::wire::{CanonicalKey, RawAccessor, RawForwarder, WireAccess, WireItemKind, WireShape};
+use korsai::wire::{CanonicalKey, RawAccessor, RawForwarder, WireAccess, WireItemKind, WireShape};
 
 use super::access::{self, Assignment};
 use super::keys::KeyBuilder;

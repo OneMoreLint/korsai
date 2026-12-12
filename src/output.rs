@@ -17,9 +17,9 @@ pub fn text(diagnostics: &[Diagnostic]) -> String {
         out.push('\n');
     }
     if diagnostics.is_empty() {
-        out.push_str("onemorelint: ok\n");
+        out.push_str("korsai: ok\n");
     } else {
-        let _ = writeln!(out, "onemorelint: {} errors", diagnostics.len());
+        let _ = writeln!(out, "korsai: {} errors", diagnostics.len());
     }
     out
 }

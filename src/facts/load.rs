@@ -10,7 +10,7 @@ use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::wire::{CrateFacts, PackageInfo, Role, TargetInfo, WorkspacePlan};
 
-const SYSROOT: &str = env!("ONEMORELINT_SYSROOT");
+const SYSROOT: &str = env!("KORSAI_SYSROOT");
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -98,7 +98,7 @@ pub fn load(configuration: &Configuration) -> Result<(Vec<CrateFacts>, HashSet<S
         }
     }
 
-    let target_dir = workspace_root.join("target").join("onemorelint");
+    let target_dir = workspace_root.join("target").join("korsai");
     let config_hash = fingerprint(configuration);
     let facts_dir = target_dir.join("facts").join(format!("{config_hash:016x}"));
     fs::create_dir_all(&facts_dir)
@@ -179,14 +179,14 @@ fn invalidate_if_driver_changed(
         return;
     }
     // Remove stale fact JSON files and clean only workspace member packages so
-    // external crates.io dependencies stay cached in `target/onemorelint`.
+    // external crates.io dependencies stay cached in `target/korsai`.
     if let Ok(entries) = fs::read_dir(facts_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json")
                 && let Err(err) = fs::remove_file(&path)
             {
-                eprintln!("onemorelint: failed to remove stale facts `{}`: {err}", path.display());
+                eprintln!("korsai: failed to remove stale facts `{}`: {err}", path.display());
             }
         }
     }
@@ -198,7 +198,7 @@ fn invalidate_if_driver_changed(
                 "Signature: 8a477f597d28d172789f06886806bc55\n",
             )
         {
-            eprintln!("onemorelint: failed to write CACHEDIR.TAG: {err}");
+            eprintln!("korsai: failed to write CACHEDIR.TAG: {err}");
         }
         let mut cmd = Command::new(cargo_bin);
         cmd.current_dir(workspace_root)
@@ -212,11 +212,11 @@ fn invalidate_if_driver_changed(
             cmd.arg("-p").arg(pkg_name);
         }
         if let Err(err) = cmd.output() {
-            eprintln!("onemorelint: failed to clean workspace cache: {err}");
+            eprintln!("korsai: failed to clean workspace cache: {err}");
         }
     }
     if let Err(err) = fs::write(&stamp_path, stamp) {
-        eprintln!("onemorelint: failed to write driver stamp: {err}");
+        eprintln!("korsai: failed to write driver stamp: {err}");
     }
 }
 
@@ -287,7 +287,7 @@ fn run_cargo_check(
     cmd.env("RUSTC", rustc_bin)
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", driver_bin)
-        .env("ONEMORELINT_PLAN", plan_path)
+        .env("KORSAI_PLAN", plan_path)
         .env("CARGO_TERM_COLOR", "never");
 
     apply_library_path(&mut cmd);
@@ -339,7 +339,7 @@ fn read_facts(facts_dir: &Path, plan: &WorkspacePlan) -> Result<Vec<CrateFacts>,
     }
     if crates.is_empty() && !plan.targets.is_empty() {
         return Err(
-            "onemorelint-driver produced no crate facts; try removing target/onemorelint and re-running"
+            "korsai-driver produced no crate facts; try removing target/korsai and re-running"
                 .to_owned(),
         );
     }
@@ -347,15 +347,15 @@ fn read_facts(facts_dir: &Path, plan: &WorkspacePlan) -> Result<Vec<CrateFacts>,
 }
 
 fn find_driver() -> Result<PathBuf, String> {
-    if let Ok(explicit) = std::env::var("ONEMORELINT_DRIVER")
+    if let Ok(explicit) = std::env::var("KORSAI_DRIVER")
         && !explicit.is_empty()
     {
         return Ok(PathBuf::from(explicit));
     }
     let name = if cfg!(windows) {
-        "onemorelint-driver.exe"
+        "korsai-driver.exe"
     } else {
-        "onemorelint-driver"
+        "korsai-driver"
     };
     if let Ok(exe) = std::env::current_exe() {
         for dir in exe.ancestors().skip(1).take(6) {
@@ -366,7 +366,7 @@ fn find_driver() -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "could not locate `{name}` next to the `onemorelint` executable (set ONEMORELINT_DRIVER to override)"
+        "could not locate `{name}` next to the `korsai` executable (set KORSAI_DRIVER to override)"
     ))
 }
 
