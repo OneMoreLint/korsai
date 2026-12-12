@@ -1,0 +1,246 @@
+use rustc_hir::def::DefKind;
+use rustc_hir::def_id::DefId;
+use rustc_hir::{
+    self as hir, BindingMode, ByRef, Expr, ExprKind, HirId, MatchSource, Mutability, Node, Pat,
+    PatKind, UnOp,
+};
+use rustc_middle::ty::{self, TyCtxt, TypeckResults};
+
+use onemorelint::wire::WireAccess;
+
+const COPIES: [&str; 5] = ["clone", "cloned", "copied", "to_owned", "load"];
+
+const BORROWS: [&str; 8] = [
+    "as_bytes",
+    "as_deref",
+    "as_path",
+    "as_ref",
+    "as_slice",
+    "as_str",
+    "borrow",
+    "deref",
+];
+
+const MUTATES: [&str; 24] = [
+    "append",
+    "clear",
+    "dedup",
+    "drain",
+    "extend",
+    "extend_from_slice",
+    "fill",
+    "insert",
+    "pop",
+    "push",
+    "remove",
+    "resize",
+    "retain",
+    "reverse",
+    "rotate_left",
+    "rotate_right",
+    "set",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "splice",
+    "split_off",
+    "swap",
+    "swap_remove",
+];
+
+pub fn method_takes_mut_self(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    if !matches!(tcx.def_kind(def_id), DefKind::AssocFn) {
+        return false;
+    }
+    let sig = tcx
+        .fn_sig(def_id)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder();
+    matches!(
+        sig.inputs().first().map(|ty| ty.kind()),
+        Some(ty::Ref(_, _, mutbl)) if mutbl.is_mut()
+    )
+}
+
+pub fn method_call(
+    tcx: TyCtxt<'_>,
+    def_id: Option<DefId>,
+    name: &str,
+    arguments: usize,
+) -> WireAccess {
+    if def_id.is_some_and(|did| method_takes_mut_self(tcx, did)) {
+        return WireAccess::Work;
+    }
+    if COPIES.contains(&name) || (arguments == 0 && name == "get") {
+        WireAccess::CopyOrRead
+    } else if BORROWS.contains(&name) {
+        WireAccess::SharedBorrow
+    } else if MUTATES.contains(&name) {
+        WireAccess::Work
+    } else {
+        WireAccess::MethodCall
+    }
+}
+
+pub fn pattern_field(pat: &Pat<'_>) -> WireAccess {
+    match pat.kind {
+        PatKind::Binding(BindingMode(ByRef::Yes(_, Mutability::Mut), _), ..) => WireAccess::Work,
+        _ => WireAccess::SharedBorrow,
+    }
+}
+
+pub fn is_try_or_await_match(expr: &Expr<'_>) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Match(_, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar)
+    )
+}
+
+/// Walks up the HIR parent chain from `start`, collecting enclosing place expressions.
+/// Handles `?` and `.await` desugars transparently.
+pub fn places(tcx: TyCtxt<'_>, start: HirId, through_borrows: bool) -> Vec<HirId> {
+    let mut chain = vec![start];
+    let mut at = start;
+    while let Some(parent_expr) = enclosing_expr(tcx, at) {
+        let (steps, new_at) = step_projection(tcx, parent_expr, at, through_borrows);
+        if !steps {
+            break;
+        }
+        chain.push(new_at);
+        at = new_at;
+    }
+    chain
+}
+
+fn enclosing_expr(tcx: TyCtxt<'_>, id: HirId) -> Option<&Expr<'_>> {
+    match tcx.parent_hir_node(id) {
+        Node::Expr(expr) => Some(expr),
+        _ => None,
+    }
+}
+
+/// Checks if `parent` is a place projection (or try/await desugar wrapper) around `child`.
+/// For `x?` and `x.await`, the desugar wraps `x` inside `Call(branch/into_future, [x])`
+/// which is the scrutinee of `Match(..., TryDesugar/AwaitDesugar)`.
+fn step_projection<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    parent: &'tcx Expr<'tcx>,
+    child: HirId,
+    through_borrows: bool,
+) -> (bool, HirId) {
+    match parent.kind {
+        ExprKind::Field(base, _) if base.hir_id == child => (true, parent.hir_id),
+        ExprKind::Index(base, _, _) if base.hir_id == child => (true, parent.hir_id),
+        ExprKind::Unary(UnOp::Deref, inner) if inner.hir_id == child => (true, parent.hir_id),
+        ExprKind::DropTemps(inner) if inner.hir_id == child => (true, parent.hir_id),
+        ExprKind::AddrOf(_, _, inner) if through_borrows && inner.hir_id == child => {
+            (true, parent.hir_id)
+        }
+        ExprKind::Call(_, [arg]) if arg.hir_id == child => {
+            // Check if this Call is the synthetic branch/into_future inside `?` or `.await`.
+            if let Some(grandparent) = enclosing_expr(tcx, parent.hir_id)
+                && is_try_or_await_match(grandparent)
+            {
+                return (true, grandparent.hir_id);
+            }
+            (false, parent.hir_id)
+        }
+        ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar)
+            if scrutinee.hir_id == child =>
+        {
+            (true, parent.hir_id)
+        }
+        _ => (false, parent.hir_id),
+    }
+}
+
+pub enum Assignment<'tcx> {
+    Plain(&'tcx Expr<'tcx>),
+    Compound,
+}
+
+pub fn assignment(tcx: TyCtxt<'_>, start: HirId) -> Option<Assignment<'_>> {
+    let top = *places(tcx, start, false).last()?;
+    let parent = enclosing_expr(tcx, top)?;
+    match parent.kind {
+        ExprKind::Assign(lhs, rhs, _) if lhs.hir_id == top => Some(Assignment::Plain(rhs)),
+        ExprKind::AssignOp(_, lhs, _) if lhs.hir_id == top => Some(Assignment::Compound),
+        _ => None,
+    }
+}
+
+pub fn reaches_inside(tcx: TyCtxt<'_>, start: HirId) -> bool {
+    places(tcx, start, true)
+        .iter()
+        .skip(1)
+        .any(|&id| match tcx.hir_node(id) {
+            Node::Expr(expr) => match expr.kind {
+                ExprKind::Index(..) => true,
+                ExprKind::Field(..) => !is_called(tcx, id),
+                _ => false,
+            },
+            _ => false,
+        })
+}
+
+fn is_called(tcx: TyCtxt<'_>, id: HirId) -> bool {
+    enclosing_expr(tcx, id)
+        .is_some_and(|parent| matches!(parent.kind, ExprKind::Call(callee, _) if callee.hir_id == id))
+}
+
+pub fn place<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: Option<&TypeckResults<'tcx>>,
+    start: HirId,
+) -> Option<WireAccess> {
+    if assignment(tcx, start).is_some() {
+        return Some(WireAccess::Work);
+    }
+    let mut indexed = false;
+    for id in places(tcx, start, false) {
+        if let Node::Expr(expr) = tcx.hir_node(id) {
+            indexed |= matches!(expr.kind, ExprKind::Index(..));
+        }
+        let Some(parent) = enclosing_expr(tcx, id) else {
+            break;
+        };
+        match parent.kind {
+            ExprKind::AddrOf(kind, mutbl, inner) if inner.hir_id == id => {
+                let writes = mutbl.is_mut() || matches!(kind, hir::BorrowKind::Raw);
+                return Some(if writes {
+                    WireAccess::Work
+                } else {
+                    WireAccess::SharedBorrow
+                });
+            }
+            ExprKind::MethodCall(segment, receiver, args, _)
+                if !indexed && receiver.hir_id == id =>
+            {
+                let did = typeck.and_then(|t| t.type_dependent_def_id(parent.hir_id));
+                return Some(method_call(tcx, did, segment.ident.as_str(), args.len()));
+            }
+            _ => {}
+        }
+    }
+    indexed.then_some(WireAccess::Work)
+}
+
+pub fn result<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: Option<&TypeckResults<'tcx>>,
+    call_id: HirId,
+) -> WireAccess {
+    place(tcx, typeck, call_id).unwrap_or_else(|| {
+        let reads = enclosing_expr(tcx, call_id).is_some_and(|parent| match parent.kind {
+            ExprKind::Field(base, _) => base.hir_id == call_id,
+            ExprKind::Unary(UnOp::Deref, inner) => inner.hir_id == call_id,
+            _ => false,
+        });
+        if reads {
+            WireAccess::CopyOrRead
+        } else {
+            WireAccess::SharedBorrow
+        }
+    })
+}

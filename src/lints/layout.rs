@@ -12,11 +12,11 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics: Vec<Diagnostic> = program
         .files
         .iter()
-        .filter(|file| file.lines > MOST_LINES)
+        .filter(|file| !file.test && !file.generated && file.prod_lines > MOST_LINES)
         .map(long_file)
         .collect();
     let mut directories: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for file in &program.files {
+    for file in program.files.iter().filter(|file| !file.test) {
         for (directory, member) in holders(&file.path) {
             directories.entry(directory).or_default().insert(member);
         }
@@ -50,7 +50,7 @@ fn long_file(file: &File) -> Diagnostic {
         key: file.path.clone(),
         message: format!(
             "`{}` is long: it has {} lines, more than {MOST_LINES}",
-            file.path, file.lines
+            file.path, file.prod_lines
         ),
         location: Some(Location {
             file: file.path.clone(),

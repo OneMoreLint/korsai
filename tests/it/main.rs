@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use onemorelint::{Configuration, run};
 
+const _: &str = env!("CARGO_BIN_EXE_onemorelint-driver");
+
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Case<'a> {
@@ -286,7 +288,8 @@ fn layout(modules: usize, lines: usize) -> BTreeSet<String> {
     for at in 0..modules {
         fs::write(src.join(format!("m{at:02}.rs")), "pub fn f() {}\n").unwrap();
     }
-    fs::write(src.join("m00.rs"), "pub fn f() {}\n".repeat(lines)).unwrap();
+    let long_file = format!("pub fn f() {{}}\n{}", "// pad\n".repeat(lines.saturating_sub(1)));
+    fs::write(src.join("m00.rs"), long_file).unwrap();
     keys(root)
         .into_iter()
         .filter(|key| key.starts_with("wide-directory") || key.starts_with("long-file"))
@@ -299,5 +302,445 @@ fn wide_directory_and_long_file_limits() {
     assert_eq!(
         layout(15, 2_001),
         BTreeSet::from(["long-file src/m00.rs".to_owned(), "wide-directory src/".to_owned()])
+    );
+}
+
+#[test]
+fn derived_impls_do_not_trigger_field_leak() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod data;\npub mod user;\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("data.rs"),
+        "#[derive(Debug, Clone)]\npub struct Config {\n    pub items: Vec<u32>,\n    secret: u64,\n}\n\npub fn make() -> Config {\n    Config { items: Vec::new(), secret: 1 }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("user.rs"),
+        "use crate::data::Config;\n\npub fn push(cfg: &mut Config, value: u32) {\n    cfg.items.push(value);\n}\n",
+    )
+    .unwrap();
+    assert_eq!(keys(root), BTreeSet::new());
+}
+
+#[test]
+fn time_in_unit_test_helper() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        "use std::time::{Duration, Instant};\n\npub fn prod_now() -> Instant {\n    Instant::now()\n}\n\n#[cfg(test)]\nmod tests {\n    use super::{Duration, Instant};\n\n    fn helper() -> Duration {\n        Instant::now().elapsed()\n    }\n\n    #[test]\n    fn checks() {\n        let _ = helper();\n    }\n\n    #[test]\n    fn deterministic_anchor_is_allowed() {\n        let base = Instant::now();\n        let _ = base + Duration::from_secs(1);\n    }\n}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        keys(root),
+        BTreeSet::from(["time-in-test clean::tests::helper".to_owned()])
+    );
+}
+
+#[test]
+fn incremental_rerun_updates_diagnostics() {
+    let root = workspace("module_cycle", None);
+    assert_eq!(
+        keys(root.clone()),
+        BTreeSet::from(["module-cycle net::kinds,net::socket".to_owned()])
+    );
+    let moved = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants/module_cycle/moved/src");
+    for file in ["kinds.rs", "socket.rs"] {
+        let content = fs::read(moved.join(file)).unwrap();
+        fs::write(root.join("src").join(file), content).unwrap();
+    }
+    assert_eq!(keys(root), BTreeSet::new());
+}
+
+#[test]
+fn consuming_builder_and_scalar_enums_do_not_false_positive() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(src.join("lib.rs"), "pub mod client;\npub mod user;\n").unwrap();
+    fs::write(
+        src.join("client.rs"),
+        "#[derive(Clone, Copy)]\npub enum Level { Ok, Fail }\nimpl Level { pub fn is_fail(self) -> bool { matches!(self, Level::Fail) } }\n\npub struct Client {\n    pub level: Level,\n    pub fresh: Option<bool>,\n    pub items: Option<Vec<u32>>,\n    cache: Option<Vec<String>>,\n    marker: (),\n    secret: u64,\n}\n\nimpl Client {\n    pub fn new() -> Self {\n        Self { level: Level::Ok, fresh: Some(true), items: Some(Vec::new()), cache: None, marker: (), secret: 1 }\n    }\n    pub fn with_cache(mut self, cache: Vec<String>) -> Self {\n        self.cache = Some(cache);\n        self\n    }\n    pub fn cache(&self) -> Option<&Vec<String>> {\n        self.cache.as_ref()\n    }\n    pub fn ready(&self) -> bool {\n        self.secret > 0\n    }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("user.rs"),
+        "use crate::client::Client;\n\npub fn use_client() -> (bool, bool, Option<Vec<u32>>) {\n    let mut c = Client::new().with_cache(vec![String::from(\"a\")]);\n    let fail = c.level.is_fail();\n    let fresh = c.fresh.map(|b| !b).unwrap_or(false);\n    let taken = c.items.take();\n    (fail, fresh, taken)\n}\n",
+    )
+    .unwrap();
+    // `level.is_fail()`, `fresh.map(...)`, and consuming builder `with_cache(mut self)`
+    // must NOT false-positive, while `c.items.take()` (&mut self) MUST still be caught!
+    assert_eq!(
+        keys(root),
+        BTreeSet::from(["field-leak clean::client::Client::items".to_owned()])
+    );
+}
+
+#[test]
+fn long_file_ignores_inline_cfg_test_and_generated_files() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(src.join("lib.rs"), "pub mod prod_with_tests;\npub mod gen_file;\n").unwrap();
+    let prod_with_tests = format!(
+        "pub fn ok() -> u32 {{ 1 }}\n\n#[cfg(test)]\nmod tests {{\n{}\n    #[test]\n    fn runs() {{ assert_eq!(super::ok(), 1); }}\n}}\n",
+        "    // test pad\n".repeat(2_100)
+    );
+    fs::write(src.join("prod_with_tests.rs"), prod_with_tests).unwrap();
+    let gen_file = format!(
+        "//! This is a generated file, please do not edit manually.\npub fn generated() -> u32 {{ 2 }}\n{}",
+        "// gen pad\n".repeat(2_100)
+    );
+    fs::write(src.join("gen_file.rs"), gen_file).unwrap();
+    let doc_heavy = format!("{}pub fn documented() -> u32 {{ 3 }}\n", "/// doc line\n".repeat(2_100));
+    fs::write(src.join("doc_heavy.rs"), doc_heavy).unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod prod_with_tests;\npub mod gen_file;\npub mod doc_heavy;\n",
+    )
+    .unwrap();
+    assert_eq!(keys(root), BTreeSet::new());
+}
+
+#[test]
+fn silent_error_catches_swallowed_results_and_ignores_benign_cases() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        r#"use std::fmt::Write as _;
+
+pub struct MyErr;
+
+fn fallible() -> Result<u32, MyErr> {
+    Ok(1)
+}
+
+pub fn swallows_let() {
+    let _ = fallible();
+}
+
+pub fn swallows_ok() {
+    fallible().ok();
+}
+
+pub fn swallows_unwrap_or_default() -> u32 {
+    fallible().unwrap_or_default()
+}
+
+pub fn swallows_unwrap_or_else() -> u32 {
+    fallible().unwrap_or_else(|_| 0)
+}
+
+pub fn swallows_match() {
+    match fallible() {
+        Ok(_) => {}
+        Err(_) => {}
+    }
+}
+
+pub fn benign_cases(n: u64, opt: Option<u32>, xs: &[u32]) -> (u32, u32, usize, String, usize) {
+    let clamped = u32::try_from(n).unwrap_or(u32::MAX);
+    let from_opt = opt.unwrap_or_default();
+    let idx = xs.binary_search(&1).unwrap_or(0);
+    let mut s = String::new();
+    let _ = s.write_str("ok");
+    let threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    let (tx, _rx) = std::sync::mpsc::channel::<u32>();
+    let _ = tx.send(1);
+    (clamped, from_opt, idx, s, threads)
+}
+
+pub fn saturating_add_example() -> u32 {
+    fallible().unwrap_or_else(|_| u32::MAX)
+}
+
+pub struct Cleanup;
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = fallible();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn test_swallow_ignored() {
+        let _ = fallible();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        keys(root),
+        BTreeSet::from([
+            "silent-error clean::swallows_let".to_owned(),
+            "silent-error clean::swallows_match".to_owned(),
+            "silent-error clean::swallows_ok".to_owned(),
+            "silent-error clean::swallows_unwrap_or_default".to_owned(),
+            "silent-error clean::swallows_unwrap_or_else".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn blocking_in_async_catches_direct_and_transitive_but_allows_offload() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        r#"use std::io;
+
+pub async fn direct_blocking() -> io::Result<String> {
+    std::fs::read_to_string("config.toml")
+}
+
+fn sync_helper() -> io::Result<Vec<u8>> {
+    std::fs::read("data.bin")
+}
+
+pub async fn transitive_blocking() -> io::Result<Vec<u8>> {
+    sync_helper()
+}
+
+pub async fn offloaded_blocking() {
+    let handle = std::thread::spawn(|| {
+        let _ = sync_helper();
+        let _ = std::fs::read("other.bin");
+    });
+    let _ = handle.join();
+}
+
+pub fn pure_sync_ok() -> io::Result<Vec<u8>> {
+    std::fs::read("ok.bin")
+}
+"#,
+    )
+    .unwrap();
+    let found: BTreeSet<String> = keys(root)
+        .into_iter()
+        .filter(|k| k.starts_with("blocking-in-async "))
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "blocking-in-async clean::direct_blocking".to_owned(),
+            "blocking-in-async clean::transitive_blocking".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn stringly_error_catches_pub_string_errors_including_async_and_aliases() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        r"pub type StrResult<T> = Result<T, &'static str>;
+
+pub struct DomainErr;
+
+pub fn bad_string() -> Result<u32, String> {
+    Ok(1)
+}
+
+pub async fn bad_async() -> Result<(), String> {
+    Ok(())
+}
+
+pub fn bad_alias() -> StrResult<u32> {
+    Ok(2)
+}
+
+fn private_ok() -> Result<(), String> {
+    Ok(())
+}
+
+pub fn good_typed() -> Result<(), DomainErr> {
+    if private_ok().is_ok() {
+        Ok(())
+    } else {
+        Err(DomainErr)
+    }
+}
+",
+    )
+    .unwrap();
+    assert_eq!(
+        keys(root),
+        BTreeSet::from([
+            "stringly-error clean::bad_alias".to_owned(),
+            "stringly-error clean::bad_async".to_owned(),
+            "stringly-error clean::bad_string".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn single_impl_trait_catches_dead_and_single_impl_private_traits() {
+    let root = workspace("clean", None);
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"clean\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n",
+    )
+    .unwrap();
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        r#"trait DeadTrait {
+    fn go(&self);
+}
+
+trait SingleTrait {
+    fn run(&self) -> u32;
+}
+
+struct Concrete;
+impl SingleTrait for Concrete {
+    fn run(&self) -> u32 {
+        1
+    }
+}
+
+trait MockedTrait {
+    fn fetch(&self) -> u32;
+}
+
+struct RealStore;
+impl MockedTrait for RealStore {
+    fn fetch(&self) -> u32 {
+        42
+    }
+}
+
+trait StrExt {
+    fn is_hi(&self) -> bool;
+}
+impl StrExt for str {
+    fn is_hi(&self) -> bool {
+        self == "hi"
+    }
+}
+
+trait Blanket {
+    fn tag(&self) -> u8;
+}
+impl<T> Blanket for T {
+    fn tag(&self) -> u8 {
+        0
+    }
+}
+
+trait Marker {}
+impl Marker for Concrete {}
+
+pub fn entry() -> u32 {
+    let c = Concrete;
+    let s = RealStore;
+    let _ = "hi".is_hi();
+    c.run() + s.fetch() + u32::from(c.tag())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct FakeStore;
+    impl MockedTrait for FakeStore {
+        fn fetch(&self) -> u32 {
+            0
+        }
+    }
+    #[test]
+    fn uses_mock() {
+        assert_eq!(FakeStore.fetch(), 0);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let found: BTreeSet<String> = keys(root)
+        .into_iter()
+        .filter(|k| k.starts_with("single-impl-trait "))
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "single-impl-trait clean::DeadTrait".to_owned(),
+            "single-impl-trait clean::SingleTrait".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn unwired_code_catches_test_only_and_allow_dead_code_items() {
+    let root = workspace("clean", None);
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"clean\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n",
+    )
+    .unwrap();
+    let src = root.join("src");
+    fs::remove_file(src.join("lib.rs")).unwrap();
+    fs::write(
+        src.join("main.rs"),
+        r#"pub fn wired() -> u32 {
+    1
+}
+
+pub fn only_tested() -> u32 {
+    2
+}
+
+#[allow(dead_code)]
+fn suppressed_slop() -> u32 {
+    3
+}
+
+#[allow(dead_code, reason = "used under feature flag")]
+fn justified_gated() -> u32 {
+    4
+}
+
+fn used_in_thread_local() -> u32 {
+    5
+}
+
+thread_local! {
+    static VAL: u32 = used_in_thread_local();
+}
+
+fn _assert_send() {}
+
+fn main() {
+    let _ = wired();
+    VAL.with(|v| {
+        let _ = *v;
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checks_only_tested() {
+        assert_eq!(only_tested(), 2);
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        keys(root),
+        BTreeSet::from([
+            "unwired-code clean::only_tested".to_owned(),
+            "unwired-code clean::suppressed_slop".to_owned(),
+        ])
     );
 }

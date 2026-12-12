@@ -1,10 +1,14 @@
+mod blocking;
 mod clocks;
 mod cycles;
+mod errors;
 mod layout;
 mod leaks;
 mod report;
 mod shallow;
 mod tangles;
+mod traits;
+mod unwired;
 
 pub use crate::diagnostic::{Diagnostic, Lint, Location};
 use crate::facts::Program;
@@ -18,6 +22,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(shallow::check(program, &graph));
     diagnostics.extend(layout::check(program));
     diagnostics.extend(clocks::check(program));
+    diagnostics.extend(errors::check(program));
+    diagnostics.extend(blocking::check(program));
+    diagnostics.extend(traits::check(program));
+    diagnostics.extend(unwired::check(program));
     diagnostics.sort_by(|a, b| a.lint.cmp(&b.lint).then_with(|| a.key.cmp(&b.key)));
     diagnostics
 }

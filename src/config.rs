@@ -1,14 +1,16 @@
 use std::path::PathBuf;
 
-use crate::diagnostic::Lint;
+use crate::diagnostic::{Error, Lint};
 
 pub const USAGE: &str = "usage: onemorelint [<workspace>] [--target <triple>] [-F, --features <features>]
        [--all-features] [--no-default-features] [--ignore <lint>] [--json]
 
-Runs the architecture lints (module-cycle, tangle, field-leak, shallow-module,
-wide-directory, long-file, time-in-test) on the Cargo workspace at <workspace>,
-the current directory by default. Names are resolved by rust-analyzer in one
-configuration: the host target, or --target, with the features Cargo enables.";
+Runs the architecture and anti-slop lints (module-cycle, tangle, field-leak,
+shallow-module, wide-directory, long-file, time-in-test, silent-error,
+blocking-in-async, stringly-error, single-impl-trait, unwired-code) on the
+Cargo workspace at <workspace>, the current directory by default. Names and
+types are resolved by rustc in one configuration: the host target, or --target,
+with the features Cargo enables.";
 
 #[derive(Debug, Default)]
 pub struct Configuration {
@@ -34,7 +36,7 @@ pub enum Request {
 ///
 /// Returns a message for an unknown flag, a flag without its value, an unknown
 /// lint name or a second workspace path.
-pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Configuration), String> {
+pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Configuration), Error> {
     let mut configuration = Configuration {
         root: PathBuf::from("."),
         ..Configuration::default()
@@ -71,9 +73,9 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
                     configuration.ignored.push(lint);
                 }
             }
-            _ if flag.starts_with('-') => return Err(format!("unknown option `{flag}`")),
+            _ if flag.starts_with('-') => return Err(Error::new(format!("unknown option `{flag}`"))),
             _ if root.is_none() => root = Some(PathBuf::from(argument)),
-            _ => return Err(format!("unexpected argument `{argument}`")),
+            _ => return Err(Error::new(format!("unexpected argument `{argument}`"))),
         }
     }
     if let Some(root) = root {

@@ -43,7 +43,20 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     }
     let mut diagnostics = Vec::new();
     for (members, written) in graph.tangles.iter().zip(written) {
-        if written.modules.len() > 1 || members.len() > HELD_IN_MIND {
+        let all_generated = !written.modules.is_empty()
+            && written.modules.iter().all(|&module| {
+                let mut has_file = false;
+                let all_gen = program
+                    .files
+                    .iter()
+                    .filter(|f| f.module == module)
+                    .all(|f| {
+                        has_file = true;
+                        f.generated
+                    });
+                has_file && all_gen
+            });
+        if !all_generated && (written.modules.len() > 1 || members.len() > HELD_IN_MIND) {
             diagnostics.push(diagnostic(program, graph, members, &written));
         }
     }

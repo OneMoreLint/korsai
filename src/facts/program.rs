@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
 
@@ -10,6 +10,12 @@ pub struct Program {
     pub references: Vec<Reference>,
     pub wrappers: HashMap<ItemId, Wrapper>,
     pub clock_uses: Vec<ClockUse>,
+    pub publishable_packages: HashSet<NodeId>,
+    pub swallowed_errors: Vec<SwallowedError>,
+    pub blocking_calls: Vec<BlockingCall>,
+    pub traits: Vec<TraitInfo>,
+    pub trait_impls: Vec<TraitImpl>,
+    pub derive_used: HashSet<ItemId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -23,17 +29,29 @@ pub struct File {
     pub path: String,
     pub module: NodeId,
     pub test: bool,
-    pub lines: usize,
+    pub generated: bool,
+    pub prod_lines: usize,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 pub struct Item {
     pub name: String,
     pub owner: NodeId,
     pub kind: ItemKind,
     pub parent: Option<ItemId>,
+    pub file: Option<FileId>,
+    pub line: u32,
     pub trait_impl: bool,
     pub takes_self: bool,
+    pub exported: bool,
+    pub allow_dead_code: bool,
+    pub dead_code_justified: bool,
+    pub is_entry_or_ffi: bool,
+    pub is_async: bool,
+    pub stringly_error: bool,
+    pub from_macro: bool,
+    pub is_cli_dto: bool,
     pub gate: Gate,
     pub field: Option<FieldFacts>,
 }
@@ -104,6 +122,7 @@ pub struct Reference {
     pub item: ItemId,
     pub copies: bool,
     pub test: bool,
+    pub offloaded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +131,41 @@ pub struct ClockUse {
     pub line: u32,
     pub holder: Option<ItemId>,
     pub call: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct SwallowedError {
+    pub file: FileId,
+    pub line: u32,
+    pub holder: Option<ItemId>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BlockingCall {
+    pub file: FileId,
+    pub line: u32,
+    pub holder: Option<ItemId>,
+    pub call: String,
+    pub in_async: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitInfo {
+    pub item: ItemId,
+    pub file: Option<FileId>,
+    pub line: u32,
+    pub exported: bool,
+    pub has_members: bool,
+    pub is_supertrait: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitImpl {
+    pub trait_item: ItemId,
+    pub self_is_local_adt: bool,
+    pub is_blanket: bool,
+    pub test: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

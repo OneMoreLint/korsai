@@ -2,27 +2,27 @@
 name = "onemorelint"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
 license = "MIT OR Apache-2.0"
-description = "Architecture lints for Rust workspaces, name-resolved by rust-analyzer"
+description = "Architecture lints for Rust workspaces, analyzed by rustc_driver"
 repository = "https://github.com/OneMoreLint/onemorelint-rs"
 
+[[bin]]
+name = "onemorelint"
+path = "src/main.rs"
+
+[[bin]]
+name = "onemorelint-driver"
+path = "src/driver/main.rs"
+
 [dependencies]
-either = "1"
-ra_ap_base_db = "=0.0.370"
-ra_ap_cfg = "=0.0.370"
-ra_ap_hir = "=0.0.370"
-ra_ap_ide_db = "=0.0.370"
-ra_ap_intern = "=0.0.370"
-ra_ap_load-cargo = "=0.0.370"
-ra_ap_paths = "=0.0.370"
-ra_ap_project_model = "=0.0.370"
-ra_ap_syntax = "=0.0.370"
-ra_ap_vfs = "=0.0.370"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [workspace]
 exclude = ["tests/fixtures"]
+
+[package.metadata.rust-analyzer]
+rustc_private = true
 
 [lints.rust]
 unsafe_code = "forbid"

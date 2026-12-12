@@ -1,0 +1,247 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Role {
+    Normal,
+    Test,
+    Bench,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum WireItemKind {
+    Type,
+    Impl,
+    Function,
+    Field,
+    Variant,
+    Constant,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WireShape {
+    Nothing,
+    Scalar,
+    Plain,
+    #[default]
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireFieldFacts {
+    pub shape: WireShape,
+    pub may_escape: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WireAccess {
+    CopyOrRead,
+    SharedBorrow,
+    MethodCall,
+    Work,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CanonicalKey {
+    pub package: String,
+    pub module: Vec<String>,
+    pub kind: WireItemKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspacePlan {
+    pub workspace_root: String,
+    pub facts_dir: String,
+    pub packages: Vec<PackageInfo>,
+    pub targets: Vec<TargetInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackageInfo {
+    pub package: String,
+    pub manifest_dir: String,
+    pub lib_crate: Option<String>,
+    pub publishable_lib: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TargetInfo {
+    pub src_path: String,
+    pub package: String,
+    pub crate_name: String,
+    pub role: Role,
+    pub rank: u8,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CrateFacts {
+    pub package: String,
+    pub target_src: String,
+    pub role: Option<Role>,
+    pub rank: u8,
+    pub is_test_harness: bool,
+    pub modules: Vec<RawModule>,
+    pub files: Vec<RawFile>,
+    pub items: Vec<RawItem>,
+    pub references: Vec<RawRef>,
+    pub forwarders: Vec<RawForwarder>,
+    pub accessors: Vec<RawAccessor>,
+    pub clocks: Vec<RawClock>,
+    #[serde(default)]
+    pub swallowed_errors: Vec<RawSwallowedError>,
+    #[serde(default)]
+    pub blocking_calls: Vec<RawBlockingCall>,
+    #[serde(default)]
+    pub traits: Vec<RawTraitInfo>,
+    #[serde(default)]
+    pub trait_impls: Vec<RawTraitImpl>,
+    #[serde(default)]
+    pub derive_used: Vec<CanonicalKey>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawModule {
+    pub path: Vec<String>,
+    pub file: Option<String>,
+    pub lines: usize,
+    pub generated: bool,
+    pub inline_in_file: Option<(String, usize)>,
+    pub test_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawFile {
+    pub path: String,
+    pub module: Vec<String>,
+    pub test: bool,
+    pub lines: usize,
+    pub generated: bool,
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawItem {
+    pub key: CanonicalKey,
+    pub name: String,
+    pub owner: Vec<String>,
+    pub kind: WireItemKind,
+    pub parent: Option<CanonicalKey>,
+    pub file: Option<String>,
+    pub line: u32,
+    pub trait_impl: bool,
+    pub takes_self: bool,
+    pub own_test: bool,
+    pub exported: bool,
+    pub allow_dead_code: bool,
+    #[serde(default)]
+    pub dead_code_justified: bool,
+    pub is_entry_or_ffi: bool,
+    pub is_async: bool,
+    pub stringly_error: bool,
+    #[serde(default)]
+    pub from_macro: bool,
+    #[serde(default)]
+    pub is_cli_dto: bool,
+    pub field: Option<WireFieldFacts>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawRef {
+    pub file: String,
+    pub line: u32,
+    pub from: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub item: CanonicalKey,
+    pub access: WireAccess,
+    pub result: Option<WireAccess>,
+    pub test: bool,
+    #[serde(default)]
+    pub offloaded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawForwarder {
+    pub item: CanonicalKey,
+    pub target: CanonicalKey,
+    pub fields: Vec<CanonicalKey>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawAccessor {
+    pub item: CanonicalKey,
+    pub lent: Vec<CanonicalKey>,
+    pub copied: Vec<CanonicalKey>,
+    pub stored: Vec<CanonicalKey>,
+    pub to_read: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawClock {
+    pub file: String,
+    pub line: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub call: String,
+    pub in_test: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawSwallowedError {
+    pub file: String,
+    pub line: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub kind: String,
+    pub in_test: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawBlockingCall {
+    pub file: String,
+    pub line: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub call: String,
+    pub in_async: bool,
+    pub in_test: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawTraitInfo {
+    pub key: CanonicalKey,
+    pub file: Option<String>,
+    pub line: u32,
+    pub exported: bool,
+    pub has_members: bool,
+    pub is_supertrait: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawTraitImpl {
+    pub impl_key: CanonicalKey,
+    pub trait_key: CanonicalKey,
+    pub self_is_local_adt: bool,
+    pub is_blanket: bool,
+    pub test: bool,
+}
+
+pub const CLOCK_CALLS: &[&str] = &[
+    "std::thread::sleep",
+    "std::thread::sleep_ms",
+    "std::thread::park_timeout",
+    "std::time::Instant::now",
+    "std::time::SystemTime::now",
+    "tokio::time::sleep",
+    "tokio::time::sleep_until",
+    "tokio::time::interval",
+    "tokio::time::interval_at",
+    "tokio::time::Instant::now",
+    "async_std::task::sleep",
+    "chrono::Utc::now",
+    "chrono::Local::now",
+];
+
+#[must_use]
+pub fn intern_clock_call(call: &str) -> Option<&'static str> {
+    CLOCK_CALLS.iter().copied().find(|&known| known == call)
+}

@@ -40,6 +40,9 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     }
     let mut diagnostics = Vec::new();
     for (owner_type, (thing, fields)) in fields {
+        if program.item(owner_type).is_cli_dto {
+            continue;
+        }
         let kept = fields
             .iter()
             .any(|&field| !program.field(field).may_escape && !outside.contains_key(&field));
@@ -52,7 +55,7 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
                 .into_iter()
                 .flatten()
                 .copied()
-                .filter(|usage| !usage.copies)
+                .filter(|usage| !usage.copies && !is_wrapper_adapter(program, usage))
                 .collect();
             if uses.is_empty() {
                 continue;
@@ -62,6 +65,12 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         }
     }
     diagnostics
+}
+
+fn is_wrapper_adapter(program: &Program, usage: &Use) -> bool {
+    usage.through.is_some_and(|wrapper| {
+        matches!(bare_name(program, wrapper).as_str(), "get_mut" | "into_inner")
+    })
 }
 
 fn works(program: &Program, usage: &Use) -> bool {

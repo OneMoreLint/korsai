@@ -158,6 +158,7 @@ fn judged(program: &Program) -> BTreeSet<NodeId> {
         .ids()
         .filter(|&id| {
             !tree.is_test(id)
+                && !is_generated_module(program, id)
                 && match tree.node(id).kind {
                     NodeKind::Package => true,
                     NodeKind::Module => children.contains_key(&id),
@@ -181,4 +182,18 @@ fn modules_around(tree: &Tree, node: NodeId) -> impl Iterator<Item = NodeId> + '
 
 fn within(tree: &Tree, node: NodeId, module: NodeId) -> bool {
     tree.is_within(node, module) && tree.package_of(node) == tree.package_of(module)
+}
+
+fn is_generated_module(program: &Program, module: NodeId) -> bool {
+    let mut generated_lines = 0usize;
+    let mut total_lines = 0usize;
+    for file in &program.files {
+        if !file.test && within(&program.tree, file.module, module) {
+            total_lines += file.prod_lines;
+            if file.generated {
+                generated_lines += file.prod_lines;
+            }
+        }
+    }
+    total_lines > 0 && generated_lines * 2 >= total_lines
 }
