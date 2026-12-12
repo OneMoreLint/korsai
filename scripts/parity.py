@@ -3,8 +3,8 @@
 
 Each fixture in tests/fixtures, and each variant in tests/variants/<fixture>/<variant>
 copied over it, is linted by both tools. The script prints the keys that only one
-tool reports and exits 1 when any differ. DESLOP_PLEASE names the deslop binary,
-ONEMORELINT the onemorelint one.
+tool reports and exits 1 when a difference is not listed in DELIBERATE.
+DESLOP_PLEASE names the deslop binary, ONEMORELINT the onemorelint one.
 """
 import json
 import os
@@ -16,6 +16,18 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DESLOP = os.environ.get("DESLOP_PLEASE", "deslop-please")
 ONEMORELINT = os.environ.get("ONEMORELINT", os.path.join(ROOT, "target", "release", "onemorelint"))
+
+# Differences that onemorelint makes on purpose: (keys only deslop reports, keys only onemorelint reports).
+DELIBERATE = {
+    # A setter that only stores a parameter does not lend the field, unless a getter also reads it.
+    "setter": ({"field-leak setter::guard::MoveGuard::pending_teleport"}, set()),
+    # Macro bodies of the same package are expanded and read.
+    "macros": (set(), {"field-leak macros::queue::Queue::spare"}),
+    # Methods called through a generic bound resolve to the trait.
+    "generic_bound": (set(), {"shallow-module rng"}),
+    # A clock reached through a renamed re-export is still the real clock.
+    "clock": (set(), {"time-in-test clock::reads_a_renamed_clock"}),
+}
 
 
 def keys(command, workspace):
@@ -50,8 +62,10 @@ def main():
                 shutil.copytree(os.path.join(ROOT, "tests", "variants", fixture, variant), workspace, dirs_exist_ok=True)
             theirs = keys([DESLOP, "--lang", "rust"], workspace)
             ours = keys([ONEMORELINT], workspace)
-        status = "same" if theirs == ours else "DIFFER"
-        differ |= theirs != ours
+        expected = DELIBERATE.get(name, (set(), set()))
+        found = (theirs - ours, ours - theirs)
+        status = "same" if theirs == ours else "chosen" if found == expected else "DIFFER"
+        differ |= found != expected
         print(f"{status:6} {name}: {len(ours)} findings")
         for key in sorted(theirs - ours):
             print(f"         only deslop:      {key}")

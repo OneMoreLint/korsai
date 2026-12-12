@@ -38,3 +38,9 @@ mod own {
         sleep();
     }
 }
+
+#[test]
+fn reads_a_renamed_clock() {
+    let start = clock::Moment::now();
+    assert!(start.elapsed().as_secs() < 60);
+}

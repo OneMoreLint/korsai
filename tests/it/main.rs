@@ -259,7 +259,11 @@ fn time_in_test() {
     check(&[case(
         "clock",
         None,
-        &["time-in-test clock::ticks", "time-in-test clock::waits"],
+        &[
+            "time-in-test clock::reads_a_renamed_clock",
+            "time-in-test clock::ticks",
+            "time-in-test clock::waits",
+        ],
     )]);
 }
 
