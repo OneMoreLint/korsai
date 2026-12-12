@@ -377,10 +377,13 @@ impl Builder<'_> {
             .cfgs(db)
             .is_some_and(|cfg| cfg_test_only_expr(db, krate, cfg));
         let self_ty = imp.self_ty(db);
+        let tree = &self.program.tree;
         let local = self_ty
+            .strip_references()
             .as_adt()
-            .and_then(|adt| self.index.items.get(&Key::Adt(adt)).copied());
-        let type_name = match self_ty.as_adt() {
+            .and_then(|adt| self.index.items.get(&Key::Adt(adt)).copied())
+            .filter(|&adt| tree.package_of(self.program.item(adt).owner) == tree.package_of(owner));
+        let type_name = match self_ty.strip_references().as_adt() {
             Some(adt) => adt.name(db).as_str().to_owned(),
             None => self_ty
                 .display(db, krate.to_display_target(db))
