@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ra_ap_hir::{Adt, Semantics};
+use ra_ap_hir::{Adt, InFile, Semantics};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::defs::{Definition, NameClass, NameRefClass};
 use ra_ap_syntax::ast::{self, AstNode, UnaryOp};
@@ -223,7 +223,7 @@ impl<'a, 'db> Walker<'a, 'db> {
     }
 
     fn name_ref(&mut self, name: &ast::NameRef, context: Context) {
-        if is_qualifier(name) {
+        if is_qualifier(name) || self.written_by_another_package(name.syntax(), context) {
             return;
         }
         let class = NameRefClass::classify(self.sema, name);
@@ -262,7 +262,31 @@ impl<'a, 'db> Walker<'a, 'db> {
         self.reference(name.syntax(), item, access, result, context);
     }
 
+    fn written_by_another_package(&self, syntax: &SyntaxNode, context: Context) -> bool {
+        if context.depth == 0 {
+            return false;
+        }
+        let db = self.sema.db;
+        let Some((range, origin)) = InFile::new(self.sema.hir_file_for(syntax), syntax).original_file_range_opt(db)
+        else {
+            return false;
+        };
+        if origin.is_root() {
+            return false;
+        }
+        let tree = &self.program.tree;
+        let written = self
+            .index
+            .files
+            .get(&range.file_id.file_id(db))
+            .map(|&file| self.program.file(file).module);
+        written.and_then(|module| tree.package_of(module)) != tree.package_of(context.module)
+    }
+
     fn pattern_shorthand(&mut self, name: &ast::Name, context: Context) {
+        if self.written_by_another_package(name.syntax(), context) {
+            return;
+        }
         let Some(field) = name
             .syntax()
             .parent()
