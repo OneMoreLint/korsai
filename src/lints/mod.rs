@@ -1,0 +1,23 @@
+mod clocks;
+mod cycles;
+mod layout;
+mod leaks;
+mod report;
+mod shallow;
+mod tangles;
+
+pub use crate::diagnostic::{Diagnostic, Lint, Location};
+use crate::facts::Program;
+use crate::graph::Graph;
+
+pub fn check(program: &Program) -> Vec<Diagnostic> {
+    let graph = Graph::new(program);
+    let mut diagnostics = cycles::check(program);
+    diagnostics.extend(tangles::check(program, &graph));
+    diagnostics.extend(leaks::check(program, &graph));
+    diagnostics.extend(shallow::check(program, &graph));
+    diagnostics.extend(layout::check(program));
+    diagnostics.extend(clocks::check(program));
+    diagnostics.sort_by(|a, b| a.lint.cmp(&b.lint).then_with(|| a.key.cmp(&b.key)));
+    diagnostics
+}

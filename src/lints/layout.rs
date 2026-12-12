@@ -1,0 +1,100 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::report::listed;
+use super::{Diagnostic, Lint, Location};
+use crate::facts::{File, Program};
+
+const MOST_MEMBERS: usize = 15;
+
+const MOST_LINES: usize = 2_000;
+
+pub fn check(program: &Program) -> Vec<Diagnostic> {
+    let mut diagnostics: Vec<Diagnostic> = program
+        .files
+        .iter()
+        .filter(|file| file.lines > MOST_LINES)
+        .map(long_file)
+        .collect();
+    let mut directories: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for file in &program.files {
+        for (directory, member) in holders(&file.path) {
+            directories.entry(directory).or_default().insert(member);
+        }
+    }
+    diagnostics.extend(
+        directories
+            .iter()
+            .filter(|(_, members)| members.len() > MOST_MEMBERS)
+            .map(|(directory, members)| wide_directory(program, directory, members)),
+    );
+    diagnostics
+}
+
+fn holders(path: &str) -> impl Iterator<Item = (&str, &str)> {
+    let ends = path
+        .match_indices('/')
+        .map(|(at, _)| at + 1)
+        .chain([path.len()]);
+    let mut start = 0usize;
+    ends.map(move |end| {
+        let directory = path.get(..start.saturating_sub(1)).unwrap_or_default();
+        let member = path.get(start..end).unwrap_or_default();
+        start = end;
+        (directory, member)
+    })
+}
+
+fn long_file(file: &File) -> Diagnostic {
+    Diagnostic {
+        lint: Lint::LongFile,
+        key: file.path.clone(),
+        message: format!(
+            "`{}` is long: it has {} lines, more than {MOST_LINES}",
+            file.path, file.lines
+        ),
+        location: Some(Location {
+            file: file.path.clone(),
+            line: 1,
+        }),
+        notes: Vec::new(),
+    }
+}
+
+fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) -> Diagnostic {
+    const DECLARING: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
+    let inside = if directory.is_empty() {
+        String::new()
+    } else {
+        format!("{directory}/")
+    };
+    let shown = if directory.is_empty() { "./" } else { inside.as_str() };
+    let (directories, files): (Vec<String>, Vec<String>) = members
+        .iter()
+        .map(|&member| member.to_owned())
+        .partition(|member| member.ends_with('/'));
+    let notes = [(files, "file", "files"), (directories, "directory", "directories")]
+        .into_iter()
+        .filter(|(names, ..)| !names.is_empty())
+        .map(|(names, one, many)| {
+            let noun = if names.len() == 1 { one } else { many };
+            format!("{} {noun}: {}", names.len(), listed(&names))
+        })
+        .collect();
+    let beside = format!("{directory}.rs");
+    let declaring = DECLARING
+        .into_iter()
+        .filter(|name| members.contains(name))
+        .map(|name| format!("{inside}{name}"))
+        .chain((!directory.is_empty() && program.files.iter().any(|file| file.path == beside)).then_some(beside))
+        .next();
+    Diagnostic {
+        lint: Lint::WideDirectory,
+        key: shown.to_owned(),
+        message: format!(
+            "`{shown}` is wide: it holds {} files and directories, more than {MOST_MEMBERS}",
+            members.len()
+        ),
+        location: declaring.map(|file| Location { file, line: 1 }),
+        notes,
+    }
+}

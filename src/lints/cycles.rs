@@ -1,0 +1,82 @@
+use std::collections::BTreeMap;
+
+use super::report::{Tie, circle_report, counted, listed};
+use super::{Diagnostic, Lint};
+use crate::facts::{NodeId, NodeKind, Program, Tree};
+use crate::graph::circles;
+
+pub fn check(program: &Program) -> Vec<Diagnostic> {
+    let tree = &program.tree;
+    let mut ties: BTreeMap<NodeId, BTreeMap<(NodeId, NodeId), Tie>> = BTreeMap::new();
+    for reference in program.references.iter().filter(|r| !r.test) {
+        let item = program.item(reference.item);
+        if item.in_test_scope() {
+            continue;
+        }
+        if let Some((parent, user, used)) = siblings(tree, reference.from, item.owner) {
+            ties.entry(parent)
+                .or_default()
+                .entry((user, used))
+                .or_default()
+                .add(program, reference.item, reference, user);
+        }
+    }
+    let mut diagnostics = Vec::new();
+    for (parent, ties) in ties {
+        let mut children: Vec<NodeId> = ties.keys().flat_map(|&(a, b)| [a, b]).collect();
+        children.sort();
+        children.dedup();
+        let place = |child: NodeId| children.binary_search(&child).unwrap_or(0);
+        let mut uses = vec![Vec::new(); children.len()];
+        for &(user, used) in ties.keys() {
+            uses[place(user)].push(place(used));
+        }
+        for circle in circles(&uses) {
+            let members: Vec<NodeId> = circle.into_iter().filter_map(|at| children.get(at).copied()).collect();
+            diagnostics.push(diagnostic(program, parent, &members, &ties));
+        }
+    }
+    diagnostics
+}
+
+fn siblings(tree: &Tree, a: NodeId, b: NodeId) -> Option<(NodeId, NodeId, NodeId)> {
+    let parent = tree.common_ancestor(a, b);
+    if parent == a || parent == b || tree.node(parent).kind == NodeKind::Workspace {
+        return None;
+    }
+    let child = |of: NodeId| tree.ancestors(of).find(|&node| tree.parent(node) == Some(parent));
+    Some((parent, child(a)?, child(b)?))
+}
+
+fn diagnostic(
+    program: &Program,
+    parent: NodeId,
+    members: &[NodeId],
+    ties: &BTreeMap<(NodeId, NodeId), Tie>,
+) -> Diagnostic {
+    let tree = &program.tree;
+    let name = |module: NodeId| tree.node(module).name.clone();
+    let mut names: Vec<String> = members.iter().map(|&member| name(member)).collect();
+    names.sort();
+    let mut keys: Vec<String> = members.iter().map(|&m| tree.display(m)).collect();
+    keys.sort();
+    let inside = ties
+        .iter()
+        .filter(|((user, used), _)| members.contains(user) && members.contains(used))
+        .map(|(&(user, used), tie)| ((name(user), name(used)), tie))
+        .collect();
+    let (location, ties) = circle_report(program, "uses", inside);
+    let mut notes = vec![format!("members: {}", listed(&names))];
+    notes.extend(ties);
+    Diagnostic {
+        lint: Lint::ModuleCycle,
+        key: keys.join(","),
+        message: format!(
+            "{} in `{}` use each other in a circle",
+            counted(members.len(), "module"),
+            tree.display(parent)
+        ),
+        location,
+        notes,
+    }
+}

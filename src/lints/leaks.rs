@@ -1,0 +1,156 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use super::report::{HELD_IN_MIND, clickable, counted, listed};
+use super::{Diagnostic, Lint, Location};
+use crate::facts::{ItemId, ItemKind, NodeId, Program};
+use crate::graph::{Graph, ThingId, Use};
+
+pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
+    let mut fields: BTreeMap<ItemId, (ThingId, Vec<ItemId>)> = BTreeMap::new();
+    for (index, item) in program.items.iter().enumerate() {
+        let id = ItemId::new(index);
+        let owner = item.parent.filter(|&parent| program.item(parent).kind == ItemKind::Type);
+        if item.kind == ItemKind::Field
+            && !program.field(id).holds_nothing()
+            && let Some(owner) = owner
+            && let Some(thing) = graph.thing_of(id)
+        {
+            fields.entry(owner).or_insert_with(|| (thing, Vec::new())).1.push(id);
+        }
+    }
+    let mut outside: HashMap<ItemId, Vec<&Use>> = HashMap::new();
+    let mut working: HashSet<ItemId> = HashSet::new();
+    for usage in &graph.uses {
+        let field = program.item(usage.item);
+        let Some(owner) = graph.thing_of(usage.item).filter(|_| field.kind == ItemKind::Field) else {
+            continue;
+        };
+        let tangle = graph.tangle_of(owner);
+        let insider = usage.user.is_some_and(|user| {
+            user == owner || (tangle.is_some() && graph.tangle_of(user) == tangle)
+        });
+        if !insider {
+            outside.entry(usage.item).or_default().push(usage);
+        } else if usage.user == Some(owner)
+            && works(program, usage)
+            && let Some(declaring) = field.parent.filter(|&parent| program.item(parent).kind == ItemKind::Type)
+        {
+            working.insert(declaring);
+        }
+    }
+    let mut diagnostics = Vec::new();
+    for (owner_type, (thing, fields)) in fields {
+        let kept = fields
+            .iter()
+            .any(|&field| !program.field(field).may_escape && !outside.contains_key(&field));
+        if !kept || !working.contains(&owner_type) {
+            continue;
+        }
+        for &field in &fields {
+            let uses: Vec<&Use> = outside
+                .get(&field)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|usage| !usage.copies)
+                .collect();
+            if uses.is_empty() {
+                continue;
+            }
+            let others = others(program, field, &fields, &outside);
+            diagnostics.push(diagnostic(program, graph, owner_type, thing, field, &uses, &others));
+        }
+    }
+    diagnostics
+}
+
+fn works(program: &Program, usage: &Use) -> bool {
+    program
+        .references
+        .get(usage.reference)
+        .and_then(|reference| reference.holder)
+        .map(|holder| program.item(holder))
+        .is_some_and(|holder| holder.kind == ItemKind::Function && holder.takes_self)
+}
+
+fn others(program: &Program, field: ItemId, fields: &[ItemId], outside: &HashMap<ItemId, Vec<&Use>>) -> Vec<String> {
+    let (mut known, mut kept) = (Vec::new(), Vec::new());
+    for &other in fields.iter().filter(|&&other| other != field) {
+        match outside.get(&other) {
+            None if !program.field(other).may_escape => kept.push(bare_name(program, other)),
+            Some(uses) if uses.iter().any(|usage| !usage.copies) => known.push(bare_name(program, other)),
+            None | Some(_) => {}
+        }
+    }
+    let mut others = Vec::new();
+    if !known.is_empty() {
+        others.push(format!("also known outside: {}", listed(&known)));
+    }
+    if !kept.is_empty() {
+        others.push(format!("kept: {}", listed(&kept)));
+    }
+    others
+}
+
+fn bare_name(program: &Program, field: ItemId) -> String {
+    let name = &program.item(field).name;
+    name.rsplit("::").next().unwrap_or(name).to_owned()
+}
+
+fn diagnostic(
+    program: &Program,
+    graph: &Graph,
+    owner_type: ItemId,
+    thing: ThingId,
+    field: ItemId,
+    uses: &[&Use],
+    others: &[String],
+) -> Diagnostic {
+    let tree = &program.tree;
+    let mut sites: BTreeMap<Location, String> = BTreeMap::new();
+    let mut places: BTreeMap<NodeId, BTreeSet<Location>> = BTreeMap::new();
+    for usage in uses {
+        let Some(reference) = program.references.get(usage.reference) else {
+            continue;
+        };
+        let from = match reference.holder {
+            Some(holder) => {
+                let holder = program.item(holder);
+                format!("{}::{}", tree.display(holder.owner), holder.name)
+            }
+            None => tree.display(reference.from),
+        };
+        let through = usage.through.map_or(String::new(), |wrapper| {
+            format!(", through `{}`", program.item(wrapper).name)
+        });
+        let at = Location {
+            file: program.file(reference.file).path.clone(),
+            line: reference.line,
+        };
+        places.entry(reference.from).or_default().insert(at.clone());
+        sites.entry(at).or_insert(format!("`{from}`{through}"));
+    }
+    let home = tree.display(graph.thing(thing).home);
+    let type_name = &program.item(owner_type).name;
+    let field_name = &program.item(field).name;
+    let mut notes: Vec<String> = sites
+        .iter()
+        .take(HELD_IN_MIND)
+        .map(|(at, user)| format!("{}: {user}", clickable(at)))
+        .collect();
+    if sites.len() > HELD_IN_MIND {
+        notes.push(format!("and {}", counted(sites.len() - HELD_IN_MIND, "more place")));
+    }
+    notes.extend(others.iter().cloned());
+    Diagnostic {
+        lint: Lint::FieldLeak,
+        key: format!("{home}::{field_name}"),
+        message: format!(
+            "`{field_name}` is known outside `{type_name}`: {} in {}",
+            counted(sites.len(), "place"),
+            counted(places.len(), "module")
+        ),
+        location: sites.keys().next().cloned(),
+        notes,
+    }
+}

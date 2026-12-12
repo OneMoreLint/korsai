@@ -1,0 +1,182 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use super::Location;
+use crate::facts::{ItemId, NodeId, Program, Reference};
+use crate::graph::{Graph, ThingId};
+
+pub const HELD_IN_MIND: usize = 7;
+
+#[derive(Default)]
+pub struct Tie {
+    items: BTreeSet<ItemId>,
+    holders: BTreeSet<ItemId>,
+    sites: BTreeSet<(String, u32)>,
+    written: BTreeMap<NodeId, (String, u32)>,
+}
+
+impl Tie {
+    pub fn add(&mut self, program: &Program, item: ItemId, reference: &Reference, module: NodeId) {
+        self.items.insert(item);
+        self.holders.extend(reference.holder);
+        let site = (program.file(reference.file).path.clone(), reference.line);
+        let first = self.written.entry(module).or_insert_with(|| site.clone());
+        if site < *first {
+            first.clone_from(&site);
+        }
+        self.sites.insert(site);
+    }
+
+    fn cost(&self) -> usize {
+        self.items.len()
+    }
+
+    fn site(&self) -> Option<Location> {
+        self.sites.first().map(|(file, line)| Location {
+            file: file.clone(),
+            line: *line,
+        })
+    }
+
+    fn note(&self, program: &Program, verb: &str, (from, to): &(String, String)) -> String {
+        let site = self.site();
+        let firsts: BTreeSet<&(String, u32)> = self.written.values().collect();
+        let elsewhere: Vec<String> = firsts
+            .into_iter()
+            .filter(|(file, line)| {
+                site.as_ref()
+                    .is_none_or(|site| (file, *line) != (&site.file, site.line))
+            })
+            .map(|(file, line)| format!("{file}:{line}:1"))
+            .collect();
+        let also = if elsewhere.is_empty() {
+            String::new()
+        } else {
+            format!("; also at {}", listed(&elsewhere))
+        };
+        let at = site.as_ref().map_or_else(String::new, |site| format!("{}: ", clickable(site)));
+        format!(
+            "{at}`{from}` {verb} `{to}` by {}: {}{also}",
+            counted(self.items.len(), "item"),
+            listed(&names(program, &self.items))
+        )
+    }
+}
+
+fn names(program: &Program, items: &BTreeSet<ItemId>) -> Vec<String> {
+    items.iter().map(|&item| program.item(item).name.clone()).collect()
+}
+
+pub fn circle_report(
+    program: &Program,
+    verb: &str,
+    mut ties: Vec<((String, String), &Tie)>,
+) -> (Option<Location>, Vec<String>) {
+    ties.sort_by(|(a, tie_a), (b, tie_b)| (tie_a.cost(), a).cmp(&(tie_b.cost(), b)));
+    let mut notes: Vec<String> = ties
+        .iter()
+        .take(HELD_IN_MIND)
+        .map(|(names, tie)| tie.note(program, verb, names))
+        .collect();
+    if ties.len() > HELD_IN_MIND {
+        notes.push(format!(
+            "and {}",
+            counted(ties.len() - HELD_IN_MIND, "more tie")
+        ));
+    }
+    let circle = shortest_circle(&ties);
+    let steps: Vec<String> = circle
+        .iter()
+        .filter_map(|&at| ties.get(at))
+        .map(|((from, to), _)| format!("{from} -> {to}"))
+        .collect();
+    if !steps.is_empty() {
+        notes.push(format!("circle: {}", steps.join(", ")));
+    }
+    (ties.first().and_then(|(_, tie)| tie.site()), notes)
+}
+
+fn shortest_circle<T>(ties: &[((String, String), T)]) -> Vec<usize> {
+    let Some(((start, end), _)) = ties.first() else {
+        return Vec::new();
+    };
+    let mut reached: BTreeMap<&str, Option<usize>> = BTreeMap::from([(end.as_str(), None)]);
+    let mut queue = VecDeque::from([end.as_str()]);
+    while let Some(at) = queue.pop_front().filter(|&at| at != start) {
+        for (index, ((from, to), _)) in ties.iter().enumerate() {
+            if from == at && !reached.contains_key(to.as_str()) {
+                reached.insert(to, Some(index));
+                queue.push_back(to);
+            }
+        }
+    }
+    let mut circle = vec![];
+    let mut at = start.as_str();
+    while let Some(&Some(index)) = reached.get(at) {
+        circle.push(index);
+        let Some(((from, _), _)) = ties.get(index) else {
+            break;
+        };
+        at = from;
+    }
+    circle.push(0);
+    circle.reverse();
+    circle
+}
+
+pub fn clickable(location: &Location) -> String {
+    format!("{}:{}:1", location.file, location.line)
+}
+
+pub fn full_name(program: &Program, graph: &Graph, thing: ThingId) -> String {
+    let thing = graph.thing(thing);
+    format!(
+        "{}::{}",
+        program.tree.display(thing.home),
+        program.item(thing.item).name
+    )
+}
+
+pub fn listed(names: &[String]) -> String {
+    let shown = names
+        .iter()
+        .take(HELD_IN_MIND)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match names.len().checked_sub(HELD_IN_MIND) {
+        Some(more) if more > 0 => format!("{shown}, +{more} more"),
+        _ => shown,
+    }
+}
+
+pub fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+pub fn module_location(program: &Program, module: NodeId) -> Option<Location> {
+    program
+        .files
+        .iter()
+        .filter(|file| !file.test && file.module == module)
+        .min_by_key(|file| {
+            let path = file.path.as_str();
+            let rank = if path == "src/lib.rs" || path.ends_with("/src/lib.rs") {
+                0
+            } else if path.ends_with("/mod.rs") || path.ends_with("src/main.rs") {
+                1
+            } else if path.contains("/examples/") {
+                3
+            } else {
+                2
+            };
+            (rank, path)
+        })
+        .map(|file| Location {
+            file: file.path.clone(),
+            line: 1,
+        })
+}
