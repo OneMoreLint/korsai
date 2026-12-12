@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ra_ap_cfg::{CfgAtom, CfgDiff};
 use ra_ap_hir::{
@@ -96,6 +97,7 @@ struct Builder<'a> {
 pub fn build(loaded: &Loaded) -> (Program, Index) {
     let db = &loaded.db;
     let crates = member_crates(loaded);
+    warm(db, &crates);
     let mut builder = Builder {
         db,
         sema: Semantics::new(db),
@@ -130,6 +132,42 @@ pub fn build(loaded: &Loaded) -> (Program, Index) {
         }
     }
     builder.finish()
+}
+
+fn warm(db: &RootDatabase, crates: &[(Crate, String, Role)]) {
+    let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let db = db.clone();
+            let next = &next;
+            scope.spawn(move || {
+                while let Some(&(krate, ..)) = crates.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    for module in krate.modules(&db) {
+                        for declaration in module.declarations(&db) {
+                            if let ModuleDef::Adt(adt) = declaration {
+                                for field in adt_fields(&db, adt) {
+                                    field.ty(&db);
+                                }
+                            }
+                        }
+                        for imp in module.impl_defs(&db) {
+                            imp.self_ty(&db);
+                            imp.items(&db);
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn adt_fields(db: &RootDatabase, adt: Adt) -> Vec<Field> {
+    match adt {
+        Adt::Struct(item) => item.fields(db),
+        Adt::Union(item) => item.fields(db),
+        Adt::Enum(item) => item.variants(db).into_iter().flat_map(|variant| variant.fields(db)).collect(),
+    }
 }
 
 fn member_crates(loaded: &Loaded) -> Vec<(Crate, String, Role)> {
