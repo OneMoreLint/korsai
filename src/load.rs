@@ -38,9 +38,17 @@ pub fn load(configuration: &Configuration) -> Result<Loaded, String> {
     let cargo = cargo_config(configuration);
     let workspace =
         ProjectWorkspace::load(manifest, &cargo, &|_| {}).map_err(|e| format!("{e:#}"))?;
-    let ProjectWorkspaceKind::Cargo { cargo: packages, .. } = &workspace.kind else {
+    let ProjectWorkspaceKind::Cargo {
+        cargo: packages,
+        error,
+        ..
+    } = &workspace.kind
+    else {
         return Err(format!("`{root}` is not a Cargo workspace"));
     };
+    if let Some(error) = error {
+        return Err(format!("cargo metadata failed, so features and dependencies are unknown: {error:#}"));
+    }
     let workspace_root = packages.workspace_root().to_path_buf();
     let targets = targets(packages);
     let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
@@ -83,6 +91,13 @@ fn cargo_config(configuration: &Configuration) -> CargoConfig {
         target: configuration.target.clone(),
         sysroot: Some(RustLibSource::Discover),
         set_test: true,
+        // Cargo runs `rustc -vV` through the wrappers only to learn the host. A wrapper
+        // can reject the toolchain path that rust-analyzer pins, and then metadata
+        // falls back to `--no-deps` without features or dependencies.
+        extra_env: ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"]
+            .into_iter()
+            .map(|name| (name.to_owned(), Some(String::new())))
+            .collect(),
         ..CargoConfig::default()
     }
 }
