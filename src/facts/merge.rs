@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::load::Dependencies;
 use super::program::{
     BlockingCall, BodyHash, BoolArg, Callee, ClockUse, ConfigField, DetachedTask, ErrorTextMatch,
     FieldReads, File, FileId, Forwarder, Gate, ImportPath, Item, ItemId, ItemKind, LogSwallow,
-    Program, Reexport, Reference, SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo,
-    TupleIndex, Wrapper,
+    PanicSite, Program, Reexport, Reference, SourceErasure, StubFn, SwallowedError, TraitImpl,
+    TraitInfo, TupleIndex, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
@@ -187,6 +187,25 @@ fn unsegment_key(key: &mut CanonicalKey, package: &str, segment: &str) {
     }
 }
 
+/// The facts of the call graph: references, resolved trait calls and panic sites.
+fn unsegment_calls(krate: &mut CrateFacts, package: &str, segment: &str) {
+    let key = |key: &mut CanonicalKey| unsegment_key(key, package, segment);
+    let path = |path: &mut Vec<String>| unsegment_path(path, segment);
+    for raw in &mut krate.references {
+        path(&mut raw.from);
+        raw.holder.iter_mut().for_each(key);
+        key(&mut raw.item);
+    }
+    for raw in &mut krate.dispatches {
+        key(&mut raw.holder);
+        key(&mut raw.callee);
+    }
+    for raw in &mut krate.panic_sites {
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+    }
+}
+
 fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
     let package = krate.package.clone();
     let key = |key: &mut CanonicalKey| unsegment_key(key, &package, segment);
@@ -204,11 +223,7 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         path(&mut item.owner);
         item.parent.iter_mut().for_each(key);
     }
-    for raw in &mut krate.references {
-        path(&mut raw.from);
-        raw.holder.iter_mut().for_each(key);
-        key(&mut raw.item);
-    }
+    unsegment_calls(krate, &package, segment);
     for raw in &mut krate.forwarders {
         key(&mut raw.item);
         if let ForwardTarget::Workspace(target) = &mut raw.target {
@@ -661,6 +676,7 @@ fn merge_references_and_clocks<'a>(
                 test,
                 offloaded: raw.offloaded,
                 foreign_macro: raw.foreign_macro,
+                debug_only: raw.debug_only,
                 unit: krate.target_kind,
             };
             references.push((reference, raw.result.unwrap_or(raw.access)));
@@ -739,6 +755,7 @@ fn merge_anti_slop_facts(
     merge_tasks_and_stubs(crates, file_ids, key_to_id, program);
     merge_bool_args(crates, file_ids, key_to_id, program);
     merge_tuple_indexes(crates, file_ids, key_to_id, program);
+    merge_panics(crates, file_ids, key_to_id, program);
 }
 
 /// Production reads of a returned tuple's field by position, one per place.
@@ -844,6 +861,57 @@ fn merge_bool_args(
             }
         }
     }
+}
+
+/// Panic sites and resolved trait calls of production code, one per place.
+fn merge_panics(
+    crates: &[CrateFacts],
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    let mut seen_sites: HashSet<(FileId, u32, u32, Option<ItemId>)> = HashSet::new();
+    let mut dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
+    for krate in crates {
+        if !is_production_unit(krate) {
+            continue;
+        }
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        for raw in &krate.panic_sites {
+            let Some((file_id, holder)) = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            ) else {
+                continue;
+            };
+            if seen_sites.insert((file_id, raw.line, raw.column, holder)) {
+                program.panic_sites.push(PanicSite {
+                    file: file_id,
+                    line: raw.line,
+                    column: raw.column,
+                    end: raw.end,
+                    holder,
+                    kind: raw.kind,
+                    call: raw.call.clone(),
+                });
+            }
+        }
+        for raw in &krate.dispatches {
+            if let (Some(&holder), Some(&callee)) =
+                (key_to_id.get(&raw.holder), key_to_id.get(&raw.callee))
+            {
+                dispatches.insert((holder, callee));
+            }
+        }
+    }
+    program.dispatches = dispatches.into_iter().collect();
 }
 
 fn merge_errors_and_blocking(

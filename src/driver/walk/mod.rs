@@ -27,6 +27,7 @@ use crate::access;
 use crate::blocking;
 use crate::errors;
 use crate::keys::KeyBuilder;
+use crate::panics;
 use crate::types;
 
 /// The context of the code being walked.
@@ -51,6 +52,9 @@ pub struct Scope<'tcx> {
     pub in_io_pool: bool,
     /// A `saturating_*` function, which clamps on purpose.
     pub in_saturating: bool,
+    /// Runs only with debug assertions on (see [`crate::panics::gated_on_debug`] and
+    /// [`crate::panics::is_debug_condition`]).
+    pub debug_only: bool,
     /// Written by a derive or another package's item macro (see [`scan::is_generated`]).
     pub generated: bool,
     /// Type information of the body being walked, if any.
@@ -197,6 +201,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             in_offload: false,
             in_io_pool: false,
             in_saturating: false,
+            debug_only: false,
             generated: false,
             typeck: None,
         };
@@ -271,6 +276,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             in_offload: false,
             in_io_pool: false,
             in_saturating: false,
+            debug_only: false,
             generated: self.scope().generated,
             typeck: None,
         }
@@ -320,6 +326,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             typeck: None,
             ..self.scope().clone()
         };
+        scope.debug_only |= panics::item_gated_on_debug(self.tcx, def_id);
         match &item.kind {
             // An impl holds nothing itself: its members do.
             ItemKind::Impl(_) => scope.in_drop = errors::is_drop_impl(self.tcx, def_id.to_def_id()),
@@ -431,6 +438,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             holder: key.clone().or_else(|| self.scope().holder.clone()),
             in_async,
             in_saturating,
+            debug_only: self.scope().debug_only
+                || panics::gated_on_debug(self.tcx, self.tcx.local_def_id_to_hir_id(def_id)),
             ..self.scope().clone()
         };
         self.within(scope, |walker| {
@@ -470,6 +479,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             holder: key.clone().or_else(|| self.scope().holder.clone()),
             in_async,
             in_saturating,
+            debug_only: self.scope().debug_only
+                || panics::gated_on_debug(self.tcx, self.tcx.local_def_id_to_hir_id(def_id)),
             ..self.scope().clone()
         };
         self.within(scope, |walker| {
@@ -891,8 +902,19 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
     }
 
     fn visit_stmt(&mut self, stmt: &'tcx hir::Stmt<'tcx>) {
-        self.each(|collector, cx| collector.stmt(cx, stmt));
-        intravisit::walk_stmt(self, stmt);
+        let gated = match stmt.kind {
+            hir::StmtKind::Let(local) => panics::gated_on_debug(self.tcx, local.hir_id),
+            _ => panics::gated_on_debug(self.tcx, stmt.hir_id),
+        };
+        let walk = |walker: &mut Self| {
+            walker.each(|collector, cx| collector.stmt(cx, stmt));
+            intravisit::walk_stmt(walker, stmt);
+        };
+        if gated {
+            self.debug_scope(walk);
+        } else {
+            walk(self);
+        }
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
@@ -901,8 +923,37 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             self.visit_expr(inner);
             return;
         }
+        if panics::gated_on_debug(self.tcx, expr.hir_id) {
+            self.debug_scope(|walker| walker.visit_expr_inner(expr));
+        } else {
+            self.visit_expr_inner(expr);
+        }
+    }
+}
+
+impl<'tcx> Walker<'_, 'tcx> {
+    fn debug_scope(&mut self, walk: impl FnOnce(&mut Self)) {
+        if self.scope().debug_only {
+            walk(self);
+        } else {
+            let scope = Scope {
+                debug_only: true,
+                ..self.scope().clone()
+            };
+            self.within(scope, walk);
+        }
+    }
+
+    fn visit_expr_inner(&mut self, expr: &'tcx Expr<'tcx>) {
         self.each(|collector, cx| collector.expr(cx, expr));
         match &expr.kind {
+            ExprKind::If(cond, then, otherwise) if panics::is_debug_condition(self.tcx, cond) => {
+                self.visit_expr(cond);
+                self.debug_scope(|walker| walker.visit_expr(then));
+                if let Some(otherwise) = otherwise {
+                    self.visit_expr(otherwise);
+                }
+            }
             ExprKind::Closure(closure) if blocking::is_async_closure(closure.kind) => {
                 let scope = Scope {
                     in_async: !self.scope().in_io_pool,

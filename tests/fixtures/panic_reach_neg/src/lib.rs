@@ -1,0 +1,98 @@
+pub fn check(values: &[u8]) -> usize {
+    debug_assert!(values.len() < 64, "callers pass short slices");
+    debug_assert!(valid(values), "callers pass sorted slices");
+    #[cfg(debug_assertions)]
+    validate(values);
+    if cfg!(debug_assertions) {
+        validate(values);
+    }
+    values.len()
+}
+
+fn valid(values: &[u8]) -> bool {
+    values.windows(2).all(|pair| pair[0] <= pair[1])
+}
+
+#[cfg(debug_assertions)]
+fn validate(values: &[u8]) {
+    assert!(values.first().copied().unwrap() < 200, "small values");
+}
+
+pub fn quiet(values: &mut Vec<u8>, table: [u8; 4]) -> u8 {
+    let mut sum = table[0].wrapping_add(table[3]);
+    for value in values.iter().step_by(2) {
+        sum = sum.wrapping_add(*value);
+    }
+    for chunk in values.chunks(STRIDE) {
+        sum = sum.wrapping_add(chunk.len() as u8);
+    }
+    sum = sum.wrapping_add(values[..].len() as u8);
+    values.drain(..);
+    sum.wrapping_add(LIMIT)
+}
+
+const STRIDE: usize = 4;
+
+const LIMIT: u8 = {
+    assert!(STRIDE > 0, "a stride of zero never advances");
+    3
+};
+
+pub fn name() -> &'static str {
+    const {
+        match "on".len() {
+            2 => "on",
+            _ => panic!("the literal has two bytes"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses() {
+        assert_eq!("4".parse::<u8>().unwrap(), 4);
+    }
+}
+
+pub fn copy(out: &mut [u8; 4], from: &[u8; 4]) {
+    out.copy_from_slice(from);
+}
+
+pub struct Sorted {
+    items: Vec<u32>,
+}
+
+impl Sorted {
+    pub fn add(&mut self, value: u32) {
+        let at = self.items.partition_point(|&item| item < value);
+        self.items.insert(at, value);
+    }
+
+    pub fn set(&mut self, value: u32) {
+        match self.items.binary_search(&value) {
+            Ok(at) => {
+                if let Some(slot) = self.items.get_mut(at) {
+                    *slot = value;
+                }
+            }
+            Err(at) => self.items.insert(at, value),
+        }
+    }
+
+    pub fn take(&mut self, value: u32) -> Option<u32> {
+        let at = self.items.iter().position(|&item| item == value)?;
+        Some(self.items.swap_remove(at))
+    }
+
+    pub fn read(&self, value: u32) -> u32 {
+        let found = self.items.binary_search(&value);
+        if let Ok(at) = found { self.items[at] } else { 0 }
+    }
+}
+
+pub fn batched(out: &mut [f32]) -> usize {
+    let whole = out.len() - out.len() % 4;
+    let (head, _) = out.split_at_mut(whole);
+    head.len()
+}

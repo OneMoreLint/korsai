@@ -9,6 +9,7 @@ use crate::collect::callsites::CallSites;
 use crate::collect::clocks::Clocks;
 use crate::collect::error_text::ErrorTextMatches;
 use crate::collect::items::Definitions;
+use crate::collect::panics::Panics;
 use crate::collect::refs::{MacroUses, References};
 use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
@@ -53,6 +54,7 @@ pub fn extract(
     walker.add(SwallowedErrors::default());
     walker.add(ErrorTextMatches::default());
     walker.add(BlockingCalls::default());
+    walker.add(Panics::default());
     walker.add(References::default());
     walker.add(WrapperFns::default());
     walker.add(CallSites::default());

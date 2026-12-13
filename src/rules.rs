@@ -209,6 +209,9 @@ rules! {
     ForwardingWrapper => "forwarding-wrapper", Architecture, HOLLOW,
         "One-field tuple structs whose methods forward to the field and that every constructor builds without a check.",
         "use the field's type directly and delete the wrapper, or give it an invariant: a private field and a constructor that rejects bad input";
+    PanicReachableFromPub => "panic-reachable-from-pub", Architecture, ERRORS,
+        "Panics (`unwrap`, `expect`, indexing, `panic!`, `assert!`, panicking std calls) that a function a library exports reaches through workspace calls.",
+        "return the failure as an `Option` or a `Result` up to the public function, or take a type whose values cannot fail the check";
 }
 
 impl Lint {

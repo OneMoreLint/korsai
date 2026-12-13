@@ -109,7 +109,15 @@ fn field_leak() {
 #[test]
 fn field_leak_shapes() {
     check(&[
-        case("small_types", None, &[]),
+        case(
+            "small_types",
+            None,
+            &[
+                "panic-reachable-from-pub logstats::stats::tally::Tally::busiest",
+                "panic-reachable-from-pub logstats::stats::tally::Tally::count",
+                "panic-reachable-from-pub logstats::stats::tally::Tally::record",
+            ],
+        ),
         case("slice_getters", None, &["field-leak fx::q::Q::tag"]),
         case(
             "slice_receivers",
@@ -119,6 +127,7 @@ fn field_leak_shapes() {
                 "field-leak fx::q::Q::inner",
                 "field-leak fx::q::Q::items",
                 "field-leak fx::q::Q::tag",
+                "panic-reachable-from-pub fx::user::by_slice",
             ],
         ),
         case(
@@ -150,6 +159,7 @@ fn field_leak_shapes() {
             &[
                 "field-leak macros::queue::Queue::items",
                 "field-leak macros::queue::Queue::spare",
+                "panic-reachable-from-pub macros::check::verify",
             ],
         ),
     ]);
@@ -322,7 +332,18 @@ fn pass_through_layer() {
         report(&found, "shop::locked::BuiltService").evidence[0],
         "3 of its 4 public functions only forward to `shop::repo::UserRepository`, passing their arguments unchanged"
     );
-    check(&[case("shallow", None, &[]), case("generic_bound", None, &[])]);
+    check(&[
+        case(
+            "shallow",
+            None,
+            &[
+                "panic-reachable-from-pub inventory::store::table::Table::put",
+                "panic-reachable-from-pub inventory::store::table::Table::take",
+                "panic-reachable-from-pub inventory::store::table::Table::value",
+            ],
+        ),
+        case("generic_bound", None, &[]),
+    ]);
     // A publishable library's public type over an internal one is a facade, not a layer.
     assert_eq!(only("pass_facade", None, rule), BTreeSet::new());
     assert_eq!(
@@ -2323,6 +2344,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "dependency_for_one_item_pos",
         "dup_body_pos",
         "forwarding_wrapper_pos",
+        "panic_reach_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2358,7 +2380,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 27, "{rules:?}");
+    assert_eq!(rules.len(), 28, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2687,6 +2709,7 @@ fn tuple_return_indexed() {
             "tuple_index_pos",
             None,
             &[
+                "panic-reachable-from-pub fx::span::split",
                 "tuple-return-indexed fx::span::Text::bounds",
                 "tuple-return-indexed fx::span::split",
             ],
@@ -2704,13 +2727,55 @@ fn tuple_return_indexed() {
                 "tuple-return-indexed fx::span::parse",
             ],
         ),
-        case("tuple_index_neg", None, &[]),
+        case(
+            "tuple_index_neg",
+            None,
+            &[
+                "panic-reachable-from-pub fx::span::measure",
+                "panic-reachable-from-pub fx::span::split",
+            ],
+        ),
         case(
             "tuple_index_evade",
             None,
             &[
                 "tuple-return-indexed fx_core::grid::Grid::size",
                 "tuple-return-indexed fx_core::grid::origin",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn panic_reachable_from_pub() {
+    check(&[
+        case(
+            "panic_reach_pos",
+            None,
+            &[
+                "panic-reachable-from-pub app::<Grid as Index<usize>>::index",
+                "panic-reachable-from-pub app::<Rows as Index<RangeFull>>::index",
+                "panic-reachable-from-pub app::<Wire as Codec>::decode",
+                "panic-reachable-from-pub app::bounded",
+                "panic-reachable-from-pub app::digits",
+                "panic-reachable-from-pub app::fail",
+                "panic-reachable-from-pub dep::first",
+            ],
+        ),
+        case("panic_reach_neg", None, &[]),
+        case(
+            "panic_reach_evade",
+            None,
+            &[
+                "panic-reachable-from-pub app::Sorted::cleared",
+                "panic-reachable-from-pub app::Sorted::err_removed",
+                "panic-reachable-from-pub app::Sorted::other_vec",
+                "panic-reachable-from-pub app::Sorted::repeated",
+                "panic-reachable-from-pub app::Sorted::shifted",
+                "panic-reachable-from-pub app::get",
+                "panic-reachable-from-pub app::halves",
+                "panic-reachable-from-pub app::in_vendored_args",
+                "panic-reachable-from-pub app::parse_one",
             ],
         ),
     ]);

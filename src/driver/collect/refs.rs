@@ -51,6 +51,7 @@ impl<'tcx> Collector<'tcx> for References {
             test: cx.scope.test,
             offloaded: cx.scope.in_offload,
             foreign_macro,
+            debug_only: cx.scope.debug_only,
         });
     }
 

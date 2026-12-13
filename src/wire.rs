@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 13;
+pub const WIRE_VERSION: u32 = 14;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -273,6 +273,10 @@ pub struct CrateFacts {
     pub body_hashes: Vec<RawBodyHash>,
     #[serde(default)]
     pub tuple_indexes: Vec<RawTupleIndex>,
+    #[serde(default)]
+    pub panic_sites: Vec<RawPanicSite>,
+    #[serde(default)]
+    pub dispatches: Vec<RawDispatch>,
 }
 
 /// A positional field read (`.0`) of the tuple that a workspace function declares as its
@@ -409,6 +413,7 @@ pub struct RawCrateAllow {
     pub lint: String,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawRef {
     pub file: String,
@@ -427,6 +432,43 @@ pub struct RawRef {
     /// at the user's call site. Counts for liveness and call graphs, not for module structure.
     #[serde(default)]
     pub foreign_macro: bool,
+    /// Runs only with debug assertions on: under `#[cfg(debug_assertions)]`, in
+    /// `if cfg!(debug_assertions)` or in a `debug_assert!`.
+    #[serde(default)]
+    pub debug_only: bool,
+}
+
+/// A place in production code that panics on some input: `unwrap`, `expect`, indexing, a
+/// panicking macro, or a call of a known panicking API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawPanicSite {
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub kind: WirePanicKind,
+    /// What panics, as written: `Option::unwrap`, `panic!`, `assert_eq!`, `[]`.
+    pub call: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum WirePanicKind {
+    Unwrap,
+    Indexing,
+    Macro,
+    Assert,
+    Call,
+}
+
+/// A call of a trait method that the type checker resolves to a workspace implementation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawDispatch {
+    pub holder: CanonicalKey,
+    pub callee: CanonicalKey,
 }
 
 /// A function whose body only calls another function, passing its own parameters on.

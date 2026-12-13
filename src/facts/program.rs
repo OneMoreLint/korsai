@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
     BoolArgVia, RawCrateAllow as CrateAllow, ReexportKind, WireFieldFacts as FieldFacts,
-    WireItemKind as ItemKind, WireVis as Visibility,
+    WireItemKind as ItemKind, WirePanicKind as PanicKind, WireVis as Visibility,
 };
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
@@ -27,6 +27,10 @@ pub struct Program {
     pub swallowed_errors: Vec<SwallowedError>,
     pub blocking_calls: Vec<BlockingCall>,
     pub error_text_matches: Vec<ErrorTextMatch>,
+    /// Places in production code that panic on some input.
+    pub panic_sites: Vec<PanicSite>,
+    /// Calls of trait methods resolved to a workspace implementation: (caller, implementation).
+    pub dispatches: Vec<(ItemId, ItemId)>,
     pub traits: Vec<TraitInfo>,
     pub trait_impls: Vec<TraitImpl>,
     pub derive_used: HashSet<ItemId>,
@@ -144,6 +148,8 @@ pub struct Reference {
     pub offloaded: bool,
     /// Written by another package's macro: counts for liveness, not for module structure.
     pub foreign_macro: bool,
+    /// Runs only with debug assertions on.
+    pub debug_only: bool,
     /// The kind of the target the reference is written in.
     pub unit: TargetKind,
 }
@@ -200,6 +206,19 @@ pub struct BlockingCall {
     pub holder: Option<ItemId>,
     pub call: String,
     pub in_async: bool,
+}
+
+/// A place that panics on some input; fields as in `RawPanicSite`.
+#[derive(Debug, Clone)]
+pub struct PanicSite {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
+    pub holder: Option<ItemId>,
+    pub kind: PanicKind,
+    pub call: String,
 }
 
 #[derive(Debug, Clone)]

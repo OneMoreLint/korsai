@@ -1,0 +1,124 @@
+use rustc_hir::def_id::DefId;
+use rustc_hir::{Expr, ExprKind};
+use rustc_span::Span;
+
+use korsai::wire::{CrateFacts, RawDispatch, RawPanicSite, WirePanicKind};
+
+use crate::panics::{self, Bound};
+use crate::walk::{Call, Collector, Cx};
+
+/// Places in production code that panic, and calls of trait methods that run a workspace
+/// implementation: with the references, they are the call graph from public functions to
+/// panics.
+#[derive(Default)]
+pub struct Panics {
+    sites: Vec<RawPanicSite>,
+    dispatches: Vec<RawDispatch>,
+}
+
+impl Panics {
+    fn site(&mut self, cx: &mut Cx<'_, '_>, span: Span, kind: WirePanicKind, call: String) {
+        let Some(site) = cx.position(span) else {
+            return;
+        };
+        self.sites.push(RawPanicSite {
+            file: site.file,
+            line: site.line,
+            column: site.column,
+            end: site.end,
+            module: cx.scope.module(),
+            holder: cx.scope.holder(),
+            kind,
+            call,
+        });
+    }
+
+    fn dispatch(&mut self, cx: &Cx<'_, '_>, callee: DefId) {
+        if let Some(holder) = cx.scope.holder()
+            && let Some(callee) = cx.keys.key_for_def(callee)
+        {
+            self.dispatches.push(RawDispatch { holder, callee });
+        }
+    }
+}
+
+fn skipped(cx: &Cx<'_, '_>, span: Span) -> bool {
+    cx.scope.test
+        || cx.scope.debug_only
+        || panics::from_dependency_macro(cx.tcx, span, |def_id| cx.keys.is_workspace_def(def_id))
+}
+
+impl<'tcx> Collector<'tcx> for Panics {
+    fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
+        if skipped(cx, call.expr.span) {
+            return;
+        }
+        if let Some((kind, label)) = panics::panicking_call(
+            cx.tcx,
+            cx.scope.typeck_of(call.expr.hir_id),
+            call.def_id,
+            call.expr,
+        ) {
+            if !panics::in_const_context(cx.tcx, call.expr.hir_id) {
+                self.site(cx, call.span.to(call.expr.span), kind, label);
+            }
+            return;
+        }
+        let args_at = match call.expr.kind {
+            ExprKind::Call(callee, _) => callee.hir_id,
+            _ => call.expr.hir_id,
+        };
+        if let Some(typeck) = cx.scope.typeck_of(args_at)
+            && let Some(args) = typeck.node_args_opt(args_at)
+            && let Some(callee) = panics::resolved_impl(cx.tcx, call.def_id, args)
+            && cx.keys.is_workspace_def(callee)
+        {
+            self.dispatch(cx, callee);
+        }
+    }
+
+    fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
+        let ExprKind::Index(base, index, _) = expr.kind else {
+            return;
+        };
+        if skipped(cx, expr.span) {
+            return;
+        }
+        let Some(typeck) = cx.scope.typeck_of(expr.hir_id) else {
+            return;
+        };
+        let full_range = panics::is_full_range(cx.tcx, typeck.expr_ty(index));
+        if let Some(def_id) = typeck.type_dependent_def_id(expr.hir_id) {
+            let resolved = typeck
+                .node_args_opt(expr.hir_id)
+                .and_then(|args| panics::resolved_impl(cx.tcx, def_id, args));
+            if let Some(callee) = resolved.filter(|&callee| cx.keys.is_workspace_def(callee)) {
+                self.dispatch(cx, callee);
+                return;
+            }
+            if full_range {
+                return;
+            }
+        } else if full_range
+            || !panics::panicking_index(cx.tcx, typeck.expr_ty_adjusted(base), index)
+        {
+            return;
+        }
+        if panics::in_const_context(cx.tcx, expr.hir_id)
+            || panics::searched_index(cx.tcx, typeck, base, index, Bound::Below)
+        {
+            return;
+        }
+        self.site(
+            cx,
+            expr.span,
+            WirePanicKind::Indexing,
+            "indexing".to_owned(),
+        );
+    }
+
+    fn finish(self: Box<Self>, facts: &mut CrateFacts) {
+        facts.panic_sites = self.sites;
+        facts.dispatches = self.dispatches;
+    }
+}

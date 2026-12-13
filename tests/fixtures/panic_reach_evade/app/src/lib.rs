@@ -1,0 +1,63 @@
+pub fn get(value: Option<u8>) -> u8 {
+    dep::must!(value)
+}
+
+pub fn halves(bytes: &[u8]) -> usize {
+    let (head, _) = bytes.split_at(4);
+    head.len()
+}
+
+pub fn all(texts: &[&str]) -> Vec<u32> {
+    texts.iter().copied().map(parse_one).collect()
+}
+
+fn parse_one(text: &str) -> u32 {
+    let at = text.len();
+    u32::from(*text.as_bytes().get(at).unwrap())
+}
+
+pub fn from_vendored(value: Option<u8>) -> u8 {
+    vendored::must!(value)
+}
+
+pub fn in_vendored_args(value: Option<u8>) -> u8 {
+    vendored::keep!(value.unwrap())
+}
+
+pub struct Sorted {
+    items: Vec<u32>,
+    other: Vec<u32>,
+}
+
+impl Sorted {
+    pub fn err_removed(&mut self, value: u32) {
+        if let Err(slot) = self.items.binary_search(&value) {
+            self.items.remove(slot);
+        }
+    }
+
+    pub fn cleared(&mut self, value: u32) {
+        let at = self.items.partition_point(|&item| item < value);
+        self.items.clear();
+        self.items.insert(at, value);
+    }
+
+    pub fn other_vec(&mut self, value: u32) {
+        let at = self.items.partition_point(|&item| item < value);
+        self.other.insert(at, value);
+    }
+
+    pub fn shifted(&mut self, value: u32) {
+        let at = self.items.partition_point(|&item| item < value);
+        self.items.insert(at + 1, value);
+    }
+
+    pub fn repeated(&mut self, value: u32) {
+        let Some(at) = self.items.iter().position(|&item| item == value) else {
+            return;
+        };
+        for _ in 0..2 {
+            self.items.remove(at);
+        }
+    }
+}

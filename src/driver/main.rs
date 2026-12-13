@@ -22,6 +22,7 @@ mod errors;
 mod extract;
 mod files;
 mod keys;
+mod panics;
 mod passes;
 mod paths;
 mod types;
