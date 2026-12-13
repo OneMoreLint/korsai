@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 
 - `error-source-erasure` (slop): code that only uses an error as text (`e.to_string()`, `format!`/`anyhow!`/`eyre!`/`bail!` arguments, `anyhow::Error::msg`) to build an error type that could have kept it as its source (`anyhow::Error`, `eyre::Report`, `std::io::Error`, `Box<dyn Error>`, a workspace error type with a field holding an error, or a type with an associated function that takes the error itself, such as alloy's `TransportErrorKind::custom` beside `custom_str`). Covers `.map_err(|e| ..)` closures, `Err(e) => Err(..)` / `return Err(..)` / `bail!(..)` arms and `if let Err(e)` branches, and errors a method gives back (`e.into_inner()`). Sources that are no `std::error::Error` or not `Send + Sync + 'static`, text-only targets, `map_err(|_| ..)`, `{e:#}` of an `anyhow::Error` and text passed through a function before it becomes the error (`redact(&e.to_string())`) are not reported.
@@ -116,6 +118,7 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.2.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/OneMoreLint/korsai/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OneMoreLint/korsai/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OneMoreLint/korsai/releases/tag/v0.1.0
