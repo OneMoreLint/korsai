@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   check:
     name: ${{ matrix.name }}
@@ -14,22 +20,24 @@ jobs:
       matrix:
         include:
           - name: macOS arm64
-            os: macos-14
+            os: macos-latest
           - name: Linux x86_64
             os: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install pinned nightly toolchain
         run: rustup show active-toolchain
 
+      - uses: Swatinem/rust-cache@v2
+
       - name: Clippy pedantic
-        run: cargo clippy --all-targets -- -D warnings -W clippy::pedantic
+        run: cargo clippy --all-targets --locked -- -D warnings -W clippy::pedantic
 
       - name: Integration tests
-        run: cargo test
+        run: cargo test --locked
 
       - name: Dogfood self-check
         run: |
-          cargo build --release --bins
+          cargo build --release --locked --bins
           ./target/release/korsai check .

@@ -20,7 +20,7 @@ STAGE_DIR="$OUT_DIR/$BUNDLE_NAME"
 ARCHIVE="$OUT_DIR/${BUNDLE_NAME}.tar.gz"
 
 echo "Building korsai (${VERSION}) for ${HOST} with portable rpath..."
-(cd "$ROOT" && KORSAI_PORTABLE_RPATH=1 cargo build --release --bins)
+(cd "$ROOT" && KORSAI_PORTABLE_RPATH=1 cargo build --release --locked --bins)
 
 rm -rf "$STAGE_DIR" "$ARCHIVE" "${ARCHIVE}.sha256"
 mkdir -p \
