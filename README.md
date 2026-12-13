@@ -11,7 +11,7 @@
   <a href="https://github.com/OneMoreLint/korsai/actions/workflows/ci.yml"><img src="https://github.com/OneMoreLint/korsai/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#install--usage"><img src="https://img.shields.io/badge/prebuilt-macOS%20%7C%20Linux-2f81f7" alt="Prebuilt for macOS and Linux"></a>
   <a href="#using-with-coding-agents"><img src="https://img.shields.io/badge/agent%20plugin-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity-8a63d2" alt="Agent plugin for Claude Code, Codex and Antigravity"></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="MIT or Apache-2.0 license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
 <p align="center">

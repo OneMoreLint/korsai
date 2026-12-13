@@ -281,7 +281,7 @@ jobs:
             desc "Deterministic Rust linter against AI slop via rustc_driver"
             homepage "https://github.com/OneMoreLint/korsai"
             version "${VERSION}"
-            license any_of: ["MIT", "Apache-2.0"]
+            license "MIT"
             preserve_rpath
 
             on_macos do
