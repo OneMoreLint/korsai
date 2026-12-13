@@ -993,6 +993,9 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         ("lookalike_flush", "let _ = <Result>"),
         ("lookalike_send_error", "let _ = <Result>"),
         ("lookalike_sender", "let _ = <Result>"),
+        ("narrating_comment_above", "let _ = <Result>"),
+        ("narrating_comment_after", "let _ = <Result>"),
+        ("narrating_comment_in_arm", "Err(_) => {}"),
         ("success_on_failure", "Err(_) => return Ok(..)"),
         ("unused_underscore_binding", "let _x = <Result> (never used)"),
     ]

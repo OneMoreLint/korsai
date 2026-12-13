@@ -99,6 +99,25 @@ pub fn lookalike_send_error() {
     let _ = local_send();
 }
 
+// A comment that narrates the code instead of stating intent is not an excuse.
+pub fn narrating_comment_above() {
+    // Try to read the config
+    let _ = fallible();
+}
+
+pub fn narrating_comment_after() {
+    let _ = fallible(); // update the cache
+}
+
+pub fn narrating_comment_in_arm() {
+    match fallible() {
+        Ok(v) => println!("{v}"),
+        Err(_) => {
+            // Handle the error
+        }
+    }
+}
+
 // ---- not reported ----
 
 pub fn underscore_binding_used() -> bool {
@@ -119,9 +138,18 @@ pub fn commented_arm() {
     match fallible() {
         Ok(v) => println!("{v}"),
         Err(_) => {
-            // Fall back to the defaults: a missing value is fine here.
+            // Ignored: fall back to the defaults.
         }
     }
+}
+
+pub fn ok_if_it_fails() {
+    // OK if this fails: the cache is optional.
+    let _ = fallible();
+}
+
+pub fn korsai_allow_comment() {
+    let _ = fallible(); // korsai: allow
 }
 
 pub fn comment_on_same_line() {
@@ -183,6 +211,14 @@ pub fn if_let_with_else() -> u32 {
     } else {
         0
     }
+}
+
+pub fn if_let_read_dir() -> usize {
+    let mut count = 0;
+    if let Ok(entries) = std::fs::read_dir("cache") {
+        count = entries.count();
+    }
+    count
 }
 
 pub fn if_let_non_error_type() {

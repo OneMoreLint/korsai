@@ -387,6 +387,7 @@ fn detect_expr<'tcx>(
                     ExprKind::Call(..) | ExprKind::MethodCall(..)
                 )
                 || !discarded_result(tcx, typeck, let_expr.init)
+                || lists_a_directory(tcx, typeck, let_expr.init)
             {
                 return None;
             }
@@ -405,7 +406,9 @@ fn is_deliberate(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, hir_id: HirId, spa
         || builds_errors(tcx, typeck.hir_owner.def_id)
 }
 
-/// `let _ = self.print(); // Swallow broken pipe errors`, or the comment on the line above.
+/// `let _ = self.print(); // Swallow broken pipe errors`, or such a comment on the line above.
+/// Only a comment that states the intent counts: code that comments every line
+/// (`// Try to read config`) says nothing about the discarded error.
 fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
     let source_map = tcx.sess.source_map();
     let (Ok(first), Ok(last)) = (source_map.lookup_line(span.lo()), source_map.lookup_line(span.hi()))
@@ -414,7 +417,9 @@ fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
     };
     let after_end = last.sf.get_line(last.line).is_some_and(|text| {
         let column = source_map.lookup_char_pos(span.hi()).col.0;
-        text.chars().skip(column).collect::<String>().contains("//")
+        let rest: String = text.chars().skip(column).collect();
+        rest.split_once("//")
+            .is_some_and(|(_, comment)| states_intent(comment))
     });
     let line_above = first
         .line
@@ -422,9 +427,87 @@ fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
         .and_then(|line| first.sf.get_line(line))
         .is_some_and(|text| {
             let text = text.trim_start();
-            text.starts_with("//") && !text.starts_with("///") && !text.starts_with("//!")
+            !text.starts_with("///")
+                && !text.starts_with("//!")
+                && text.strip_prefix("//").is_some_and(states_intent)
         });
     after_end || line_above
+}
+
+/// Phrases that say the error is dropped on purpose.
+const INTENT: [&str; 27] = [
+    "ignore",
+    "ignoring",
+    "intentional",
+    "deliberate",
+    "on purpose",
+    "best-effort",
+    "best effort",
+    "swallow",
+    "do not care",
+    "don't care",
+    "not care",
+    "ok if",
+    "okay if",
+    "fine if",
+    "ok to fail",
+    "can fail",
+    "may fail",
+    "might fail",
+    "harmless",
+    "nothing to do",
+    "no-op",
+    "broken pipe",
+    "already logged",
+    "already reported",
+    "already handled",
+    "korsai: allow",
+    "korsai:allow",
+];
+
+/// Whether a comment states that the discard is intended (case-insensitive, phrases start
+/// at a word boundary: `ignored`, `intentionally` and `deliberately` match).
+fn states_intent(comment: &str) -> bool {
+    let comment = comment.to_lowercase();
+    INTENT.iter().any(|phrase| {
+        comment.match_indices(phrase).any(|(at, _)| {
+            !comment[..at]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+        })
+    })
+}
+
+/// Splits source into its code and its comments (`//` to the end of the line, `/* .. */`).
+fn split_comments(text: &str) -> (String, String) {
+    let (mut code, mut comments) = (String::new(), String::new());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let line = rest.find("//");
+        let block = rest.find("/*");
+        match (line, block) {
+            (Some(at), block) if block.is_none_or(|b| at < b) => {
+                code.push_str(&rest[..at]);
+                let end = rest[at..].find('\n').map_or(rest.len(), |n| at + n);
+                comments.push_str(&rest[at + 2..end]);
+                comments.push('\n');
+                rest = &rest[end..];
+            }
+            (_, Some(at)) => {
+                code.push_str(&rest[..at]);
+                let end = rest[at + 2..].find("*/").map_or(rest.len(), |n| at + 2 + n + 2);
+                comments.push_str(rest[at + 2..end].trim_end_matches("*/"));
+                comments.push('\n');
+                rest = &rest[end..];
+            }
+            _ => {
+                code.push_str(rest);
+                rest = "";
+            }
+        }
+    }
+    (code, comments)
 }
 
 /// Cleanup whose failure is dropped because the block is about to return another error
@@ -567,6 +650,33 @@ fn in_module(tcx: TyCtxt<'_>, def_id: DefId, module: &str) -> bool {
         cursor = tcx.opt_parent(parent);
     }
     false
+}
+
+/// `if let Ok(entries) = fs::read_dir(dir) { .. }`: walk what exists; a missing directory
+/// means there is nothing to do.
+fn lists_a_directory<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    let expr = peel_await_and_drop(expr);
+    let did = match expr.kind {
+        ExprKind::MethodCall(..) => typeck.type_dependent_def_id(expr.hir_id),
+        ExprKind::Call(callee, _) => match callee.kind {
+            ExprKind::Path(ref qpath) if typeck.hir_owner == callee.hir_id.owner => {
+                match typeck.qpath_res(qpath, callee.hir_id) {
+                    Res::Def(DefKind::Fn | DefKind::AssocFn, did) => Some(did),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    did.is_some_and(|did| {
+        matches!(tcx.crate_name(did.krate).as_str(), "std" | "tokio")
+            && tcx.item_name(did).as_str() == "read_dir"
+    })
 }
 
 fn is_mem_drop(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> bool {
@@ -858,7 +968,8 @@ fn is_variant_call(expr: &Expr<'_>, variant: &str) -> bool {
 
 /// `Err(_) => {}` / `=> ()` / `=> continue`, and `Err(_) => return Ok(..)` /
 /// `return Default::default()`, which turn a failure into success. Judged on the source, so a
-/// logging macro that expands to nothing or an explaining comment makes the arm deliberate.
+/// logging macro that expands to nothing, or a comment stating the intent, makes the arm
+/// deliberate.
 /// (`Err(_) => return None` is left alone: in a function returning `Option`, `None` already
 /// is the failure.)
 fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> Option<&'static str> {
@@ -872,19 +983,21 @@ fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> Option<&'static str> {
         return None;
     }
     let text = tcx.sess.source_map().span_to_snippet(arm.body.span).ok()?;
-    let text = text.trim();
-    let inner = text
+    let (code, comments) = split_comments(&text);
+    if states_intent(&comments) {
+        return None;
+    }
+    let code = code.trim();
+    let inner = code
         .strip_prefix('{')
         .and_then(|rest| rest.strip_suffix('}'))
-        .unwrap_or(text)
+        .unwrap_or(code)
         .trim();
     if matches!(inner, "" | "()" | "{}" | "continue" | "continue;") {
         return Some("Err(_) => {}");
     }
-    let only_return = inner.starts_with("return")
-        && !inner.trim_end_matches(';').contains([';', '!'])
-        && !inner.contains("//")
-        && !inner.contains("/*");
+    let only_return =
+        inner.starts_with("return") && !inner.trim_end_matches(';').contains([';', '!']);
     let value = returned_value(arm.body).filter(|_| only_return)?;
     if is_variant_call(value, "Ok") {
         Some("Err(_) => return Ok(..)")
