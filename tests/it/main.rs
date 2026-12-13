@@ -990,6 +990,8 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         ("dropped", "drop(<Result>)"),
         ("empty_err_arm", "Err(_) => {}"),
         ("if_let_without_else", "if let Ok(..) = <Result> without else"),
+        // A suppression without a reason is ignored; with one, the finding is suppressed.
+        ("korsai_allow_without_reason", "let _ = <Result>"),
         ("lookalike_flush", "let _ = <Result>"),
         ("lookalike_send_error", "let _ = <Result>"),
         ("lookalike_sender", "let _ = <Result>"),
@@ -1204,3 +1206,5 @@ fn ident_crate_root_allow_is_reported_once_at_the_attribute() {
         .unwrap();
     assert_eq!(tool.notes[0], "hidden: `tool::leftover`");
 }
+
+mod ux;

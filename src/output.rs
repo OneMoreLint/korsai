@@ -1,45 +1,175 @@
 use std::fmt::Write;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
+use crate::Report;
+use crate::baseline::fingerprint;
 use crate::diagnostic::Diagnostic;
+use crate::rules::{RULES, Rule};
 
-pub fn text(diagnostics: &[Diagnostic]) -> String {
+/// Version of the JSON output's shape; bumped when a field changes meaning or goes away.
+const JSON_VERSION: u32 = 1;
+
+/// Findings grouped by file and sorted by line; findings without a location come last.
+pub fn text(report: &Report) -> String {
+    let mut diagnostics: Vec<&Diagnostic> = report.diagnostics.iter().collect();
+    diagnostics.sort_by(|a, b| {
+        let place = |d: &Diagnostic| d.location.as_ref().map(|l| (l.file.clone(), l.line));
+        (place(a).is_none(), place(a), a.lint, &a.key).cmp(&(place(b).is_none(), place(b), b.lint, &b.key))
+    });
     let mut out = String::new();
     for diagnostic in diagnostics {
-        let _ = writeln!(out, "error[{}]: {}", diagnostic.lint.name(), diagnostic.message);
+        let rule = diagnostic.lint.rule();
+        let _ = writeln!(out, "{}[{}]: {}", rule.severity.name(), rule.name, diagnostic.message);
         if let Some(location) = &diagnostic.location {
             let _ = writeln!(out, "  --> {}:{}:1", location.file, location.line);
         }
         for note in &diagnostic.notes {
             let _ = writeln!(out, "  = note: {note}");
         }
+        let _ = writeln!(out, "  = help: {}", rule.help);
+        if diagnostic.location.is_some() {
+            let _ = writeln!(out, "  = allow: {}", allow(rule));
+        }
+        let _ = writeln!(out, "  = docs: {}", rule.docs());
         out.push('\n');
     }
-    if diagnostics.is_empty() {
-        out.push_str("korsai: ok\n");
+    for note in &report.notes {
+        let _ = writeln!(out, "note: {note}");
+    }
+    let hidden: Vec<String> = [(report.suppressed, "suppressed"), (report.baselined, "baselined")]
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    let hidden = if hidden.is_empty() {
+        String::new()
     } else {
-        let _ = writeln!(out, "korsai: {} errors", diagnostics.len());
+        format!(" ({})", hidden.join(", "))
+    };
+    match report.diagnostics.len() {
+        0 => {
+            let _ = writeln!(out, "korsai: ok{hidden}");
+        }
+        1 => {
+            let _ = writeln!(out, "korsai: 1 error{hidden}");
+        }
+        count => {
+            let _ = writeln!(out, "korsai: {count} errors{hidden}");
+        }
     }
     out
 }
 
-pub fn json(diagnostics: &[Diagnostic]) -> String {
-    let entries: Vec<serde_json::Value> = diagnostics
+fn allow(rule: &Rule) -> String {
+    format!("// korsai: allow({}) — <reason>", rule.name)
+}
+
+/// Findings in rule order, then by key, as the rules report them.
+pub fn json(report: &Report) -> String {
+    let entries: Vec<Value> = report
+        .diagnostics
         .iter()
         .map(|diagnostic| {
+            let rule = diagnostic.lint.rule();
             json!({
-                "lint": diagnostic.lint.name(),
+                "rule": rule.name,
+                "lint": rule.name,
+                "severity": rule.severity.name(),
+                "profile": rule.profile.name(),
                 "key": diagnostic.key,
+                "fingerprint": fingerprint(diagnostic),
                 "message": diagnostic.message,
                 "location": diagnostic.location.as_ref().map(|location| json!({
                     "file": location.file,
                     "line": location.line,
+                    "column": null,
                 })),
                 "notes": diagnostic.notes,
+                "help": rule.help,
+                "suppress": allow(rule),
+                "docs": rule.docs(),
             })
         })
         .collect();
-    let value = json!({ "count": diagnostics.len(), "diagnostics": entries });
+    let value = json!({
+        "version": JSON_VERSION,
+        "count": report.diagnostics.len(),
+        "suppressed": report.suppressed,
+        "baselined": report.baselined,
+        "notes": report.notes,
+        "diagnostics": entries,
+    });
     format!("{value:#}\n")
+}
+
+/// SARIF 2.1.0 for GitHub code scanning. Findings without a location point at
+/// the workspace `Cargo.toml`, since code scanning needs a location.
+pub fn sarif(report: &Report) -> String {
+    let rules: Vec<Value> = RULES
+        .iter()
+        .map(|rule| {
+            json!({
+                "id": rule.name,
+                "name": rule.name,
+                "shortDescription": { "text": rule.summary },
+                "fullDescription": { "text": rule.summary },
+                "help": { "text": format!("{}. Suppress with `{}`.", capitalized(rule.help), allow(rule)) },
+                "helpUri": rule.docs(),
+                "defaultConfiguration": { "level": rule.severity.name() },
+                "properties": { "tags": [rule.profile.name()] },
+            })
+        })
+        .collect();
+    let results: Vec<Value> = report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let rule = diagnostic.lint.rule();
+            let (file, line) = diagnostic
+                .location
+                .as_ref()
+                .map_or(("Cargo.toml", 1), |location| (location.file.as_str(), location.line));
+            let mut text = diagnostic.message.clone();
+            for note in &diagnostic.notes {
+                let _ = write!(text, "\nnote: {note}");
+            }
+            json!({
+                "ruleId": rule.name,
+                "ruleIndex": diagnostic.lint as usize,
+                "level": rule.severity.name(),
+                "message": { "text": text },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": file, "uriBaseId": "%SRCROOT%" },
+                        "region": { "startLine": line },
+                    },
+                }],
+                "partialFingerprints": { "korsai/v1": fingerprint(diagnostic) },
+            })
+        })
+        .collect();
+    let value = json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "korsai",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "informationUri": "https://github.com/OneMoreLint/korsai",
+                    "rules": rules,
+                },
+            },
+            "results": results,
+        }],
+    });
+    format!("{value:#}\n")
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }

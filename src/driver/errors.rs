@@ -494,7 +494,7 @@ fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
 }
 
 /// Phrases that say the error is dropped on purpose.
-const INTENT: [&str; 27] = [
+const INTENT: [&str; 25] = [
     "ignore",
     "ignoring",
     "intentional",
@@ -520,14 +520,17 @@ const INTENT: [&str; 27] = [
     "already logged",
     "already reported",
     "already handled",
-    "korsai: allow",
-    "korsai:allow",
 ];
 
 /// Whether a comment states that the discard is intended (case-insensitive, phrases start
-/// at a word boundary: `ignored`, `intentionally` and `deliberately` match).
+/// at a word boundary: `ignored`, `intentionally` and `deliberately` match). A
+/// `korsai: allow(..)` suppression is left to the suppression pass, which requires a reason
+/// and counts what it hides.
 fn states_intent(comment: &str) -> bool {
     let comment = comment.to_lowercase();
+    if comment.contains("korsai:") {
+        return false;
+    }
     INTENT.iter().any(|phrase| {
         comment.match_indices(phrase).any(|(at, _)| {
             !comment[..at]

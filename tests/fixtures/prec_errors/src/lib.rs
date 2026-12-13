@@ -149,7 +149,12 @@ pub fn ok_if_it_fails() {
 }
 
 pub fn korsai_allow_comment() {
-    let _ = fallible(); // korsai: allow
+    let _ = fallible(); // korsai: allow(silent-error) — the caller retries on the next tick
+}
+
+pub fn korsai_allow_without_reason() {
+    // korsai: allow(silent-error)
+    let _ = fallible();
 }
 
 pub fn comment_on_same_line() {
