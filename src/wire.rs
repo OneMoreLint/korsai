@@ -1,5 +1,3 @@
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -124,10 +122,52 @@ pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/n
 /// `--target`, or with other features as a build-dependency.
 #[must_use]
 pub fn facts_file_name(crate_name: &str, out_dir: &Path, extra_filename: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    out_dir.hash(&mut hasher);
-    extra_filename.hash(&mut hasher);
-    format!("{crate_name}-{:016x}.json", hasher.finish())
+    let mut hash = StableHash::new();
+    for component in out_dir.components() {
+        hash = hash.field(component.as_os_str().as_encoded_bytes());
+    }
+    let hash = hash.field(extra_filename.as_bytes());
+    format!("{crate_name}-{:016x}.json", hash.finish())
+}
+
+/// 64-bit FNV-1a. Unlike `DefaultHasher`, whose algorithm may change between Rust releases, it
+/// gives the same value on every platform, build and run, so it can name files that `korsai`
+/// and `korsai-driver` both compute, and values Cargo records between runs.
+#[derive(Debug, Clone, Copy)]
+#[must_use]
+pub struct StableHash(u64);
+
+impl StableHash {
+    pub const fn new() -> StableHash {
+        StableHash(0xcbf2_9ce4_8422_2325)
+    }
+
+    /// Adds `bytes` as they are.
+    pub fn bytes(self, bytes: &[u8]) -> StableHash {
+        let mut hash = self.0;
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        StableHash(hash)
+    }
+
+    /// Adds `bytes` after their length, so that consecutive fields cannot run into each other.
+    pub fn field(self, bytes: &[u8]) -> StableHash {
+        let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.bytes(&length.to_le_bytes()).bytes(bytes)
+    }
+
+    #[must_use]
+    pub const fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for StableHash {
+    fn default() -> StableHash {
+        StableHash::new()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
