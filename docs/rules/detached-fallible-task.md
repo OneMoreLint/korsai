@@ -25,10 +25,21 @@ The handle is lost when it is:
 
 - dropped at the end of a statement: `tokio::spawn(..);`, also through `?`, `.unwrap()`,
   `.expect(..)` (`thread::Builder::new().spawn(..)?;`), block tails, `if` and `match` arms;
-- discarded by `let _ = tokio::spawn(..);`;
-- bound to `_handle` that is never used;
+- discarded by `let _ = tokio::spawn(..);` or a `_` in a tuple pattern;
 - passed to `drop(..)`;
-- detached with `.detach()`.
+- detached with `.detach()`;
+- bound to a local, whatever its name, that no use keeps: `let handle = tokio::spawn(..);`
+  never used, shadowed before use, later passed to `drop`, moved to another local that is
+  dropped, or bound by a tuple pattern (`let (a, _) = (spawn(..), spawn(..));`);
+- pushed into a local `Vec` (`tasks.push(tokio::spawn(..))`) or collected into one
+  (`(0..n).map(|i| tokio::spawn(..)).collect()`) that no use keeps.
+
+A use keeps the handle when it awaits, joins or aborts it, returns it, passes it to a function
+or method other than `drop` (`join_all(tasks)`, `for task in tasks`, `tx.send(handle)`),
+stores it in a struct, field or static, or borrows it (`&mut handle` in `select!`). Uses
+that only look at it do not keep it: `handle.is_finished()` on a `JoinHandle`, and `push`,
+`len`, `is_empty`, `capacity` and `reserve` on the `Vec`; the finding names them
+(`pushed into `tasks`, which is only used by `.push()` and `.len()``).
 
 An `Option` output counts as a failure only when the task body gives up with `?` on an
 `Option`; the note points at that `?`.
@@ -48,8 +59,9 @@ write `tokio::spawn(async move { ...?; Ok::<_, anyhow::Error>(()) })` because `?
   `tokio::spawn(async move { if let Err(e) = worker.run().await { error!(?e, "worker failed") } })`.
   A `()` task is not reported.
 
-Not reported: handles that are stored, returned, pushed into a collection, passed to a
-function, awaited, joined or aborted; tasks whose output is `()`, `Result<_, Infallible>`,
+Not reported: handles that are stored, returned, pushed into a collection that is not a
+local `Vec` (or into a local `Vec` that is then passed on or iterated), passed to a function,
+borrowed, awaited, joined or aborted; tasks whose output is `()`, `Result<_, Infallible>`,
 `!` or an error that only means "the other side is gone" (a channel's `SendError`); tasks
 spawned in tests, benches and examples; `tokio::task::JoinSet::spawn` (the set is joined).
 
@@ -68,8 +80,12 @@ header. To turn the rule off, add it to `ignore` in `korsai.toml` or set
 
 ## Known limitations
 
-- A handle kept in a variable and dropped later without being awaited (`let h = spawn(..);`
-  and `h` never awaited, but used for something else) is not reported.
+- Uses are not ordered: a handle that one path awaits and another drops counts as kept.
+- A handle stored in a struct that is never read (`Holder { task: spawn(..) }` and the
+  holder dropped) counts as kept, like any store; so does a handle passed to any function or
+  method other than `drop`, even one that only inspects it, and a local `Vec` read through
+  any method other than `push`, `len`, `is_empty`, `capacity` and `reserve`.
+- Collections other than a local `Vec` (a `HashMap`, a `VecDeque`) count as kept.
 - Scoped threads (`std::thread::scope`) and executors other than the ones listed are not
   checked.
 - An `Option` output is judged only for an inline closure or `async` block; a task that

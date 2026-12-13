@@ -1729,3 +1729,49 @@ fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters()
             .any(|note| note.contains("TODO: persist to postgres"))
     );
 }
+
+#[test]
+fn detached_fallible_task_follows_bound_moved_and_collected_handles() {
+    let found = reports(workspace("task_handles", None), "detached-fallible-task");
+    let sites: std::collections::BTreeMap<(&str, u32, u32), &str> = found
+        .iter()
+        .map(|diagnostic| {
+            let location = diagnostic.location.as_ref().unwrap();
+            let how = diagnostic
+                .message
+                .split_once(": its handle is ")
+                .and_then(|(_, rest)| rest.strip_suffix(", so the error is never seen"))
+                .unwrap();
+            ((diagnostic.key.as_str(), location.line, location.column), how)
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        std::collections::BTreeMap::from([
+            (("task_handles::named_unused", 27, 18), "bound to `handle`, which is never used"),
+            (
+                ("task_handles::named_dropped_later", 31, 18),
+                "bound to `handle`, then passed to `drop`"
+            ),
+            (
+                ("task_handles::only_checked", 37, 18),
+                "bound to `handle`, which is only used by `.is_finished()`"
+            ),
+            (
+                ("task_handles::pushed_never_joined", 46, 20),
+                "pushed into `tasks`, which is only used by `.push()` and `.len()`"
+            ),
+            (
+                ("task_handles::collected_never_joined", 52, 41),
+                "collected and bound to `tasks`, which is only used by `.len()`"
+            ),
+            (
+                ("task_handles::moved_then_dropped", 57, 18),
+                "bound to `handle`, then bound to `moved`, then passed to `drop`"
+            ),
+            (("task_handles::tuple_pattern", 63, 23), "bound to `first`, which is never used"),
+            (("task_handles::tuple_pattern", 63, 47), "discarded by a `_` pattern"),
+            (("task_handles::shadowed", 67, 18), "bound to `handle`, which is never used"),
+        ])
+    );
+}

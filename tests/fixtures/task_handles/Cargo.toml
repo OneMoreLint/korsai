@@ -1,0 +1,10 @@
+[package]
+name = "task_handles"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[workspace]
