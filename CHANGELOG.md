@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 
 - Suppression comments in the syntax tsuka and kotachi use: `// korsai-ignore[<rule>, ...]: <reason>` covers the next line of code (past blank lines, comments and attribute lines, down to the item), or its own line when it follows code, and `// korsai-ignore-file[<rule>]: <reason>` covers the whole file. The `suppress` hint in JSON and every `legit_if` name the new form.
@@ -134,7 +136,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.3.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/OneMoreLint/korsai/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OneMoreLint/korsai/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OneMoreLint/korsai/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OneMoreLint/korsai/releases/tag/v0.1.0
