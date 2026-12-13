@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::report::listed;
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{File, Program};
+use crate::facts::{File, NodeId, Program};
 
 const MOST_MEMBERS: usize = 15;
 
@@ -18,8 +18,18 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .map(long_file)
         .collect();
     let mut directories: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut packages: BTreeMap<&str, BTreeMap<NodeId, BTreeSet<&str>>> = BTreeMap::new();
     for file in program.files.iter().filter(|file| !file.test) {
+        let package = program.tree.package_of(file.module);
         for (directory, member) in holders(&file.path) {
+            if let Some(package) = package {
+                packages
+                    .entry(directory)
+                    .or_default()
+                    .entry(package)
+                    .or_default()
+                    .insert(member);
+            }
             if ROOT_FILES.contains(&member) {
                 continue;
             }
@@ -30,9 +40,22 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         directories
             .iter()
             .filter(|(_, members)| members.len() > MOST_MEMBERS)
+            .filter(|(directory, _)| !is_bin_directory(directory))
+            .filter(|(directory, _)| !packages.get(*directory).is_some_and(holds_packages))
             .map(|(directory, members)| wide_directory(program, directory, members)),
     );
     diagnostics
+}
+
+/// `src/bin/` holds one binary crate per member.
+fn is_bin_directory(directory: &str) -> bool {
+    directory == "src/bin" || directory.ends_with("/src/bin")
+}
+
+/// A directory like `crates/` whose members are the roots of different workspace
+/// packages is a workspace layout, not a module that grew too wide.
+fn holds_packages(by_package: &BTreeMap<NodeId, BTreeSet<&str>>) -> bool {
+    by_package.len() > 1 && by_package.values().all(|members| members.len() == 1)
 }
 
 fn holders(path: &str) -> impl Iterator<Item = (&str, &str)> {
