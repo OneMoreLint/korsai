@@ -110,6 +110,16 @@ impl CargoCheck<'_> {
             .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
             .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
             .env("CARGO_TERM_COLOR", "never");
+        if cfg!(windows) {
+            // Windows has no rpath: korsai-driver.exe finds `rustc_driver-*.dll` next to
+            // itself (in a release bundle) or on PATH, so put the sysroot's `bin` first.
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            let dirs =
+                std::iter::once(self.sysroot.join("bin")).chain(std::env::split_paths(&inherited));
+            if let Ok(path) = std::env::join_paths(dirs) {
+                cmd.env("PATH", path);
+            }
+        }
         if std::env::var_os("RUSTC_ICE").is_none() {
             // rustc writes crash reports to the current directory by default,
             // which is the user's workspace.
@@ -365,7 +375,7 @@ impl Build {
             let Some(package) = members.get(&artifact.package_id) else {
                 continue;
             };
-            let Ok(src) = fs::canonicalize(&artifact.target.src_path) else {
+            let Ok(src) = crate::wire::canonicalize(Path::new(&artifact.target.src_path)) else {
                 continue;
             };
             let crate_name = artifact.target.name.replace('-', "_");

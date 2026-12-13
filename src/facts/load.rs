@@ -82,13 +82,6 @@ impl Located {
 
 /// Resolves the toolchain and the driver and asks Cargo for the workspace.
 pub(super) fn locate(configuration: &Configuration) -> Result<Located, Error> {
-    if cfg!(windows) {
-        // `fs::canonicalize` yields `\\?\` verbatim paths there that never
-        // match rustc's source paths, so every crate would silently get empty facts.
-        return Err(Error::new(
-            "Windows is not supported yet; run korsai on Linux or macOS (WSL works)",
-        ));
-    }
     let root = canonical(&configuration.root)?;
     let sysroot = resolve_sysroot()?;
     let cargo_bin = cargo_path(&sysroot);
@@ -393,7 +386,7 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, String> {
-    fs::canonicalize(path).map_err(|e| format!("`{}`: {e}", path.display()))
+    crate::wire::canonicalize(path).map_err(|e| format!("`{}`: {e}", path.display()))
 }
 
 fn path_string(path: &Path) -> Result<String, String> {

@@ -62,10 +62,12 @@ runs:
     - name: Run the bundle through a symlink with a stripped environment
       shell: bash
       env:
-        BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.tar.gz
+        BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
       run: .github/scripts/smoke-bundle.sh "${BUNDLE}"
 
+    # install.sh is for macOS and Linux; Windows users unpack the .zip.
     - name: Install the bundle with install.sh from a local release mirror
+      if: runner.os != 'Windows'
       shell: bash
       env:
         BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.tar.gz

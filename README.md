@@ -63,7 +63,18 @@ brew install onemorelint/tap/korsai
 
 Both put `korsai` and a `cargo-korsai` link on your `PATH`, so `cargo korsai` works too.
 
-- **Platforms:** macOS 11+ on Apple Silicon and Intel (Intel bundles ship from the release after 0.1.0), and Linux x86_64 / arm64 with **glibc 2.28 or newer** (Debian 10+, Ubuntu 20.04+, RHEL/Alma/Rocky 8+, Amazon Linux 2023). Linux bundles are built on glibc 2.28, and CI fails the build if any binary needs a newer `GLIBC_*` symbol. musl (Alpine) is not supported.
+On Windows, download `korsai-<version>-x86_64-pc-windows-msvc.zip` from the [latest release](https://github.com/OneMoreLint/korsai/releases/latest), unpack it anywhere and put its `bin\` on your `PATH`:
+
+```powershell
+$v = "X.Y.Z"  # the version you downloaded
+Expand-Archive "korsai-$v-x86_64-pc-windows-msvc.zip" $env:LOCALAPPDATA
+$bin = "$env:LOCALAPPDATA\korsai-$v-x86_64-pc-windows-msvc\bin"
+[Environment]::SetEnvironmentVariable("Path", "$bin;" + [Environment]::GetEnvironmentVariable("Path", "User"), "User")
+```
+
+`bin\` holds `korsai.exe`, `cargo-korsai.exe` and the compiler it runs; keep the folder together.
+
+- **Platforms:** macOS 11+ on Apple Silicon and Intel (Intel bundles ship from the release after 0.1.0), and Linux x86_64 / arm64 with **glibc 2.28 or newer** (Debian 10+, Ubuntu 20.04+, RHEL/Alma/Rocky 8+, Amazon Linux 2023). Linux bundles are built on glibc 2.28, and CI fails the build if any binary needs a newer `GLIBC_*` symbol. musl (Alpine) is not supported. Windows 10+ on x86_64 with the MSVC build tools (`link.exe`), which Rust needs there anyway to build build scripts and proc-macros. `korsai setup --target <triple>` on Windows needs `sha256sum` and a `tar` that reads `.tar.xz`, as Git Bash has.
 - **Pin a version:** `KORSAI_VERSION=v0.1.0`. Without it, the installer follows the `releases/latest` redirect and does not call the GitHub API, so shared CI runners do not hit its rate limit.
 - **Install location:** `KORSAI_HOME` (default `~/.local/share/korsai`) and `KORSAI_BIN_DIR` (default `~/.local/bin`). The installer only replaces a `KORSAI_HOME` that is empty or holds an earlier korsai install (it writes a `.korsai-install` marker). It refuses any other directory, so `KORSAI_HOME=$HOME/.local` aborts instead of wiping it.
 - **Requirements:** `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. The installer prints the installed `korsai --version` when it finishes.

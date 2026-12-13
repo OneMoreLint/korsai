@@ -9,7 +9,8 @@ pub fn file_name_to_path(name: &FileName) -> Option<PathBuf> {
         return None;
     };
     let path = real.local_path()?;
-    Some(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+    // Fine if it fails: a file rustc read but cannot be resolved keeps rustc's name.
+    Some(korsai::wire::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
 pub fn relative_path(root: &Path, path: &Path) -> Option<String> {

@@ -156,7 +156,7 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     let Some(source_path) = find_source_arg(args) else {
         return Ok(None);
     };
-    let Some(canonical_src) = fs::canonicalize(&source_path)
+    let Some(canonical_src) = korsai::wire::canonicalize(Path::new(&source_path))
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
     else {
