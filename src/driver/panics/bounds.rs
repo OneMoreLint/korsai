@@ -1,5 +1,4 @@
 use rustc_ast::LitKind;
-use rustc_attr_ir::LangItem;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::{
     BinOpKind, BindingMode, ByRef, Expr, ExprKind, HirId, MatchSource, Mutability, Node, PatKind,
@@ -9,7 +8,7 @@ use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::sym;
 
 use super::places::{
-    Place, callee, calls, dominating, immutable_let_init, length_of, stable_between,
+    Place, Range, callee, calls, dominating, immutable_let_init, length_of, range, stable_between,
 };
 use super::{int_literal, is_some_pattern};
 use crate::paths;
@@ -20,22 +19,6 @@ pub struct Bounds<'a, 'tcx> {
     pub tcx: TyCtxt<'tcx>,
     pub typeck: &'a TypeckResults<'tcx>,
     pub at: &'tcx Expr<'tcx>,
-}
-
-/// The ends of a range expression, as written.
-#[derive(Clone, Copy)]
-pub enum Range<'tcx> {
-    Full,
-    /// `start..`
-    From(&'tcx Expr<'tcx>),
-    /// `..end`
-    To(&'tcx Expr<'tcx>),
-    /// `..=end`
-    ToInclusive(&'tcx Expr<'tcx>),
-    /// `start..end`
-    Between(&'tcx Expr<'tcx>, &'tcx Expr<'tcx>),
-    /// `start..=end`
-    BetweenInclusive(&'tcx Expr<'tcx>, &'tcx Expr<'tcx>),
 }
 
 /// The largest value an expression may have.
@@ -471,7 +454,8 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 }
                 let limit = match op.node {
                     BinOpKind::Add => limit.less(by),
-                    BinOpKind::Sub => limit.more(by),
+                    // `x - by` wraps below zero to a huge value unless `x >= by`.
+                    BinOpKind::Sub if self.at_least(left, by, hops) => limit.more(by),
                     _ => None,
                 };
                 limit.is_some_and(|limit| self.at_most(left, limit, hops))
@@ -521,6 +505,123 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 self.item_at_most(local, limit, hops + 1) || self.guarded(expr, limit, hops + 1)
             }
             ExprKind::Field(..) if hops < 2 => self.guarded(expr, limit, hops + 1),
+            _ => false,
+        }
+    }
+
+    /// No `x - k` with a constant `k` in `expr` wraps below zero: `x` is at least `k`. The
+    /// walk goes through ranges, casts and other arithmetic.
+    pub fn no_wrap(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        match expr.kind {
+            ExprKind::Binary(op, left, right) => {
+                let wraps = op.node == BinOpKind::Sub
+                    && self
+                        .constant(right)
+                        .is_some_and(|by| !self.at_least(left, by, 0));
+                !wraps && self.no_wrap(left) && self.no_wrap(right)
+            }
+            ExprKind::DropTemps(inner) | ExprKind::Cast(inner, _) => self.no_wrap(inner),
+            ExprKind::Struct(_, fields, _) => fields.iter().all(|field| self.no_wrap(field.expr)),
+            ExprKind::Call(_, args) => args.iter().all(|arg| self.no_wrap(arg)),
+            _ => true,
+        }
+    }
+
+    /// `expr` is at least `least`, so `expr - least` does not wrap: a constant, the length
+    /// of a place that a check shows is long enough, a sum with a constant, an item of a
+    /// range that starts high enough, or a value that a guard keeps above a constant.
+    fn at_least(&self, expr: &'tcx Expr<'tcx>, least: u128, hops: usize) -> bool {
+        if least == 0 {
+            return true;
+        }
+        if let Some(value) = self.constant(expr) {
+            return value >= least;
+        }
+        if let Some(place) = length_of(self.tcx, self.typeck, expr) {
+            return super::proofs::length_at_least(self.tcx, self.typeck, self.at, &place, least);
+        }
+        match expr.kind {
+            ExprKind::DropTemps(inner) => self.at_least(inner, least, hops),
+            ExprKind::Binary(op, left, right) if op.node == BinOpKind::Add => {
+                let rest = |by: u128| least.saturating_sub(by);
+                self.constant(right)
+                    .is_some_and(|by| self.at_least(left, rest(by), hops))
+                    || self
+                        .constant(left)
+                        .is_some_and(|by| self.at_least(right, rest(by), hops))
+            }
+            ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) if hops < 2 => {
+                let Res::Local(local) = path.res else {
+                    return false;
+                };
+                if let Some(init) = immutable_let_init(self.tcx, local) {
+                    return self.at_least(init, least, hops + 1);
+                }
+                self.item_at_least(local, least) || self.guarded_above(expr, least)
+            }
+            _ => false,
+        }
+    }
+
+    /// The immutable binding `local` takes the items of a range whose start is at least
+    /// `least`.
+    fn item_at_least(&self, local: HirId, least: u128) -> bool {
+        let Some((items, None)) = self.items_of(local) else {
+            return false;
+        };
+        let Some(Range::From(start) | Range::Between(start, _) | Range::BetweenInclusive(start, _)) =
+            range(self.tcx, self.typeck, items)
+        else {
+            return false;
+        };
+        self.constant(start).is_some_and(|start| start >= least)
+    }
+
+    /// A condition that guards `expr` keeps it above a constant (`i > 0`, `i >= 2`), and the
+    /// place that `expr` reads has not changed since.
+    fn guarded_above(&self, expr: &'tcx Expr<'tcx>, least: u128) -> bool {
+        let Some(place) = Place::of(expr) else {
+            return false;
+        };
+        let above = self.orders(expr).any(|order| {
+            Place::of(order.large).as_ref() == Some(&place)
+                && stable_between(self.tcx, self.typeck, &place, order.large, expr)
+                && self
+                    .constant(order.small)
+                    .is_some_and(|small| small + u128::from(order.strict) >= least)
+        });
+        above
+            || least == 1
+                && dominating(self.tcx, expr.hir_id)
+                    .any(|(condition, holds)| self.not_zero(condition, holds, &place, expr))
+    }
+
+    /// `condition`, when it is `holds`, shows that the unsigned `place` is not zero
+    /// (`i != 0`, or `i == 0` that fails, as on the left of `i == 0 || v[i - 1]`), and the place
+    /// has not changed by `at`.
+    fn not_zero(
+        &self,
+        condition: &'tcx Expr<'tcx>,
+        holds: bool,
+        place: &Place,
+        at: &'tcx Expr<'tcx>,
+    ) -> bool {
+        match condition.kind {
+            ExprKind::DropTemps(inner) => self.not_zero(inner, holds, place, at),
+            ExprKind::Unary(UnOp::Not, inner) => self.not_zero(inner, !holds, place, at),
+            ExprKind::Binary(op, left, right) => match (op.node, holds) {
+                (BinOpKind::And, true) | (BinOpKind::Or, false) => {
+                    self.not_zero(left, holds, place, at) || self.not_zero(right, holds, place, at)
+                }
+                (BinOpKind::Ne, true) | (BinOpKind::Eq, false) => [(left, right), (right, left)]
+                    .into_iter()
+                    .any(|(value, zero)| {
+                        self.constant(zero) == Some(0)
+                            && Place::of(value).as_ref() == Some(place)
+                            && stable_between(self.tcx, self.typeck, place, value, at)
+                    }),
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -1262,48 +1363,6 @@ impl<'tcx> Bounds<'_, 'tcx> {
         let def_id = self.typeck.type_dependent_def_id(call.hir_id)?;
         paths::lookup(self.tcx, def_id, ITEM_CLOSURES, |path| path)?;
         Some(receiver)
-    }
-}
-
-/// The range that `expr` builds, when it is a range literal.
-pub fn range<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    expr: &'tcx Expr<'tcx>,
-) -> Option<Range<'tcx>> {
-    let ty::Adt(adt, _) = typeck.expr_ty(expr).kind() else {
-        return None;
-    };
-    let is = |item: LangItem| tcx.is_lang_item(adt.did(), item);
-
-    if is(LangItem::RangeFull) {
-        return Some(Range::Full);
-    }
-    if is(LangItem::RangeInclusiveStruct) {
-        let ExprKind::Call(_, [start, end]) = expr.kind else {
-            return None;
-        };
-        return Some(Range::BetweenInclusive(start, end));
-    }
-    let ExprKind::Struct(_, fields, _) = expr.kind else {
-        return None;
-    };
-    let field = |name| {
-        fields
-            .iter()
-            .find(|field| field.ident.name == name)
-            .map(|field| field.expr)
-    };
-    if is(LangItem::Range) {
-        Some(Range::Between(field(sym::start)?, field(sym::end)?))
-    } else if is(LangItem::RangeFrom) {
-        Some(Range::From(field(sym::start)?))
-    } else if is(LangItem::RangeTo) {
-        Some(Range::To(field(sym::end)?))
-    } else if is(LangItem::RangeToInclusive) {
-        Some(Range::ToInclusive(field(sym::end)?))
-    } else {
-        None
     }
 }
 

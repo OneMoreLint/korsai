@@ -176,7 +176,11 @@ The same bounds apply to the length that a slice, an array or a `Vec` has at
 the index, `remove`, `swap_remove`, `insert`, `split_at`, `split_off` or
 `drain`. The rule knows that a value is below the length, or up to it, when:
 
-- it is `v.len()` (up to the length), or a value plus or minus a constant;
+- it is `v.len()` (up to the length), or a value plus or minus a constant.
+  `x - k` also needs `x` to be at least `k`, because below that it wraps to
+  a huge index in a release build: a constant, a length that a check shows
+  is long enough (`v[v.len() - 1]` after `!v.is_empty()`), the item of
+  `for i in 1..n`, or a guard (`i > 0`, `i != 0`, `i == 0 || v[i - 1]`);
 - it is `0` (up to the length), so `v.insert(0, x)` and `v.split_at(0)` do
   not panic;
 - it is `a.min(b)` or `min(a, b)` where one side is within the bound, or

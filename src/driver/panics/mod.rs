@@ -269,6 +269,7 @@ pub fn panicking_call<'tcx>(
         call_parts.as_ref().is_some_and(|(bounds, receiver, arg)| {
             searched_index(tcx, bounds.typeck, receiver, arg, past_last)
                 || proofs::argument_proven(tcx, bounds.typeck, receiver, arg, past_last)
+                    && bounds.no_wrap(arg)
                 || match past_last {
                     Bound::Below => bounds.index_fits(receiver, arg),
                     Bound::UpTo => bounds.position_fits(receiver, arg),

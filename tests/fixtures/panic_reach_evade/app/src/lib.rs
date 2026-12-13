@@ -642,3 +642,11 @@ pub fn rows_mutable(data: &[f32], width: i32) -> usize {
     side -= 1;
     data.chunks(side as usize).count()
 }
+
+pub fn last_unchecked(values: &[u8]) -> u8 {
+    values[values.len() - 1]
+}
+
+pub fn before_unchecked(values: &[u8], at: usize) -> u8 {
+    if at < values.len() { values[at - 1] } else { 0 }
+}

@@ -31,10 +31,9 @@ use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{BytePos, Span, sym};
 
-use super::bounds::{Range, range};
 use super::places::{
-    CHECK_VIEWS, Place, UNWRAP_VIEWS, callee, calls, immutable_let_init, length_of, let_init,
-    same_loop, seen, shared_use, unchanged_between, unchanged_in, viewed,
+    CHECK_VIEWS, Place, Range, UNWRAP_VIEWS, callee, calls, immutable_let_init, length_of,
+    let_init, range, same_loop, seen, shared_use, unchanged_between, unchanged_in, viewed,
 };
 use super::{
     Bound, ENDS, Found, ITERS, SOME_ONLY_IF_SOME, ascii_text_len, int_literal, is_some_call,
@@ -550,6 +549,18 @@ fn term_of<'tcx>(
 }
 
 /// `need <= place.len()` holds at `site`.
+/// `place` has at least `least` elements at `site`, by the checks that [`index_proven`] reads.
+pub fn length_at_least<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    site: &'tcx Expr<'tcx>,
+    place: &Place,
+    least: u128,
+) -> bool {
+    i128::try_from(least)
+        .is_ok_and(|least| at_most_len(tcx, typeck, site, place, Term::constant(least)))
+}
+
 fn at_most_len<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,

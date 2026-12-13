@@ -119,15 +119,15 @@ impl<'tcx> Collector<'tcx> for Panics {
         {
             return;
         }
+        let bounds = Bounds {
+            tcx: cx.tcx,
+            typeck,
+            at: expr,
+        };
         if panics::in_const_context(cx.tcx, expr.hir_id)
             || panics::searched_index(cx.tcx, typeck, base, index, Bound::Below)
-            || panics::proofs::index_proven(cx.tcx, typeck, base, index)
-            || (Bounds {
-                tcx: cx.tcx,
-                typeck,
-                at: expr,
-            })
-            .index_fits(base, index)
+            || panics::proofs::index_proven(cx.tcx, typeck, base, index) && bounds.no_wrap(index)
+            || bounds.index_fits(base, index)
         {
             return;
         }

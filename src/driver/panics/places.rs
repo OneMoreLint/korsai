@@ -1,3 +1,4 @@
+use rustc_attr_ir::LangItem;
 use rustc_hir::def::Res;
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
@@ -607,4 +608,62 @@ fn first_input(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Ty<'_>> {
         .inputs()
         .first()
         .copied()
+}
+
+/// The ends of a range expression, as written.
+#[derive(Clone, Copy)]
+pub enum Range<'tcx> {
+    Full,
+    /// `start..`
+    From(&'tcx Expr<'tcx>),
+    /// `..end`
+    To(&'tcx Expr<'tcx>),
+    /// `..=end`
+    ToInclusive(&'tcx Expr<'tcx>),
+    /// `start..end`
+    Between(&'tcx Expr<'tcx>, &'tcx Expr<'tcx>),
+    /// `start..=end`
+    BetweenInclusive(&'tcx Expr<'tcx>, &'tcx Expr<'tcx>),
+}
+
+/// The range that `expr` builds, when it is a range literal.
+pub fn range<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<Range<'tcx>> {
+    let ty::Adt(adt, _) = typeck.expr_ty(expr).kind() else {
+        return None;
+    };
+    let is = |item: LangItem| tcx.is_lang_item(adt.did(), item);
+
+    if is(LangItem::RangeFull) {
+        return Some(Range::Full);
+    }
+    if is(LangItem::RangeInclusiveStruct) {
+        let ExprKind::Call(_, [start, end]) = expr.kind else {
+            return None;
+        };
+        return Some(Range::BetweenInclusive(start, end));
+    }
+    let ExprKind::Struct(_, fields, _) = expr.kind else {
+        return None;
+    };
+    let field = |name| {
+        fields
+            .iter()
+            .find(|field| field.ident.name == name)
+            .map(|field| field.expr)
+    };
+    if is(LangItem::Range) {
+        Some(Range::Between(field(sym::start)?, field(sym::end)?))
+    } else if is(LangItem::RangeFrom) {
+        Some(Range::From(field(sym::start)?))
+    } else if is(LangItem::RangeTo) {
+        Some(Range::To(field(sym::end)?))
+    } else if is(LangItem::RangeToInclusive) {
+        Some(Range::ToInclusive(field(sym::end)?))
+    } else {
+        None
+    }
 }

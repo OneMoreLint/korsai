@@ -685,3 +685,26 @@ pub fn rows_of_least(data: &[f32], width: i32) -> usize {
     let side = std::cmp::max(MIN_SIDE, width);
     data.chunks_exact(side as usize).count()
 }
+
+pub fn last_checked(values: &[u8]) -> u8 {
+    if values.is_empty() {
+        return 0;
+    }
+    values[values.len() - 1]
+}
+
+pub fn before_checked(values: &[u8], at: usize) -> u8 {
+    if at > 0 && at < values.len() { values[at - 1] } else { 0 }
+}
+
+pub fn pairs(values: &[u8]) -> u8 {
+    let mut sum = 0u8;
+    for at in 1..values.len() {
+        sum = sum.wrapping_add(values[at - 1]);
+    }
+    sum
+}
+
+pub fn after_space(chars: &[char], at: usize) -> bool {
+    at < chars.len() && (at == 0 || chars[at - 1] == ' ')
+}
