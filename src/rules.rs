@@ -184,6 +184,9 @@ rules! {
     BoolLiteralArgument => "bool-literal-argument", Architecture, STATE,
         "`bool` parameters of workspace functions that calls fill with `true`, `false` or a local or constant bound to one.",
         "replace the parameter with an enum whose variants name both cases, or split the function into two named functions";
+    DuplicateBody => "duplicate-body", Slop, STATE,
+        "Functions of different packages with the same signature and body, up to local names, literal values and operand order.",
+        "keep one copy and call it: from the package that depends on the other, or from a crate both depend on";
 }
 
 impl Lint {

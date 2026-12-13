@@ -1,6 +1,7 @@
 //! Rule-specific HIR passes. Each runs over the crate on its own after the shared walk
 //! (`crate::walk`) and fills its own `CrateFacts` fields.
 
+mod bodies;
 mod config_fields;
 mod passthrough;
 mod stubs;
@@ -27,6 +28,7 @@ pub fn run<'tcx>(
         facts.detached_tasks = tasks::collect(tcx, keys, ws_root);
         facts.stub_fns = stubs::collect(tcx, keys, ws_root);
         passthrough::extract(tcx, keys, ws_root, facts);
+        facts.body_hashes = bodies::collect(tcx, keys);
     }
     config_fields::extract(tcx, keys, ws_root, production, facts);
 }

@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 9;
+pub const WIRE_VERSION: u32 = 10;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -267,6 +267,8 @@ pub struct CrateFacts {
     pub import_paths: Vec<RawImportPath>,
     #[serde(default)]
     pub bool_args: Vec<RawBoolArg>,
+    #[serde(default)]
+    pub body_hashes: Vec<RawBodyHash>,
 }
 
 /// A call that passes a `bool` written in the code to a `bool` parameter of a workspace
@@ -765,6 +767,20 @@ pub struct RawLayerType {
     pub newtype: bool,
     /// Implements `Deref` or `DerefMut`.
     pub deref: bool,
+}
+
+/// The fingerprint of a production function's signature and body (`duplicate-body`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawBodyHash {
+    pub item: CanonicalKey,
+    /// Equal for two functions that differ only in the names of locals and in how paths are
+    /// written.
+    pub exact: u64,
+    /// Like `exact`, but also equal when literal values differ or the operands of a
+    /// commutative operator on primitive types are swapped.
+    pub near: u64,
+    /// The expressions in the body.
+    pub size: u32,
 }
 
 #[cfg(test)]

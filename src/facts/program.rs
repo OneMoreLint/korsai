@@ -54,6 +54,8 @@ pub struct Program {
     pub reexports: Vec<Reexport>,
     /// `use` paths through the crate of a workspace package.
     pub import_paths: Vec<ImportPath>,
+    /// Production functions with a fingerprint of their signature and body.
+    pub body_hashes: Vec<BodyHash>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -310,6 +312,15 @@ pub struct DetachedTask {
     pub dropped: String,
     pub runs: Option<String>,
     pub option_failure: Option<u32>,
+}
+
+/// A function's body fingerprint; fields as in `RawBodyHash`.
+#[derive(Debug, Clone, Copy)]
+pub struct BodyHash {
+    pub item: ItemId,
+    pub exact: u64,
+    pub near: u64,
+    pub size: u32,
 }
 
 /// A function whose body is a constant "success" value while it ignores parameters.

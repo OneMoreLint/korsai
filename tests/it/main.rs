@@ -2320,6 +2320,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "pub_without_workspace_user_pos",
         "test_only_api_pos",
         "dependency_for_one_item_pos",
+        "dup_body_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2355,7 +2356,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 25, "{rules:?}");
+    assert_eq!(rules.len(), 26, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2600,6 +2601,26 @@ fn bool_literal_argument() {
                 "bool-literal-argument fx_core::draw::render(fast)",
                 "bool-literal-argument fx_core::draw::shade(dark)",
             ],
+        ),
+    ]);
+}
+
+#[test]
+fn duplicate_body() {
+    check(&[
+        case(
+            "dup_body_pos",
+            None,
+            &[
+                "duplicate-body app::lerp,math::lerp",
+                "duplicate-body app::wrap,tool::wrap",
+            ],
+        ),
+        case("dup_body_neg", None, &[]),
+        case(
+            "dup_body_evade",
+            None,
+            &["duplicate-body app::renamed,app::retuned,app::swapped,math::smoothstep"],
         ),
     ]);
 }

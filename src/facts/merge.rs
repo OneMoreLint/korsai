@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::load::Dependencies;
 use super::program::{
-    BlockingCall, BoolArg, ClockUse, ConfigField, DetachedTask, ErrorTextMatch, FieldReads, File,
-    FileId, Gate, ImportPath, Item, ItemId, ItemKind, LogSwallow, Program, Reexport, Reference,
-    SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo, Wrapper,
+    BlockingCall, BodyHash, BoolArg, ClockUse, ConfigField, DetachedTask, ErrorTextMatch,
+    FieldReads, File, FileId, Gate, ImportPath, Item, ItemId, ItemKind, LogSwallow, Program,
+    Reexport, Reference, SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
@@ -68,6 +68,7 @@ pub fn merge(
     merge_anti_slop_facts(&crates, &file_ids, &key_to_id, &mut program);
     merge_config_and_layers(&crates, publishable, registry, &mut program);
     merge_declarations(&crates, &file_ids, &key_to_id, &mut program);
+    merge_bodies(&crates, &key_to_id, &mut program);
 
     program.wrappers = resolve_wrappers(&key_to_id, &raw_forwarders, &raw_accessors);
     relax(&mut program, &accesses);
@@ -259,6 +260,9 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
     }
     for raw in &mut krate.layer_types {
         key(&mut raw.key);
+    }
+    for raw in &mut krate.body_hashes {
+        key(&mut raw.item);
     }
 }
 
@@ -1343,6 +1347,30 @@ fn merge_config_and_layers(
                 let package = program.tree.child(Tree::root(), NodeKind::Package, package);
                 let node = ensure_module(&mut program.tree, package, path);
                 program.layer_modules.insert(layer.clone(), node);
+            }
+        }
+    }
+}
+
+/// Collects the body fingerprints of production units, one per function.
+fn merge_bodies(
+    crates: &[CrateFacts],
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    let mut seen: HashSet<ItemId> = HashSet::new();
+    for krate in crates.iter().filter(|krate| is_production_unit(krate)) {
+        for raw in &krate.body_hashes {
+            let Some(&item) = key_to_id.get(&raw.item) else {
+                continue;
+            };
+            if seen.insert(item) {
+                program.body_hashes.push(BodyHash {
+                    item,
+                    exact: raw.exact,
+                    near: raw.near,
+                    size: raw.size,
+                });
             }
         }
     }
