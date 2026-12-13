@@ -92,7 +92,7 @@ If you move the binary or run on a machine without the build-time sysroot, run `
 Point `korsai` at any Cargo workspace (defaults to `.`):
 
 ```bash
-# Lint the current workspace with the default `slop` profile
+# Lint the current workspace with every rule
 korsai check
 
 # Or run as a Cargo subcommand
@@ -101,9 +101,9 @@ cargo korsai
 # Lint a specific workspace
 korsai check path/to/workspace
 
-# Add the opt-in architecture rules, or run everything
+# Run only the precise `slop` rules, or only the architecture rules
+korsai check --profile slop
 korsai check --profile architecture
-korsai check --profile all
 
 # Run exactly some rules, or skip some
 korsai check --only silent-error,unwired-code
@@ -132,8 +132,8 @@ korsai check --baseline korsai-baseline.json
 Put `korsai.toml` next to the workspace's root `Cargo.toml`. Every key is optional; unknown keys, rules and profiles are errors.
 
 ```toml
-# Profiles to run: "slop" (the default), "architecture" or "all".
-profile = ["slop", "architecture"]
+# Profiles to run: "slop", "architecture" or "all" (the default).
+profile = "slop"
 
 # Or run exactly these rules instead of a profile (not together with `profile`).
 # only = ["silent-error", "unwired-code"]
@@ -254,10 +254,10 @@ Good Rust workspaces have deep crates, tight encapsulation, explicit error handl
 
 All 12 rules were tuned and validated across **12 real-world Rust repositories** (7 hand-crafted reference codebases alongside 5 large AI-generated codebases). Each rule has a page under [`docs/rules/`](docs/rules/) with what it catches, how to fix it, how to suppress it, and its known limitations.
 
-Rules come in two profiles. Findings of `slop` rules are errors, findings of `architecture` rules warnings; both fail the run.
+Rules come in two profiles, and both run by default. Findings of `slop` rules are errors, findings of `architecture` rules warnings; both fail the run. `--profile slop` runs only the precise rules.
 
-- **`slop`** (default): `silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`, `error-source-erasure`, `detached-fallible-task`, `fake-implementation`, `inert-config-field`. Precise checks for the mistakes coding agents make.
-- **`architecture`** (opt-in with `--profile architecture` or `--profile all`): `tangle`, `module-cycle`, `pass-through-layer`, `field-leak`, `wide-directory`, `long-file`, `log-and-swallow`. Design opinions that also fire on idiomatic code: on five gold-standard crates (`bstr`, `serde_json`, `regex-automata`, `clap_builder`, `jiff`; test targets left out, `jiff` with `-F serde`) they report 38 findings, almost all on deliberate designs such as `regex-automata`'s module cycles and `jiff`'s tangle. The `slop` profile reports 5 findings on the same crates: two stale `#[allow(dead_code)]` helpers in `clap_builder` ("Will be used later"), one debatable `let _ = it.try_advance(..).transpose()?` in `regex-automata` that turns a search error into the end of iteration, and two false positives on `regex-automata`'s `let _ = patset.try_insert(..)`, whose capacity error is ignored on purpose.
+- **`slop`**: `silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`, `error-source-erasure`, `detached-fallible-task`, `fake-implementation`, `inert-config-field`. Precise checks for the mistakes coding agents make.
+- **`architecture`**: `tangle`, `module-cycle`, `pass-through-layer`, `field-leak`, `wide-directory`, `long-file`, `log-and-swallow`. Design opinions that also fire on idiomatic code: on five gold-standard crates (`bstr`, `serde_json`, `regex-automata`, `clap_builder`, `jiff`; test targets left out, `jiff` with `-F serde`) they report 38 findings, almost all on deliberate designs such as `regex-automata`'s module cycles and `jiff`'s tangle. The `slop` profile reports 5 findings on the same crates: two stale `#[allow(dead_code)]` helpers in `clap_builder` ("Will be used later"), one debatable `let _ = it.try_advance(..).transpose()?` in `regex-automata` that turns a search error into the end of iteration, and two false positives on `regex-automata`'s `let _ = patset.try_insert(..)`, whose capacity error is ignored on purpose.
 
 | Category | Rule (profile) | What it catches |
 |---|---|---|

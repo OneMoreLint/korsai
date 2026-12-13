@@ -2,7 +2,7 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+On by default; `--profile slop` leaves it out.
 
 ## What it catches
 
@@ -53,7 +53,7 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 
 ## Known limitations
 
-- Opt-in (`architecture` profile): well-designed crates have intentional
+- Its findings are warnings: well-designed crates have intentional
   cycles, for example `serde_json`'s `Value` with `Map` and its `de`/`ser`
   modules, or `jiff`'s civil date and time types.
 - Cycles caused only by items compiled under a disabled `cfg` are not seen.

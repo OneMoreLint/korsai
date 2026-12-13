@@ -17,8 +17,7 @@ clippy:
 test:
     cargo test --locked
 
-# korsai built from this checkout checks this checkout, with the default rules and all rules
+# korsai built from this checkout checks this checkout with every rule
 dogfood:
     cargo build --release --locked --bins
     ./target/release/korsai check .
-    ./target/release/korsai check . --profile all

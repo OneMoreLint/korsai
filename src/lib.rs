@@ -45,8 +45,8 @@ pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
 
 /// Like [`run`], and also counts what suppressions and the baseline hid.
 ///
-/// Rules come from `--only`, else `--profile`, else korsai.toml, else
-/// `configuration.default_profiles` (every rule when empty). Then findings under
+/// Rules come from `--only`, else `--profile`, else korsai.toml, else every rule.
+/// Then findings under
 /// korsai.toml's `exclude_paths`, findings suppressed with a reason and findings
 /// in the baseline are dropped. `--write-baseline` records the findings left
 /// before the baseline step and then hides them all.

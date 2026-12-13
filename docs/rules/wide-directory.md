@@ -2,7 +2,7 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Layout
 
-Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+On by default; `--profile slop` leaves it out.
 
 ## What it catches
 
@@ -50,6 +50,5 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 
 ## Known limitations
 
-- Opt-in (`architecture` profile).
 - A `crates/` directory of a large workspace can trip this rule; use
   `exclude_paths` or a suppression in the directory's module root.

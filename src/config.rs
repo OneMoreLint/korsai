@@ -11,7 +11,7 @@ Names and types are resolved by rustc in one configuration: the host target,
 or --target, with the features Cargo enables.
 
 Rule selection:
-  --profile <profiles>     slop (default), architecture or all; repeat or
+  --profile <profiles>     slop, architecture or all (default); repeat or
                            separate with commas
   --only <rules>           run exactly these rules
   --ignore <rules>         skip these rules
@@ -67,9 +67,6 @@ pub struct Configuration {
     /// Rules chosen with `--only`; they replace every other selection.
     pub only: Vec<Lint>,
     pub ignored: Vec<Lint>,
-    /// Profiles to run when neither the command line nor korsai.toml chooses;
-    /// empty runs every rule. `parse` sets it to `slop`.
-    pub default_profiles: Vec<Profile>,
     pub baseline: Option<PathBuf>,
     pub write_baseline: Option<PathBuf>,
 }
@@ -94,7 +91,6 @@ pub fn parse(
 ) -> Result<(Request, Configuration), Error> {
     let mut configuration = Configuration {
         root: PathBuf::from("."),
-        default_profiles: vec![Profile::Slop],
         ..Configuration::default()
     };
     let mut arguments = arguments.into_iter();

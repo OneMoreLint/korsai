@@ -7,9 +7,9 @@ pub const DOCS_BASE: &str = "https://github.com/OneMoreLint/korsai/blob/main/doc
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Profile {
-    /// Precise anti-slop rules; the CLI default.
+    /// Precise anti-slop rules; their findings are errors.
     Slop,
-    /// Opinionated design rules; opt-in because idiomatic crates trip them.
+    /// Opinionated design rules; idiomatic crates trip them, so their findings are warnings.
     Architecture,
 }
 

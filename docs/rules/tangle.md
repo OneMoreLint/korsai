@@ -2,7 +2,7 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+On by default; `--profile slop` leaves it out.
 
 ## What it catches
 
@@ -53,7 +53,7 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 
 ## Known limitations
 
-- Opt-in (`architecture` profile): large, carefully designed libraries contain
+- Its findings are warnings: large, carefully designed libraries contain
   big strongly connected groups on purpose; on `jiff` korsai found a 139-item
   tangle across 41 modules.
 - Split inherent `impl` blocks, single-module mutual recursion and constant

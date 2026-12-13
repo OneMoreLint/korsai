@@ -2,7 +2,7 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Error discipline
 
-Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+On by default; `--profile slop` leaves it out.
 
 ## What it catches
 
@@ -92,7 +92,7 @@ Any comment in the handling branch, or a plain `//` comment on the line above th
 
 To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.log-and-swallow] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
-## Why it is not in the default profile
+## Why its findings are warnings
 
 Measured on agent-written workspaces (five private repositories, ~255 KLOC),
 the first version reported 45 sites, 2 of them worth changing. Most were

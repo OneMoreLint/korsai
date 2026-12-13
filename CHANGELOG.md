@@ -12,6 +12,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Changed
 
+- The command line runs every rule by default (`all`); it ran only `slop`. `--profile slop` or `profile = "slop"` in `korsai.toml` keeps the old choice. Findings of `architecture` rules are warnings.
 - Every finding says what to do about it: `evidence` (the facts behind it, formerly `notes`), a `fix` that names the items involved, and `legit_if`, when the code is fine as it is and how to say so. They replace the rule-wide `help` line, which only SARIF rule metadata keeps. Findings, keys and fingerprints do not change.
 - Severity follows the profile: findings of `slop` rules are errors, the others warnings, in text, JSON and SARIF. Any finding still exits with 1.
 - Text output matches tsuka and kotachi: each finding shows its source line with carets under what it is about (tabs expanded, long lines windowed), then `= evidence:`, `= fix:` and `= legit if:`. Notes print their location on a `-->` line. The summary reads `2 findings in 1 file (1 suppressed, 3 baselined)`, or `korsai: no findings` (it was `korsai: ok`).

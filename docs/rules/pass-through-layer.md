@@ -2,7 +2,7 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Dead & hollow layers
 
-Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+On by default; `--profile slop` leaves it out.
 
 Replaces `shallow-module` (see [Replaced rule](#replaced-rule)).
 
@@ -101,9 +101,8 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 
 ## Known limitations
 
-- Opt-in (`architecture` profile). Deliberate facades, such as a stable public
-  API over an internal module, are reported as well; suppress them with a
-  reason.
+- Deliberate facades, such as a stable public API over an internal module, are
+  reported as well; suppress them with a reason.
 - Forwarders to functions outside the workspace (`self.inner.len()` on a
   `Vec`) are not forwarders here, so wrappers of std or third-party types are
   never reported.

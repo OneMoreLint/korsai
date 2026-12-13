@@ -75,4 +75,4 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 - A discard that logs the error first, at any level
   (`.map_err(|e| warn!(..)).unwrap_or_default()`, `.inspect_err(|e| warn!(..)).ok();`,
   `.unwrap_or_else(|_| { warn!(..); x })`), is not silent: it is left to
-  [`log-and-swallow`](log-and-swallow.md), which is not in the default profile.
+  [`log-and-swallow`](log-and-swallow.md).

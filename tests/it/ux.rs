@@ -61,7 +61,7 @@ fn with_cycle() -> BTreeSet<String> {
 #[test]
 fn profiles_select_rules() {
     let root = workspace("ux_mixed", None);
-    assert_eq!(keys(&root, &[]), set(&UNWIRED));
+    assert_eq!(keys(&root, &[]), with_cycle());
     assert_eq!(keys(&root, &["--profile", "slop"]), set(&UNWIRED));
     assert_eq!(keys(&root, &["--profile", "architecture"]), set(&[CYCLE]));
     assert_eq!(keys(&root, &["--profile", "all"]), with_cycle());
@@ -86,7 +86,7 @@ fn profiles_select_rules() {
 fn suppressions_need_a_reason_and_unused_ones_are_noted() {
     let root = workspace("ux_mixed", None);
     let (configuration, report) = cli(&root, &[]).unwrap();
-    assert_eq!(found(&report), set(&UNWIRED));
+    assert_eq!(found(&report), with_cycle());
     assert_eq!(report.suppressed, 4);
     assert_eq!(
         notes(&report),
@@ -98,7 +98,7 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
     );
     let text = render(&configuration, &report);
     assert!(
-        text.ends_with("3 findings in 1 file (4 suppressed)\n"),
+        text.ends_with("4 findings in 2 files (4 suppressed)\n"),
         "{text}"
     );
 
@@ -247,7 +247,7 @@ fn baseline_round_trip_reports_only_new_findings() {
     let flag = baseline.display().to_string();
     let (_, report) = cli(&root, &["--write-baseline", &flag]).unwrap();
     assert_eq!(report.diagnostics, []);
-    assert_eq!(report.baselined, 3);
+    assert_eq!(report.baselined, 4);
     let written = fs::read_to_string(&baseline).unwrap();
     let parsed: Value = serde_json::from_str(&written).unwrap();
     assert_eq!(parsed["version"], 1);
@@ -259,7 +259,12 @@ fn baseline_round_trip_reports_only_new_findings() {
         .collect();
     assert_eq!(
         rules,
-        ["mixed::missing_reason", "mixed::reported", "mixed::typo"]
+        [
+            "mixed::kinds,mixed::socket",
+            "mixed::missing_reason",
+            "mixed::reported",
+            "mixed::typo"
+        ]
     );
     assert!(!written.contains("main.rs"));
 
@@ -273,10 +278,10 @@ fn baseline_round_trip_reports_only_new_findings() {
     .unwrap();
     let (configuration, report) = cli(&root, &["--baseline", &flag]).unwrap();
     assert_eq!(found(&report), set(&["unwired-code mixed::fresh"]));
-    assert_eq!(report.baselined, 3);
+    assert_eq!(report.baselined, 4);
     assert!(
         render(&configuration, &report)
-            .ends_with("\n1 finding in 1 file (4 suppressed, 3 baselined)\n")
+            .ends_with("\n1 finding in 1 file (4 suppressed, 4 baselined)\n")
     );
 
     cli(&root, &["--write-baseline", &flag]).unwrap();
@@ -286,7 +291,7 @@ fn baseline_round_trip_reports_only_new_findings() {
             .lines()
             .filter(|line| line.contains("\"key\""))
             .count(),
-        4
+        5
     );
     cli(&root, &["--write-baseline", &flag]).unwrap();
     assert_eq!(fs::read_to_string(&baseline).unwrap(), again);

@@ -1,4 +1,4 @@
-//! Rules of the opt-in `architecture` profile: design opinions about the shape of the code.
+//! Rules of the `architecture` profile: design opinions about the shape of the code.
 
 mod cycles;
 mod layout;

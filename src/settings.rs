@@ -124,10 +124,7 @@ fn select(configuration: &Configuration, file: &File) -> Result<BTreeSet<Lint>, 
             }
             in_profiles(&profiles)
         }
-        (None, None) if configuration.default_profiles.is_empty() => {
-            RULES.iter().map(|rule| rule.lint).collect()
-        }
-        (None, None) => in_profiles(&configuration.default_profiles),
+        (None, None) => RULES.iter().map(|rule| rule.lint).collect(),
     };
     for (name, table) in &file.rules {
         let lint =
