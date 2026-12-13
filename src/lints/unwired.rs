@@ -42,7 +42,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             continue;
         };
         for &target in used {
-            if let Some(to) = anchor(program, &judged, target).filter(|&a| groupable(program, a, &dead)) {
+            if let Some(to) =
+                anchor(program, &judged, target).filter(|&a| groupable(program, a, &dead))
+            {
                 groups.join(from, to);
             }
         }
@@ -172,7 +174,11 @@ fn is_judged(
     {
         return false;
     }
-    if trait_ids.contains(&id) || item.parent.is_some_and(|parent| trait_ids.contains(&parent)) {
+    if trait_ids.contains(&id)
+        || item
+            .parent
+            .is_some_and(|parent| trait_ids.contains(&parent))
+    {
         return false;
     }
     let package = program.tree.package_of(item.owner);

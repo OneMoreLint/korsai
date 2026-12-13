@@ -2,8 +2,12 @@
 default:
     @just --list
 
-# Everything CI checks: clippy, the tests, and korsai checking itself
-check: clippy test dogfood
+# Everything CI checks: formatting, clippy, the tests, and korsai checking itself
+check: fmt clippy test dogfood
+
+# Formatting matches rustfmt
+fmt:
+    cargo fmt --check
 
 # Clippy pedantic with warnings denied
 clippy:

@@ -110,14 +110,28 @@ fn outputs(program: &Program) -> BTreeSet<&CanonicalKey> {
 
 fn named_like_config(name: &str) -> bool {
     const SUFFIXES: [&str; 13] = [
-        "Args", "Arguments", "Cli", "Conf", "Config", "Configuration", "Options", "Opts", "Params",
-        "Parameters", "Preferences", "Prefs", "Settings",
+        "Args",
+        "Arguments",
+        "Cli",
+        "Conf",
+        "Config",
+        "Configuration",
+        "Options",
+        "Opts",
+        "Params",
+        "Parameters",
+        "Preferences",
+        "Prefs",
+        "Settings",
     ];
     SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
 /// `start` and every config type nested in the fields of one reached.
-fn reached<'a>(program: &'a Program, start: &BTreeSet<&'a CanonicalKey>) -> BTreeSet<&'a CanonicalKey> {
+fn reached<'a>(
+    program: &'a Program,
+    start: &BTreeSet<&'a CanonicalKey>,
+) -> BTreeSet<&'a CanonicalKey> {
     let mut reached = start.clone();
     loop {
         let before = reached.len();

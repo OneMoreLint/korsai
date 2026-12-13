@@ -59,7 +59,9 @@ impl Tie {
         } else {
             format!("; also at {}", listed(&elsewhere))
         };
-        let at = site.as_ref().map_or_else(String::new, |site| format!("{}: ", clickable(site)));
+        let at = site
+            .as_ref()
+            .map_or_else(String::new, |site| format!("{}: ", clickable(site)));
         format!(
             "{at}`{from}` {verb} `{to}` by {}: {}{also}",
             counted(self.items.len(), "item"),
@@ -69,7 +71,10 @@ impl Tie {
 }
 
 fn names(program: &Program, items: &BTreeSet<ItemId>) -> Vec<String> {
-    items.iter().map(|&item| program.item(item).name.clone()).collect()
+    items
+        .iter()
+        .map(|&item| program.item(item).name.clone())
+        .collect()
 }
 
 pub fn circle_report(

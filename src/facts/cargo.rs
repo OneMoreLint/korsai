@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 
 use crate::config::Configuration;
-use crate::wire::{BUG_REPORT_URL, CrateFacts, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name};
+use crate::wire::{
+    BUG_REPORT_URL, CrateFacts, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name,
+};
 
 /// rustc errors printed for a failed `cargo check`; a workspace missing a
 /// dependency can produce thousands.

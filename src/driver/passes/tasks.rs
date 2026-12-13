@@ -440,7 +440,9 @@ fn tuple_fate<'tcx>(
     {
         return Fate::Kept;
     }
-    let index = elements.iter().position(|part| part.hir_id == element.hir_id);
+    let index = elements
+        .iter()
+        .position(|part| part.hir_id == element.hir_id);
     match index.and_then(|index| pats.get(index)) {
         Some(pat) => pattern_fate(tcx, typeck, pat, "discarded by a `_` pattern"),
         None => Fate::Kept,
@@ -493,7 +495,11 @@ fn collected_fate<'tcx>(
 
 /// What the uses of a local do with it: kept if any use keeps it; otherwise lost, saying
 /// how the first use that drops it does so, or which methods touch it.
-fn binding_fate<'tcx>(tcx: TyCtxt<'tcx>, typeck: &'tcx TypeckResults<'tcx>, binding: hir::HirId) -> Fate {
+fn binding_fate<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    binding: hir::HirId,
+) -> Fate {
     let mut lost = None;
     let mut touched: Vec<String> = Vec::new();
     for found in local_uses(tcx, binding) {
@@ -518,7 +524,10 @@ fn binding_fate<'tcx>(tcx: TyCtxt<'tcx>, typeck: &'tcx TypeckResults<'tcx>, bind
             if touched.is_empty() {
                 format!("which is only used by {final_method}")
             } else {
-                format!("which is only used by {} and {final_method}", touched.join(", "))
+                format!(
+                    "which is only used by {} and {final_method}",
+                    touched.join(", ")
+                )
             }
         }
     })
@@ -558,7 +567,12 @@ fn impl_self_adt(tcx: TyCtxt<'_>, did: DefId) -> Option<DefId> {
     let parent = tcx
         .opt_parent(did)
         .filter(|&parent| matches!(tcx.def_kind(parent), DefKind::Impl { of_trait: false }))?;
-    match tcx.type_of(parent).instantiate_identity().skip_normalization().kind() {
+    match tcx
+        .type_of(parent)
+        .instantiate_identity()
+        .skip_normalization()
+        .kind()
+    {
         ty::Adt(adt, _) => Some(adt.did()),
         _ => None,
     }
@@ -571,12 +585,14 @@ fn is_iterator_method(
     call: &Expr<'_>,
     name: &str,
 ) -> bool {
-    typeck.type_dependent_def_id(call.hir_id).is_some_and(|did| {
-        tcx.item_name(did).as_str() == name
-            && tcx
-                .trait_of_assoc(did)
-                .is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Iterator, trait_did))
-    })
+    typeck
+        .type_dependent_def_id(call.hir_id)
+        .is_some_and(|did| {
+            tcx.item_name(did).as_str() == name
+                && tcx
+                    .trait_of_assoc(did)
+                    .is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Iterator, trait_did))
+        })
 }
 
 /// The expressions that read the local `binding`, in the body that declares it (closures

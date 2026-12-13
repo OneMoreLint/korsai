@@ -7,7 +7,10 @@ use crate::facts::{ClockUse, FileId, ItemId, Program};
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut tests: BTreeMap<(FileId, Option<ItemId>), Vec<&ClockUse>> = BTreeMap::new();
     for clock in &program.clock_uses {
-        tests.entry((clock.file, clock.holder)).or_default().push(clock);
+        tests
+            .entry((clock.file, clock.holder))
+            .or_default()
+            .push(clock);
     }
     tests
         .into_iter()
@@ -15,7 +18,12 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .collect()
 }
 
-fn report(program: &Program, file: FileId, holder: Option<ItemId>, mut uses: Vec<&ClockUse>) -> Diagnostic {
+fn report(
+    program: &Program,
+    file: FileId,
+    holder: Option<ItemId>,
+    mut uses: Vec<&ClockUse>,
+) -> Diagnostic {
     let path = &program.file(file).path;
     let test = subject(program, file, holder);
     uses.sort_by_key(|clock| (clock.line, clock.column, clock.call));
@@ -30,13 +38,19 @@ fn report(program: &Program, file: FileId, holder: Option<ItemId>, mut uses: Vec
         .map(|clock| format!("{}: `{}`", clickable(&site(clock)), clock.call))
         .collect();
     if uses.len() > HELD_IN_MIND {
-        notes.push(format!("and {}", counted(uses.len() - HELD_IN_MIND, "more call")));
+        notes.push(format!(
+            "and {}",
+            counted(uses.len() - HELD_IN_MIND, "more call")
+        ));
     }
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for clock in &uses {
         *counts.entry(clock.call).or_default() += 1;
     }
-    let mut calls: Vec<(usize, &str)> = counts.into_iter().map(|(call, count)| (count, call)).collect();
+    let mut calls: Vec<(usize, &str)> = counts
+        .into_iter()
+        .map(|(call, count)| (count, call))
+        .collect();
     calls.sort_by(|(a, call_a), (b, call_b)| b.cmp(a).then_with(|| call_a.cmp(call_b)));
     let named: Vec<String> = calls.iter().map(|(_, call)| format!("`{call}`")).collect();
     Diagnostic {

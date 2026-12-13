@@ -74,7 +74,12 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         .filter(|file| !settings.excluded(&file.path))
         .map(|file| file.path.clone())
         .collect();
-    let outcome = suppress::apply(&settings.workspace, &files, settings.selected(), diagnostics);
+    let outcome = suppress::apply(
+        &settings.workspace,
+        &files,
+        settings.selected(),
+        diagnostics,
+    );
     let mut diagnostics = outcome.kept;
     if let Some(path) = &configuration.write_baseline {
         baseline::write(path, &diagnostics)?;

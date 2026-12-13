@@ -54,9 +54,7 @@ fn report_swallow(program: &Program, site: &LogSwallow) -> Diagnostic {
         notes: vec![
             format!(
                 "the {} only calls `{}`, then {}",
-                site.shape,
-                site.logger,
-                site.outcome
+                site.shape, site.logger, site.outcome
             ),
             format!("{}, so `?` could have passed the error on", site.returns),
         ],
@@ -89,9 +87,7 @@ fn report_erasure(program: &Program, site: &SourceErasure) -> Diagnostic {
             ),
             format!(
                 "{} only uses the error through {} to build the `{}`",
-                site.shape,
-                site.via,
-                site.target
+                site.shape, site.via, site.target
             ),
         )
     };

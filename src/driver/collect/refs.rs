@@ -17,7 +17,11 @@ pub struct References {
 impl<'tcx> Collector<'tcx> for References {
     fn reference(&mut self, cx: &mut Cx<'_, 'tcx>, reference: &Reference) {
         let def_id: DefId = match reference.res {
-            Res::Def(_, def_id) | Res::SelfTyAlias { alias_to: def_id, .. } | Res::SelfCtor(def_id) => def_id,
+            Res::Def(_, def_id)
+            | Res::SelfTyAlias {
+                alias_to: def_id, ..
+            }
+            | Res::SelfCtor(def_id) => def_id,
             _ => return,
         };
         // A reference expanded from another package's macro (`common::log_event!` expanding to

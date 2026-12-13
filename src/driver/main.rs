@@ -5,12 +5,12 @@ extern crate rustc_ast;
 extern crate rustc_attr_ir;
 extern crate rustc_driver;
 extern crate rustc_hir;
+extern crate rustc_infer;
 extern crate rustc_interface;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_structures;
-extern crate rustc_infer;
 extern crate rustc_trait_selection;
 
 mod access;
@@ -22,10 +22,10 @@ mod errors;
 mod extract;
 mod files;
 mod keys;
+mod passes;
 mod paths;
 mod types;
 mod walk;
-mod passes;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -150,7 +150,10 @@ fn load_context(args: &[String]) -> Result<Option<(WorkspacePlan, TargetInfo, bo
         return Ok(None);
     };
     let bytes = fs::read(&plan_path).map_err(|e| {
-        format!("failed to read workspace plan `{}`: {e}", Path::new(&plan_path).display())
+        format!(
+            "failed to read workspace plan `{}`: {e}",
+            Path::new(&plan_path).display()
+        )
     })?;
     let plan: WorkspacePlan = serde_json::from_slice(&bytes)
         .map_err(|e| format!("failed to parse workspace plan: {e}"))?;
@@ -172,7 +175,9 @@ fn load_context(args: &[String]) -> Result<Option<(WorkspacePlan, TargetInfo, bo
         .iter()
         .find(|t| {
             t.src_path == canonical_src
-                && crate_name.as_deref().is_none_or(|name| name == t.crate_name)
+                && crate_name
+                    .as_deref()
+                    .is_none_or(|name| name == t.crate_name)
         })
         .or_else(|| plan.targets.iter().find(|t| t.src_path == canonical_src))
         .cloned();
@@ -261,11 +266,14 @@ fn write_facts(
 ) -> Result<(), String> {
     let path = Path::new(facts_dir).join(facts_file);
     let tmp = Path::new(facts_dir).join(format!(".{facts_file}-{}.tmp", std::process::id()));
-    let bytes = serde_json::to_vec(facts)
-        .map_err(|e| format!("failed to serialize facts: {e}"))?;
+    let bytes = serde_json::to_vec(facts).map_err(|e| format!("failed to serialize facts: {e}"))?;
     fs::write(&tmp, bytes).map_err(|e| format!("failed to write `{}`: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| {
-        format!("failed to rename `{}` to `{}`: {e}", tmp.display(), path.display())
+        format!(
+            "failed to rename `{}` to `{}`: {e}",
+            tmp.display(),
+            path.display()
+        )
     })?;
     Ok(())
 }

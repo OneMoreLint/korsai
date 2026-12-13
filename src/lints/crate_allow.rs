@@ -17,7 +17,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let Some(allow) = item.crate_allow.as_ref().filter(|_| hidden_items[index]) else {
             continue;
         };
-        hidden.entry(allow).or_default().push(item_display(program, ItemId::new(index)));
+        hidden
+            .entry(allow)
+            .or_default()
+            .push(item_display(program, ItemId::new(index)));
     }
 
     let mut diagnostics = Vec::new();

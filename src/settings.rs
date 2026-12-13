@@ -72,9 +72,15 @@ impl Settings {
             Ok(text) => toml::from_str::<File>(&text)
                 .map_err(|error| format!("{}: {error}", path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => File::default(),
-            Err(error) => return Err(Error::new(format!("cannot read {}: {error}", path.display()))),
+            Err(error) => {
+                return Err(Error::new(format!(
+                    "cannot read {}: {error}",
+                    path.display()
+                )));
+            }
         };
-        let selected = select(configuration, &file).map_err(|error| format!("{}: {error}", path.display()))?;
+        let selected =
+            select(configuration, &file).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Settings {
             workspace,
             selected,
@@ -89,7 +95,9 @@ impl Settings {
 
     #[must_use]
     pub fn excluded(&self, file: &str) -> bool {
-        self.exclude_paths.iter().any(|pattern| matches_path(pattern, file))
+        self.exclude_paths
+            .iter()
+            .any(|pattern| matches_path(pattern, file))
     }
 }
 
@@ -105,7 +113,10 @@ fn select(configuration: &Configuration, file: &File) -> Result<BTreeSet<Lint>, 
     let mut selected = match (&file.only, &file.profile) {
         _ if !configuration.profiles.is_empty() => in_profiles(&configuration.profiles),
         (Some(_), Some(_)) => return Err(Error::new("set `profile` or `only`, not both")),
-        (Some(only), None) => only.iter().map(|name| parse_rule(name)).collect::<Result<_, _>>()?,
+        (Some(only), None) => only
+            .iter()
+            .map(|name| parse_rule(name))
+            .collect::<Result<_, _>>()?,
         (None, Some(names)) => {
             let mut profiles = Vec::new();
             for name in names.list() {
@@ -113,11 +124,14 @@ fn select(configuration: &Configuration, file: &File) -> Result<BTreeSet<Lint>, 
             }
             in_profiles(&profiles)
         }
-        (None, None) if configuration.default_profiles.is_empty() => RULES.iter().map(|rule| rule.lint).collect(),
+        (None, None) if configuration.default_profiles.is_empty() => {
+            RULES.iter().map(|rule| rule.lint).collect()
+        }
         (None, None) => in_profiles(&configuration.default_profiles),
     };
     for (name, table) in &file.rules {
-        let lint = parse_rule(name).map_err(|error| Error::new(format!("[rules.{name}]: {error}")))?;
+        let lint =
+            parse_rule(name).map_err(|error| Error::new(format!("[rules.{name}]: {error}")))?;
         if table.enabled {
             selected.insert(lint);
         } else {
@@ -144,7 +158,11 @@ fn in_profiles(profiles: &[Profile]) -> BTreeSet<Lint> {
 /// Whether `path` or one of its ancestor directories matches the glob
 /// `pattern`: `*` and `?` stay within one path segment, `**` spans any number.
 fn matches_path(pattern: &str, path: &str) -> bool {
-    let pattern: Vec<&str> = pattern.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let pattern: Vec<&str> = pattern
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
     let path: Vec<&str> = path.split('/').collect();
     (1..=path.len()).any(|end| segments(&pattern, &path[..end]))
 }
@@ -153,9 +171,9 @@ fn segments(pattern: &[&str], path: &[&str]) -> bool {
     match pattern.split_first() {
         None => path.is_empty(),
         Some((&"**", rest)) => (0..=path.len()).any(|skip| segments(rest, &path[skip..])),
-        Some((first, rest)) => path
-            .split_first()
-            .is_some_and(|(segment, others)| glob(first.as_bytes(), segment.as_bytes()) && segments(rest, others)),
+        Some((first, rest)) => path.split_first().is_some_and(|(segment, others)| {
+            glob(first.as_bytes(), segment.as_bytes()) && segments(rest, others)
+        }),
     }
 }
 
@@ -163,9 +181,9 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
     match pattern.split_first() {
         None => text.is_empty(),
         Some((b'*', rest)) => (0..=text.len()).any(|skip| glob(rest, &text[skip..])),
-        Some((&expected, rest)) => text
-            .split_first()
-            .is_some_and(|(&actual, others)| (expected == b'?' || expected == actual) && glob(rest, others)),
+        Some((&expected, rest)) => text.split_first().is_some_and(|(&actual, others)| {
+            (expected == b'?' || expected == actual) && glob(rest, others)
+        }),
     }
 }
 
@@ -178,7 +196,10 @@ mod tests {
         assert!(matches_path("src/generated", "src/generated/a.rs"));
         assert!(matches_path("src/generated/**", "src/generated/deep/a.rs"));
         assert!(matches_path("**/gen.rs", "crates/x/src/gen.rs"));
-        assert!(matches_path("crates/*/src/legacy", "crates/app/src/legacy/old.rs"));
+        assert!(matches_path(
+            "crates/*/src/legacy",
+            "crates/app/src/legacy/old.rs"
+        ));
         assert!(matches_path("src/*.rs", "src/lib.rs"));
         assert!(matches_path("src/l?b.rs", "src/lib.rs"));
         assert!(!matches_path("src/*.rs", "src/net/mod.rs/x"));

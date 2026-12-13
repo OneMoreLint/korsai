@@ -65,7 +65,8 @@ impl<'tcx> Scope<'tcx> {
 
     /// Type information for `hir_id`, when the body being walked has it.
     pub fn typeck_of(&self, hir_id: HirId) -> Option<&'tcx TypeckResults<'tcx>> {
-        self.typeck.filter(|typeck| typeck.hir_owner == hir_id.owner)
+        self.typeck
+            .filter(|typeck| typeck.hir_owner == hir_id.owner)
     }
 }
 
@@ -80,7 +81,8 @@ pub struct Cx<'c, 'tcx> {
 impl Cx<'_, '_> {
     /// Where code at `span` is written (see [`Sites::position`]), for a fact of this scope.
     pub fn position(&mut self, span: Span) -> Option<Site> {
-        self.sites.position(span, &self.scope.module, self.scope.test)
+        self.sites
+            .position(span, &self.scope.module, self.scope.test)
     }
 }
 
@@ -135,7 +137,8 @@ pub trait Collector<'tcx> {
 
     /// A top-level item, generated or not, before anything in it is walked; the scope is that
     /// of the crate.
-    fn top_item(&mut self, _cx: &mut Cx<'_, 'tcx>, _item: &'tcx hir::Item<'tcx>, _generated: bool) {}
+    fn top_item(&mut self, _cx: &mut Cx<'_, 'tcx>, _item: &'tcx hir::Item<'tcx>, _generated: bool) {
+    }
 
     fn function(&mut self, _cx: &mut Cx<'_, 'tcx>, _function: &Function<'_, 'tcx>) {}
 
@@ -203,7 +206,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
 
     /// Walks every item of the crate, generated ones only when a collector reads them.
     pub fn walk_crate(&mut self) {
-        let walk_generated = self.collectors.iter().any(|collector| collector.generated());
+        let walk_generated = self
+            .collectors
+            .iter()
+            .any(|collector| collector.generated());
         for item_id in self.tcx.hir_crate_items(()).free_items() {
             let item = self.tcx.hir_item(item_id);
             let def_id = item.owner_id.def_id;
@@ -224,7 +230,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     self.within(scope, |walker| walker.item(item));
                 }
             } else if top_level
-                && !matches!(item.kind, ItemKind::Use(..) | ItemKind::ExternCrate(..) | ItemKind::Mod(..))
+                && !matches!(
+                    item.kind,
+                    ItemKind::Use(..) | ItemKind::ExternCrate(..) | ItemKind::Mod(..)
+                )
             {
                 let scope = self.module_scope(def_id);
                 self.within(scope, |walker| walker.item(item));
@@ -357,7 +366,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 intravisit::walk_generics(self, generics);
                 for variant in enum_def.variants {
                     let scope = Scope {
-                        holder: self.key(variant.def_id).or_else(|| self.scope().holder.clone()),
+                        holder: self
+                            .key(variant.def_id)
+                            .or_else(|| self.scope().holder.clone()),
                         ..self.scope().clone()
                     };
                     self.within(scope, |walker| {
@@ -412,7 +423,13 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             intravisit::walk_generics(walker, impl_item.generics);
             match impl_item.kind {
                 ImplItemKind::Fn(sig, body) => {
-                    walker.function(def_id, key.as_deref(), FnOwner::Impl { trait_impl }, sig.decl, body);
+                    walker.function(
+                        def_id,
+                        key.as_deref(),
+                        FnOwner::Impl { trait_impl },
+                        sig.decl,
+                        body,
+                    );
                     intravisit::walk_fn_decl(walker, sig.decl);
                     walker.body(def_id, body);
                 }
@@ -490,7 +507,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
     fn fields(&mut self, fields: &'tcx VariantData<'tcx>) {
         for field in fields.fields() {
             let scope = Scope {
-                holder: self.key(field.def_id).or_else(|| self.scope().holder.clone()),
+                holder: self
+                    .key(field.def_id)
+                    .or_else(|| self.scope().holder.clone()),
                 ..self.scope().clone()
             };
             self.within(scope, |walker| walker.visit_ty_unambig(field.ty));
@@ -509,7 +528,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             typeck,
             ..self.scope().clone()
         };
-        self.within(scope, |walker| intravisit::walk_body(walker, walker.tcx.hir_body(body)));
+        self.within(scope, |walker| {
+            intravisit::walk_body(walker, walker.tcx.hir_body(body));
+        });
     }
 
     fn const_rhs(&mut self, owner: LocalDefId, rhs: ConstItemRhs<'tcx>) {
@@ -525,7 +546,14 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         }
     }
 
-    fn reference(&mut self, span: Span, res: Res, named: bool, access: WireAccess, result: Option<WireAccess>) {
+    fn reference(
+        &mut self,
+        span: Span,
+        res: Res,
+        named: bool,
+        access: WireAccess,
+        result: Option<WireAccess>,
+    ) {
         let reference = Reference {
             span,
             res,
@@ -605,11 +633,18 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             DefKind::Struct | DefKind::Union => self.tcx.adt_def(def_id),
             DefKind::Variant => {
                 let adt = self.tcx.adt_def(self.tcx.parent(def_id));
-                let variant = adt.variants().iter().find(|variant| variant.def_id == def_id)?;
+                let variant = adt
+                    .variants()
+                    .iter()
+                    .find(|variant| variant.def_id == def_id)?;
                 return variant.fields.get(field_index).map(|field| field.did);
             }
             DefKind::TyAlias => {
-                let ty = self.tcx.type_of(def_id).instantiate_identity().skip_normalization();
+                let ty = self
+                    .tcx
+                    .type_of(def_id)
+                    .instantiate_identity()
+                    .skip_normalization();
                 match types::peel_refs(ty).kind() {
                     ty::Adt(adt, _) => adt,
                     _ => return None,
@@ -620,7 +655,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         if adt.is_enum() {
             return None;
         }
-        adt.non_enum_variant().fields.get(field_index).map(|field| field.did)
+        adt.non_enum_variant()
+            .fields
+            .get(field_index)
+            .map(|field| field.did)
     }
 
     /// Arguments of a call; those of a call that offloads blocking work run off the executor.
@@ -642,7 +680,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         }
     }
 
-    fn call_expr(&mut self, expr: &'tcx Expr<'tcx>, callee: &'tcx Expr<'tcx>, args: &'tcx [Expr<'tcx>]) {
+    fn call_expr(
+        &mut self,
+        expr: &'tcx Expr<'tcx>,
+        callee: &'tcx Expr<'tcx>,
+        args: &'tcx [Expr<'tcx>],
+    ) {
         let mut offloads = false;
         if let ExprKind::Path(qpath) = &callee.kind {
             let res = self.resolve_qpath(qpath, callee.hir_id);
@@ -687,7 +730,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             };
             self.each(|collector, cx| collector.call(cx, &call));
             offloads = blocking::is_blocking_offload(self.tcx, def_id);
-            let access = access::method_call(self.tcx, Some(def_id), segment.ident.as_str(), args.len());
+            let access =
+                access::method_call(self.tcx, Some(def_id), segment.ident.as_str(), args.len());
             let result = access::result(self.tcx, self.scope().typeck, expr.hir_id);
             let res = Res::Def(self.tcx.def_kind(def_id), def_id);
             self.reference(span, res, true, access, Some(result));
@@ -711,7 +755,10 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
         if self.scope().generated
             || matches!(
                 item.kind,
-                ItemKind::Fn { .. } | ItemKind::Const(..) | ItemKind::Static(..) | ItemKind::Impl(_)
+                ItemKind::Fn { .. }
+                    | ItemKind::Const(..)
+                    | ItemKind::Static(..)
+                    | ItemKind::Impl(_)
             )
         {
             self.item(item);
@@ -786,8 +833,11 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         // `x?` and `x.await` are walked as `x`: the calls they desugar to are not the user's.
-        if let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar) =
-            expr.kind
+        if let ExprKind::Match(
+            scrutinee,
+            _,
+            MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar,
+        ) = expr.kind
         {
             match scrutinee.kind {
                 ExprKind::Call(_, [inner]) => self.visit_expr(inner),
@@ -818,7 +868,10 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
                 if let Some(typeck) = self.scope().typeck_of(expr.hir_id)
                     && let ty::Adt(adt, _) = types::peel_refs(typeck.expr_ty_adjusted(base)).kind()
                     && !adt.is_enum()
-                    && let Some(field) = adt.non_enum_variant().fields.get(typeck.field_index(expr.hir_id))
+                    && let Some(field) = adt
+                        .non_enum_variant()
+                        .fields
+                        .get(typeck.field_index(expr.hir_id))
                 {
                     let access = access::place(self.tcx, self.scope().typeck, expr.hir_id)
                         .unwrap_or(WireAccess::CopyOrRead);

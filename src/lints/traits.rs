@@ -51,10 +51,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             continue;
         }
 
-        let trait_stats = stats.get(&info.item).map_or(
-            (0, 0, false, false),
-            |s| (s.prod_impls, s.test_impls, s.has_blanket, s.has_foreign),
-        );
+        let trait_stats = stats.get(&info.item).map_or((0, 0, false, false), |s| {
+            (s.prod_impls, s.test_impls, s.has_blanket, s.has_foreign)
+        });
         let (prod_impls, test_impls, has_blanket, has_foreign) = trait_stats;
         if has_blanket || has_foreign {
             continue;

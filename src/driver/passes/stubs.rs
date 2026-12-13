@@ -350,9 +350,13 @@ fn is_empty_constructor(tcx: TyCtxt<'_>, did: DefId) -> bool {
     };
     let adt = adt.did();
     tcx.get_diagnostic_name(adt).is_some_and(|name| {
-        matches!(name.as_str(), "Vec" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet")
+        matches!(
+            name.as_str(),
+            "Vec" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet"
+        )
     }) || tcx.is_lang_item(adt, LangItem::String)
-        || (tcx.crate_name(adt.krate).as_str() == "serde_json" && tcx.item_name(adt).as_str() == "Map")
+        || (tcx.crate_name(adt.krate).as_str() == "serde_json"
+            && tcx.item_name(adt).as_str() == "Map")
 }
 
 /// A no-op or test double by design: the function, its `impl` self type or the trait it
@@ -461,9 +465,12 @@ fn is_placeholder_comment(line: &str) -> bool {
         words.push((word.to_lowercase(), todo));
     }
     let has = |phrase: &[&str]| {
-        words
-            .windows(phrase.len())
-            .any(|window| window.iter().zip(phrase).all(|((word, _), part)| word == part))
+        words.windows(phrase.len()).any(|window| {
+            window
+                .iter()
+                .zip(phrase)
+                .all(|((word, _), part)| word == part)
+        })
     };
     words.iter().any(|(_, todo)| *todo)
         || MARKERS.iter().any(|phrase| has(phrase))

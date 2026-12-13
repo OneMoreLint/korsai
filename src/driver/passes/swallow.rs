@@ -4,13 +4,13 @@
 
 use std::path::Path;
 
+use rustc_attr_ir::LangItem;
 use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_attr_ir::LangItem;
 use rustc_hir::{
-    CoroutineKind, CoroutineSource, Arm, Block, Expr, ExprKind, HirId, LetStmt, MatchSource, Node, PatKind, QPath, Stmt,
-    StmtKind,
+    Arm, Block, CoroutineKind, CoroutineSource, Expr, ExprKind, HirId, LetStmt, MatchSource, Node,
+    PatKind, QPath, Stmt, StmtKind,
 };
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::print::with_no_trimmed_paths;
@@ -27,7 +27,12 @@ use crate::files::span_location;
 use crate::keys::KeyBuilder;
 
 /// Fills `facts.log_swallows` and `facts.source_erasures` for the crate being compiled.
-pub fn extract<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>, ws_root: &Path, facts: &mut CrateFacts) {
+pub fn extract<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    keys: &KeyBuilder<'_, 'tcx>,
+    ws_root: &Path,
+    facts: &mut CrateFacts,
+) {
     let mut finder = Finder {
         tcx,
         keys,
@@ -142,10 +147,13 @@ impl<'tcx> Finder<'_, 'tcx> {
         scrutinee: &'tcx Expr<'tcx>,
         arms: &'tcx [Arm<'tcx>],
     ) {
-        let Some(err_ty) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(scrutinee)) else {
+        let Some(err_ty) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(scrutinee))
+        else {
             return;
         };
-        if self.benign(typeck, scrutinee, err_ty) || errors::detect_expr(self.tcx, typeck, expr).is_some() {
+        if self.benign(typeck, scrutinee, err_ty)
+            || errors::detect_expr(self.tcx, typeck, expr).is_some()
+        {
             return;
         }
         // `Ok(v) => return v, Err(e) => warn!(..)`: the success path leaves, so falling
@@ -154,7 +162,10 @@ impl<'tcx> Finder<'_, 'tcx> {
             .iter()
             .any(|arm| !is_err_catch_all(arm.pat) && typeck.expr_ty(arm.body).is_never());
         for arm in arms {
-            if arm.guard.is_some() || !is_err_catch_all(arm.pat) || self.comment_above(arm.span, typeck.hir_owner.def_id) {
+            if arm.guard.is_some()
+                || !is_err_catch_all(arm.pat)
+                || self.comment_above(arm.span, typeck.hir_owner.def_id)
+            {
                 continue;
             }
             if let Some((logger, then)) = self.logs_only(arm.body) {
@@ -172,7 +183,8 @@ impl<'tcx> Finder<'_, 'tcx> {
         then: &'tcx Expr<'tcx>,
         otherwise: Option<&'tcx Expr<'tcx>>,
     ) {
-        let Some(err_ty) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(let_expr.init)) else {
+        let Some(err_ty) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(let_expr.init))
+        else {
             return;
         };
         if self.benign(typeck, let_expr.init, err_ty) {
@@ -184,7 +196,11 @@ impl<'tcx> Finder<'_, 'tcx> {
         } else if is_variant_pat(self.tcx, typeck, let_expr.pat, LangItem::ResultOk)
             && let Some(otherwise) = otherwise
         {
-            (otherwise, "`else` branch of `if let Ok`", typeck.expr_ty(then).is_never())
+            (
+                otherwise,
+                "`else` branch of `if let Ok`",
+                typeck.expr_ty(then).is_never(),
+            )
         } else {
             return;
         };
@@ -218,7 +234,15 @@ impl<'tcx> Finder<'_, 'tcx> {
         if let Some((logger, then)) = self.logs_only_block(els, els.span) {
             // `let .. else` must diverge, so only a `return` of a success value can swallow.
             if matches!(then, Then::Value(_, true)) {
-                self.judge_swallow(typeck, init, init, err_ty, "`else` block of `let Ok(..) = .. else`", &logger, then);
+                self.judge_swallow(
+                    typeck,
+                    init,
+                    init,
+                    err_ty,
+                    "`else` block of `let Ok(..) = .. else`",
+                    &logger,
+                    then,
+                );
             }
         }
     }
@@ -232,7 +256,8 @@ impl<'tcx> Finder<'_, 'tcx> {
         args: &'tcx [Expr<'tcx>],
         method: &str,
     ) {
-        let Some(err_ty) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(receiver)) else {
+        let Some(err_ty) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(receiver))
+        else {
             return;
         };
         if !self.is_result_method(typeck, expr)
@@ -252,14 +277,38 @@ impl<'tcx> Finder<'_, 'tcx> {
             return;
         };
         if method == "unwrap_or_else" {
-            self.judge_swallow(typeck, expr, receiver, err_ty, "`unwrap_or_else` closure", &logger, Then::Value(value, false));
+            self.judge_swallow(
+                typeck,
+                expr,
+                receiver,
+                err_ty,
+                "`unwrap_or_else` closure",
+                &logger,
+                Then::Value(value, false),
+            );
         } else if is_lang_ctor(self.tcx, typeck, value, LangItem::ResultOk) {
             // `or_else` must give back `Ok(..)` to swallow; `Err(..)` re-raises.
             let shape = "`or_else` closure";
             if self.returned_directly(expr) {
-                self.judge_swallow(typeck, expr, receiver, err_ty, shape, &logger, Then::Value(value, true));
+                self.judge_swallow(
+                    typeck,
+                    expr,
+                    receiver,
+                    err_ty,
+                    shape,
+                    &logger,
+                    Then::Value(value, true),
+                );
             } else {
-                self.judge_substitute(typeck, expr, receiver, err_ty, shape, &logger, &snippet(self.tcx, value.span));
+                self.judge_substitute(
+                    typeck,
+                    expr,
+                    receiver,
+                    err_ty,
+                    shape,
+                    &logger,
+                    &snippet(self.tcx, value.span),
+                );
             }
         }
     }
@@ -316,9 +365,19 @@ impl<'tcx> Finder<'_, 'tcx> {
         }
         // `.ok()?` turns the failure into `None` for the caller.
         match self.tcx.parent_hir_node(expr.hir_id) {
-            Node::Expr(Expr { kind: ExprKind::Call(_, _), span, .. }) if span.from_expansion() => return,
-            Node::Expr(Expr { kind: ExprKind::Match(_, _, MatchSource::TryDesugar(_)), .. }) => return,
-            Node::Stmt(Stmt { kind: StmtKind::Semi(_), .. }) => {
+            Node::Expr(Expr {
+                kind: ExprKind::Call(_, _),
+                span,
+                ..
+            }) if span.from_expansion() => return,
+            Node::Expr(Expr {
+                kind: ExprKind::Match(_, _, MatchSource::TryDesugar(_)),
+                ..
+            }) => return,
+            Node::Stmt(Stmt {
+                kind: StmtKind::Semi(_),
+                ..
+            }) => {
                 self.check_logged_discard(typeck, expr, receiver);
                 return;
             }
@@ -341,7 +400,12 @@ impl<'tcx> Finder<'_, 'tcx> {
     }
 
     /// `r.inspect_err(|e| log).ok();`, `let _ = r.map_err(|e| log);`: logged, then dropped.
-    fn check_logged_discard(&mut self, typeck: &'tcx TypeckResults<'tcx>, site: &'tcx Expr<'tcx>, result: &'tcx Expr<'tcx>) {
+    fn check_logged_discard(
+        &mut self,
+        typeck: &'tcx TypeckResults<'tcx>,
+        site: &'tcx Expr<'tcx>,
+        result: &'tcx Expr<'tcx>,
+    ) {
         let Some((inner, shape, logger)) = self.logged(typeck, result) else {
             return;
         };
@@ -351,7 +415,15 @@ impl<'tcx> Finder<'_, 'tcx> {
         if self.benign(typeck, inner, err_ty) {
             return;
         }
-        self.judge_swallow(typeck, site, inner, err_ty, &shape, &logger, Then::FallsThrough);
+        self.judge_swallow(
+            typeck,
+            site,
+            inner,
+            err_ty,
+            &shape,
+            &logger,
+            Then::FallsThrough,
+        );
     }
 
     /// `r.map_err(|e| log)` / `r.inspect_err(|e| log)` whose closure only logs: `r`, the
@@ -387,13 +459,24 @@ impl<'tcx> Finder<'_, 'tcx> {
         let mut child = expr.hir_id;
         for (parent, node) in self.tcx.hir_parent_iter(expr.hir_id) {
             match node {
-                Node::Expr(Expr { kind: ExprKind::Ret(_) | ExprKind::Closure(..), .. }) => return true,
-                Node::Expr(Expr { kind: ExprKind::Block(..) | ExprKind::DropTemps(..), .. }) => {}
+                Node::Expr(Expr {
+                    kind: ExprKind::Ret(_) | ExprKind::Closure(..),
+                    ..
+                }) => return true,
+                Node::Expr(Expr {
+                    kind: ExprKind::Block(..) | ExprKind::DropTemps(..),
+                    ..
+                }) => {}
                 Node::Block(block) if block.expr.is_some_and(|tail| tail.hir_id == child) => {}
                 Node::Arm(arm) if arm.body.hir_id == child => {}
-                Node::Expr(Expr { kind: ExprKind::Match(scrutinee, _, MatchSource::Normal), .. })
-                    if scrutinee.hir_id != child => {}
-                Node::Expr(Expr { kind: ExprKind::If(cond, _, Some(_)), .. }) if cond.hir_id != child => {}
+                Node::Expr(Expr {
+                    kind: ExprKind::Match(scrutinee, _, MatchSource::Normal),
+                    ..
+                }) if scrutinee.hir_id != child => {}
+                Node::Expr(Expr {
+                    kind: ExprKind::If(cond, _, Some(_)),
+                    ..
+                }) if cond.hir_id != child => {}
                 _ => return matches!(node, Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_)),
             }
             child = parent;
@@ -406,7 +489,8 @@ impl<'tcx> Finder<'_, 'tcx> {
     /// carries a comment.
     fn logs_only(&self, branch: &'tcx Expr<'tcx>) -> Option<(String, Then<'tcx>)> {
         if branch.span.from_expansion() {
-            return errors::logging_macro(self.tcx, branch.span, true).map(|logger| (logger, Then::FallsThrough));
+            return errors::logging_macro(self.tcx, branch.span, true)
+                .map(|logger| (logger, Then::FallsThrough));
         }
         match branch.kind {
             ExprKind::Block(block, None) => self.logs_only_block(block, branch.span),
@@ -484,7 +568,9 @@ impl<'tcx> Finder<'_, 'tcx> {
             .and_then(|line| first.sf.get_line(line))
             .is_some_and(|text| {
                 let text = text.trim_start();
-                !text.starts_with("///") && !text.starts_with("//!") && text.strip_prefix("//").is_some_and(says_something)
+                !text.starts_with("///")
+                    && !text.starts_with("//!")
+                    && text.strip_prefix("//").is_some_and(says_something)
             })
     }
 
@@ -555,13 +641,23 @@ impl<'tcx> Finder<'_, 'tcx> {
                 // Inside a loop, falling through moves on to the next item or attempt: the
                 // loop decides (a retry, or a batch that skips what fails).
                 if !self.in_loop(site.hir_id) && self.main_effect(typeck, site, call) {
-                    self.record_swallow(typeck, site, call, err_ty, shape, logger, "continues".to_owned());
+                    self.record_swallow(
+                        typeck,
+                        site,
+                        call,
+                        err_ty,
+                        shape,
+                        logger,
+                        "continues".to_owned(),
+                    );
                 }
             }
             Then::Value(value, explicit) => {
                 if explicit || self.returned_directly(site) {
                     // `Ok((None, Err(why)))`: the failure goes on as data.
-                    if is_lang_ctor(self.tcx, typeck, value, LangItem::ResultOk) && !holds_err(self.tcx, typeck, value) {
+                    if is_lang_ctor(self.tcx, typeck, value, LangItem::ResultOk)
+                        && !holds_err(self.tcx, typeck, value)
+                    {
                         let outcome = format!("returns `{}`", snippet(self.tcx, value.span));
                         self.record_swallow(typeck, site, call, err_ty, shape, logger, outcome);
                     }
@@ -586,7 +682,15 @@ impl<'tcx> Finder<'_, 'tcx> {
         substitute: &str,
     ) {
         if !self.in_loop(site.hir_id) && self.main_effect(typeck, site, call) {
-            self.record_swallow(typeck, site, call, err_ty, shape, logger, format!("continues with `{substitute}`"));
+            self.record_swallow(
+                typeck,
+                site,
+                call,
+                err_ty,
+                shape,
+                logger,
+                format!("continues with `{substitute}`"),
+            );
         }
     }
 
@@ -595,7 +699,12 @@ impl<'tcx> Finder<'_, 'tcx> {
     /// this call's success. A call followed by more fallible work is a step among others
     /// (an optional extra, one step of a polling pass, a cache refresh), whose failure the
     /// function may well survive.
-    fn main_effect(&self, typeck: &'tcx TypeckResults<'tcx>, site: &'tcx Expr<'tcx>, call: &'tcx Expr<'tcx>) -> bool {
+    fn main_effect(
+        &self,
+        typeck: &'tcx TypeckResults<'tcx>,
+        site: &'tcx Expr<'tcx>,
+        call: &'tcx Expr<'tcx>,
+    ) -> bool {
         let tcx = self.tcx;
         if !self.unconditional(site.hir_id) {
             return false;
@@ -617,7 +726,13 @@ impl<'tcx> Finder<'_, 'tcx> {
         };
         let owner = tcx.hir_enclosing_body_owner(site.hir_id);
         let body = tcx.hir_body_owned_by(owner);
-        let mut later = Fallible { tcx, typeck, start, site: site.span, found: false };
+        let mut later = Fallible {
+            tcx,
+            typeck,
+            start,
+            site: site.span,
+            found: false,
+        };
         later.visit_expr(body.value);
         !later.found
     }
@@ -629,8 +744,14 @@ impl<'tcx> Finder<'_, 'tcx> {
         for (parent, node) in self.tcx.hir_parent_iter(hir_id) {
             match node {
                 Node::Arm(_) => return false,
-                Node::Expr(Expr { kind: ExprKind::If(cond, ..), .. }) if cond.hir_id != child => return false,
-                Node::Expr(Expr { kind: ExprKind::Closure(..), .. })
+                Node::Expr(Expr {
+                    kind: ExprKind::If(cond, ..),
+                    ..
+                }) if cond.hir_id != child => return false,
+                Node::Expr(Expr {
+                    kind: ExprKind::Closure(..),
+                    ..
+                })
                 | Node::Item(_)
                 | Node::ImplItem(_)
                 | Node::TraitItem(_) => return true,
@@ -677,7 +798,10 @@ impl<'tcx> Finder<'_, 'tcx> {
             call: called(self.tcx, typeck, call),
             logger: logger.to_owned(),
             outcome,
-            returns: format!("{} returns `Result`", body_owner_name(self.tcx, owner, body_owner)),
+            returns: format!(
+                "{} returns `Result`",
+                body_owner_name(self.tcx, owner, body_owner)
+            ),
         });
     }
 
@@ -694,8 +818,14 @@ impl<'tcx> Finder<'_, 'tcx> {
     fn in_loop(&self, hir_id: HirId) -> bool {
         for (_, node) in self.tcx.hir_parent_iter(hir_id) {
             match node {
-                Node::Expr(Expr { kind: ExprKind::Loop(..), .. }) => return true,
-                Node::Expr(Expr { kind: ExprKind::Closure(..), .. })
+                Node::Expr(Expr {
+                    kind: ExprKind::Loop(..),
+                    ..
+                }) => return true,
+                Node::Expr(Expr {
+                    kind: ExprKind::Closure(..),
+                    ..
+                })
                 | Node::Item(_)
                 | Node::ImplItem(_)
                 | Node::TraitItem(_) => return false,
@@ -709,7 +839,12 @@ impl<'tcx> Finder<'_, 'tcx> {
     /// (`Result<_, &str>` reasons used for control flow), error types whose failure only
     /// means "nothing to do" (`silent-error` skips them too), and calls whose failure is
     /// benign.
-    fn benign(&self, typeck: &'tcx TypeckResults<'tcx>, call: &'tcx Expr<'tcx>, err_ty: Ty<'tcx>) -> bool {
+    fn benign(
+        &self,
+        typeck: &'tcx TypeckResults<'tcx>,
+        call: &'tcx Expr<'tcx>,
+        err_ty: Ty<'tcx>,
+    ) -> bool {
         !self.carries_chain(typeck.hir_owner.def_id, err_ty)
             || errors::is_ignored_err_type(self.tcx, err_ty)
             || errors::is_benign_discarded_expr(self.tcx, typeck, call)
@@ -785,7 +920,8 @@ impl<'tcx> Finder<'_, 'tcx> {
         scrutinee: &'tcx Expr<'tcx>,
         arms: &'tcx [Arm<'tcx>],
     ) {
-        let Some(source) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(scrutinee)) else {
+        let Some(source) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(scrutinee))
+        else {
             return;
         };
         for arm in arms {
@@ -817,7 +953,8 @@ impl<'tcx> Finder<'_, 'tcx> {
         let_expr: &'tcx rustc_hir::LetExpr<'tcx>,
         then: &'tcx Expr<'tcx>,
     ) {
-        let Some(source) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(let_expr.init)) else {
+        let Some(source) = errors::result_err_ty(self.tcx, typeck.expr_ty_adjusted(let_expr.init))
+        else {
             return;
         };
         let Some(binding) = err_binding(self.tcx, typeck, let_expr.pat) else {
@@ -845,13 +982,16 @@ impl<'tcx> Finder<'_, 'tcx> {
         if !self.carries_chain(owner, source) || !self.can_be_kept(owner, source) {
             return;
         }
-        let mut uses = Uses { binding: conversion.binding, found: Vec::new() };
+        let mut uses = Uses {
+            binding: conversion.binding,
+            found: Vec::new(),
+        };
         uses.visit_expr(conversion.scope);
         let root = conversion.scope.hir_id;
         let mut text = None;
         for &use_id in &uses.found {
             // `warn!("{e}")` beside the conversion only reports it.
-if self.in_logging_macro(use_id, root) {
+            if self.in_logging_macro(use_id, root) {
                 continue;
             }
             match self.classify_use(typeck, use_id, root) {
@@ -891,7 +1031,10 @@ if self.in_logging_macro(use_id, root) {
                 .source_map()
                 .span_to_snippet(conversion.text)
                 .is_ok_and(|text| text.contains(":#}") || text.contains(":#?}"));
-        if renders_chain || errors::explained_by_comment(tcx, conversion.site) || !self.no_intent_comment(conversion.text) {
+        if renders_chain
+            || errors::explained_by_comment(tcx, conversion.site)
+            || !self.no_intent_comment(conversion.text)
+        {
             return;
         }
         let (Some(file), line, column) = span_location(tcx, self.ws_root, conversion.site) else {
@@ -939,7 +1082,12 @@ if self.in_logging_macro(use_id, root) {
 
     /// The error type of the `Err(..)` built around the text made at `at`, below `root`
     /// (by source position: macros such as `anyhow!` pass the text through locals).
-    fn err_built_from(&self, typeck: &'tcx TypeckResults<'tcx>, at: HirId, root: HirId) -> Option<Ty<'tcx>> {
+    fn err_built_from(
+        &self,
+        typeck: &'tcx TypeckResults<'tcx>,
+        at: HirId,
+        root: HirId,
+    ) -> Option<Ty<'tcx>> {
         let text = self.tcx.hir_span(at).source_callsite();
         for (id, node) in self.tcx.hir_parent_iter(at) {
             if let Node::Expr(expr) = node
@@ -959,7 +1107,12 @@ if self.in_logging_macro(use_id, root) {
     /// The call the text made at `at` is first handed to (`X::custom_str(&text)`,
     /// `redact(&text)`), past the formatting macro's own code, borrows and method calls on
     /// the text itself.
-    fn text_sink(&self, typeck: &'tcx TypeckResults<'tcx>, at: HirId, root: HirId) -> Option<&'tcx Expr<'tcx>> {
+    fn text_sink(
+        &self,
+        typeck: &'tcx TypeckResults<'tcx>,
+        at: HirId,
+        root: HirId,
+    ) -> Option<&'tcx Expr<'tcx>> {
         let mut text = self.tcx.hir_span(at).source_callsite();
         for (id, node) in self.tcx.hir_parent_iter(at) {
             let span = self.tcx.hir_span(id);
@@ -971,7 +1124,9 @@ if self.in_logging_macro(use_id, root) {
                 match expr.kind {
                     ExprKind::AddrOf(..) | ExprKind::DropTemps(_) => {}
                     ExprKind::MethodCall(_, receiver, ..) if holds(receiver) => {}
-                    ExprKind::MethodCall(_, _, args, _) if args.iter().any(holds) => return Some(expr),
+                    ExprKind::MethodCall(_, _, args, _) if args.iter().any(holds) => {
+                        return Some(expr);
+                    }
                     ExprKind::Call(callee, args) if args.iter().any(holds) => {
                         return fn_def(typeck, callee).map(|_| expr);
                     }
@@ -990,7 +1145,11 @@ if self.in_logging_macro(use_id, root) {
     /// `custom(err: impl Error + Send + Sync)` builds the same error from the error itself:
     /// an associated function without `self` whose one parameter is bounded by
     /// `std::error::Error` or `Into<Box<dyn Error ..>>`, returning the same type.
-    fn sibling_taking_error(&self, typeck: &'tcx TypeckResults<'tcx>, sink: &'tcx Expr<'tcx>) -> Option<String> {
+    fn sibling_taking_error(
+        &self,
+        typeck: &'tcx TypeckResults<'tcx>,
+        sink: &'tcx Expr<'tcx>,
+    ) -> Option<String> {
         let tcx = self.tcx;
         let did = match sink.kind {
             ExprKind::Call(callee, _) => fn_def(typeck, callee),
@@ -1001,22 +1160,42 @@ if self.in_logging_macro(use_id, root) {
         if !matches!(tcx.def_kind(imp), DefKind::Impl { of_trait: false }) {
             return None;
         }
-        let output_adt = |did: DefId| match tcx.fn_sig(did).instantiate_identity().skip_normalization().skip_binder().output().kind() {
+        let output_adt = |did: DefId| match tcx
+            .fn_sig(did)
+            .instantiate_identity()
+            .skip_normalization()
+            .skip_binder()
+            .output()
+            .kind()
+        {
             ty::Adt(adt, _) => Some(adt.did()),
             _ => None,
         };
         let made = output_adt(did)?;
-        let ty::Adt(self_adt, _) = tcx.type_of(imp).instantiate_identity().skip_normalization().kind() else {
+        let ty::Adt(self_adt, _) = tcx
+            .type_of(imp)
+            .instantiate_identity()
+            .skip_normalization()
+            .kind()
+        else {
             return None;
         };
         let error = tcx.get_diagnostic_item(Symbol::intern("Error"))?;
         let into = tcx.get_diagnostic_item(rustc_span::sym::Into);
         for &other_impl in tcx.inherent_impls(self_adt.did()) {
             for item in tcx.associated_items(other_impl).in_definition_order() {
-                if !item.is_fn() || item.is_method() || item.def_id == did || output_adt(item.def_id) != Some(made) {
+                if !item.is_fn()
+                    || item.is_method()
+                    || item.def_id == did
+                    || output_adt(item.def_id) != Some(made)
+                {
                     continue;
                 }
-                let sig = tcx.fn_sig(item.def_id).instantiate_identity().skip_normalization().skip_binder();
+                let sig = tcx
+                    .fn_sig(item.def_id)
+                    .instantiate_identity()
+                    .skip_normalization()
+                    .skip_binder();
                 let [input] = sig.inputs() else {
                     continue;
                 };
@@ -1085,11 +1264,14 @@ if self.in_logging_macro(use_id, root) {
                         return Use::Inspects;
                     }
                 }
-                ExprKind::Call(callee, call_args) if call_args.iter().any(|arg| arg.hir_id == child) => {
+                ExprKind::Call(callee, call_args)
+                    if call_args.iter().any(|arg| arg.hir_id == child) =>
+                {
                     return match fn_def(typeck, callee) {
-                        Some(did) if is_error_msg(tcx, did) => {
-                            Use::Text(format!("`{}`", with_no_trimmed_paths!(tcx.def_path_str(did))), expr.hir_id)
-                        }
+                        Some(did) if is_error_msg(tcx, did) => Use::Text(
+                            format!("`{}`", with_no_trimmed_paths!(tcx.def_path_str(did))),
+                            expr.hir_id,
+                        ),
                         _ => Use::Keeps,
                     };
                 }
@@ -1143,15 +1325,18 @@ if self.in_logging_macro(use_id, root) {
         }
         let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
         let param_env = tcx.param_env(owner);
-        [tcx.get_diagnostic_item(rustc_span::sym::Send), tcx.lang_items().sync_trait()]
-            .into_iter()
-            .all(|tr| {
-                tr.is_some_and(|tr| {
-                    infcx
-                        .type_implements_trait(tr, [ty], param_env)
-                        .must_apply_modulo_regions()
-                })
+        [
+            tcx.get_diagnostic_item(rustc_span::sym::Send),
+            tcx.lang_items().sync_trait(),
+        ]
+        .into_iter()
+        .all(|tr| {
+            tr.is_some_and(|tr| {
+                infcx
+                    .type_implements_trait(tr, [ty], param_env)
+                    .must_apply_modulo_regions()
             })
+        })
     }
 
     /// Evidence that the target error type could have held the error as its source, or
@@ -1170,10 +1355,14 @@ if self.in_logging_macro(use_id, root) {
                 .then(|| format!("`{}` can hold the error itself", type_text(tcx, target)));
         }
         if is_anyhow_like(tcx, adt.did()) {
-            return Some(format!("`{name}` keeps the cause chain with `.context(..)` / `.with_context(..)`"));
+            return Some(format!(
+                "`{name}` keeps the cause chain with `.context(..)` / `.with_context(..)`"
+            ));
         }
         if is_io_error(tcx, adt.did()) {
-            return Some(format!("`{name}` can wrap the error as its source (`std::io::Error::other(e)`)"));
+            return Some(format!(
+                "`{name}` can wrap the error as its source (`std::io::Error::other(e)`)"
+            ));
         }
         if !self.keys.is_workspace_def(adt.did()) {
             return None;
@@ -1187,7 +1376,11 @@ if self.in_logging_macro(use_id, root) {
                     } else {
                         name.clone()
                     };
-                    let held = if field.name.as_str().starts_with(|c: char| c.is_ascii_digit()) {
+                    let held = if field
+                        .name
+                        .as_str()
+                        .starts_with(|c: char| c.is_ascii_digit())
+                    {
                         String::new()
                     } else {
                         format!(" in `{}`", field.name)
@@ -1257,7 +1450,6 @@ struct Uses {
 }
 
 impl<'tcx> Visitor<'tcx> for Uses {
-
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         if let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind
             && path.res == Res::Local(self.binding)
@@ -1269,7 +1461,11 @@ impl<'tcx> Visitor<'tcx> for Uses {
 }
 
 /// Whether `value` builds an `Err(..)` somewhere inside.
-fn holds_err<'tcx>(tcx: TyCtxt<'tcx>, typeck: &'tcx TypeckResults<'tcx>, value: &'tcx Expr<'tcx>) -> bool {
+fn holds_err<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    value: &'tcx Expr<'tcx>,
+) -> bool {
     struct Finder<'a, 'tcx> {
         tcx: TyCtxt<'tcx>,
         typeck: &'a TypeckResults<'tcx>,
@@ -1283,7 +1479,11 @@ fn holds_err<'tcx>(tcx: TyCtxt<'tcx>, typeck: &'tcx TypeckResults<'tcx>, value: 
             }
         }
     }
-    let mut finder = Finder { tcx, typeck, found: false };
+    let mut finder = Finder {
+        tcx,
+        typeck,
+        found: false,
+    };
     finder.visit_expr(value);
     finder.found
 }
@@ -1319,12 +1519,12 @@ impl<'tcx> Visitor<'tcx> for Fallible<'_, 'tcx> {
 
 impl<'tcx> Fallible<'_, 'tcx> {
     fn fallible(&self, expr: &'tcx Expr<'tcx>) -> bool {
-        let is_result = |ty: Ty<'tcx>| {
-            matches!(ty.kind(), ty::Adt(adt, _) if self.tcx.is_diagnostic_item(rustc_span::sym::Result, adt.did()))
-        };
+        let is_result = |ty: Ty<'tcx>| matches!(ty.kind(), ty::Adt(adt, _) if self.tcx.is_diagnostic_item(rustc_span::sym::Result, adt.did()));
         match expr.kind {
             ExprKind::Match(_, _, MatchSource::TryDesugar(_)) => true,
-            ExprKind::Match(_, _, MatchSource::AwaitDesugar) => is_result(self.typeck.expr_ty(expr)),
+            ExprKind::Match(_, _, MatchSource::AwaitDesugar) => {
+                is_result(self.typeck.expr_ty(expr))
+            }
             ExprKind::Call(..) => {
                 is_result(self.typeck.expr_ty(expr))
                     && !is_lang_ctor(self.tcx, self.typeck, expr, LangItem::ResultOk)
@@ -1384,13 +1584,20 @@ fn doc_speaks_of_failure(doc: &str) -> bool {
     }
     FAILURE_WORDS.iter().any(|word| {
         prose.match_indices(word).any(|(at, _)| {
-            !prose[..at].chars().next_back().is_some_and(char::is_alphanumeric)
+            !prose[..at]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
         })
     })
 }
 
 /// `Err(e)` of `Result`: the binding of the error.
-fn err_binding<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, pat: &rustc_hir::Pat<'_>) -> Option<HirId> {
+fn err_binding<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    pat: &rustc_hir::Pat<'_>,
+) -> Option<HirId> {
     let PatKind::TupleStruct(_, [only], _) = pat.kind else {
         return None;
     };
@@ -1443,7 +1650,12 @@ fn is_variant_pat<'tcx>(
     ctor_variant(tcx, typeck.qpath_res(qpath, pat.hir_id)) == tcx.lang_items().get(item)
 }
 
-fn is_lang_ctor<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr<'_>, item: LangItem) -> bool {
+fn is_lang_ctor<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &Expr<'_>,
+    item: LangItem,
+) -> bool {
     let callee = match expr.kind {
         ExprKind::Call(callee, _) => callee,
         _ => expr,
@@ -1467,18 +1679,32 @@ fn ctor_variant(tcx: TyCtxt<'_>, res: Res) -> Option<DefId> {
 /// constant or local, `None`, `Default::default()`, a no-argument `new()` / `default()` /
 /// `empty()`, `vec![]`, or a tuple, array, struct, `Ok`/`Some`, `.to_string()` /
 /// `.to_owned()` / `.clone()` / `.into()` of those.
-fn success_value<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &'tcx Expr<'tcx>) -> Option<String> {
+fn success_value<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<String> {
     constant_like(tcx, typeck, expr, 0).then(|| snippet(tcx, expr.span))
 }
 
-fn constant_like<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &'tcx Expr<'tcx>, depth: u32) -> bool {
+fn constant_like<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    depth: u32,
+) -> bool {
     if depth > 4 {
         return false;
     }
-    let all = |exprs: &'tcx [Expr<'tcx>]| exprs.iter().all(|e| constant_like(tcx, typeck, e, depth + 1));
+    let all = |exprs: &'tcx [Expr<'tcx>]| {
+        exprs
+            .iter()
+            .all(|e| constant_like(tcx, typeck, e, depth + 1))
+    };
     if expr.span.from_expansion() {
         // `vec![]`, `String::new()` written through a macro: only an empty `vec![]`.
-        return is_macro_named(tcx, expr.span, "vec_macro") && snippet(tcx, expr.span).replace(' ', "") == "vec![]";
+        return is_macro_named(tcx, expr.span, "vec_macro")
+            && snippet(tcx, expr.span).replace(' ', "") == "vec![]";
     }
     match expr.kind {
         ExprKind::Lit(_) => true,
@@ -1486,15 +1712,18 @@ fn constant_like<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &'
             typeck.qpath_res(qpath, expr.hir_id),
             Res::Local(_)
                 | Res::Def(
-                    DefKind::Const | DefKind::AssocConst | DefKind::Static { .. } | DefKind::Ctor(_, rustc_hir::def::CtorKind::Const),
+                    DefKind::Const
+                        | DefKind::AssocConst
+                        | DefKind::Static { .. }
+                        | DefKind::Ctor(_, rustc_hir::def::CtorKind::Const),
                     _
                 )
         ),
         ExprKind::Tup(exprs) | ExprKind::Array(exprs) => all(exprs),
         ExprKind::AddrOf(_, _, inner) => constant_like(tcx, typeck, inner, depth + 1),
-        ExprKind::Struct(_, fields, rustc_hir::StructTailExpr::None) => {
-            fields.iter().all(|field| constant_like(tcx, typeck, field.expr, depth + 1))
-        }
+        ExprKind::Struct(_, fields, rustc_hir::StructTailExpr::None) => fields
+            .iter()
+            .all(|field| constant_like(tcx, typeck, field.expr, depth + 1)),
         ExprKind::Call(callee, args) => {
             if let ExprKind::Path(ref qpath) = callee.kind
                 && let Res::Def(DefKind::Ctor(..), _) = typeck.qpath_res(qpath, callee.hir_id)
@@ -1507,8 +1736,10 @@ fn constant_like<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &'
                 })
         }
         ExprKind::MethodCall(seg, receiver, [], _) => {
-            matches!(seg.ident.as_str(), "to_string" | "to_owned" | "clone" | "into")
-                && constant_like(tcx, typeck, receiver, depth + 1)
+            matches!(
+                seg.ident.as_str(),
+                "to_string" | "to_owned" | "clone" | "into"
+            ) && constant_like(tcx, typeck, receiver, depth + 1)
         }
         _ => false,
     }
@@ -1593,7 +1824,10 @@ fn is_error_msg(tcx: TyCtxt<'_>, did: DefId) -> bool {
 
 fn is_anyhow_like(tcx: TyCtxt<'_>, did: DefId) -> bool {
     matches!(
-        (tcx.crate_name(did.krate).as_str(), tcx.item_name(did).as_str()),
+        (
+            tcx.crate_name(did.krate).as_str(),
+            tcx.item_name(did).as_str()
+        ),
         ("anyhow", "Error") | ("eyre", "Report")
     )
 }
@@ -1609,7 +1843,8 @@ fn is_chain_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     let ty::Adt(adt, _) = ty.kind() else {
         return false;
     };
-    is_anyhow_like(tcx, adt.did()) || (!errors::is_string_type(tcx, ty) && errors::is_error_type(tcx, ty))
+    is_anyhow_like(tcx, adt.did())
+        || (!errors::is_string_type(tcx, ty) && errors::is_error_type(tcx, ty))
 }
 
 /// How the note names the body whose return type allows `?`.
@@ -1628,11 +1863,18 @@ fn body_owner_name(tcx: TyCtxt<'_>, owner: LocalDefId, body_owner: LocalDefId) -
 fn body_output(tcx: TyCtxt<'_>, owner: LocalDefId) -> Option<Ty<'_>> {
     match tcx.def_kind(owner) {
         DefKind::Fn | DefKind::AssocFn => {
-            let sig = tcx.fn_sig(owner).instantiate_identity().skip_normalization().skip_binder();
+            let sig = tcx
+                .fn_sig(owner)
+                .instantiate_identity()
+                .skip_normalization()
+                .skip_binder();
             Some(sig.output())
         }
         DefKind::Closure => {
-            let ty = tcx.type_of(owner).instantiate_identity().skip_normalization();
+            let ty = tcx
+                .type_of(owner)
+                .instantiate_identity()
+                .skip_normalization();
             match ty.kind() {
                 ty::Closure(_, args) => Some(args.as_closure().sig().skip_binder().output()),
                 ty::Coroutine(_, args) => Some(args.as_coroutine().return_ty()),
@@ -1644,14 +1886,21 @@ fn body_output(tcx: TyCtxt<'_>, owner: LocalDefId) -> Option<Ty<'_>> {
 }
 
 /// The function or method the error came from, by its resolved path.
-fn called<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &'tcx Expr<'tcx>) -> Option<String> {
+fn called<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<String> {
     let mut expr = expr;
     for _ in 0..8 {
         expr = match expr.kind {
             ExprKind::DropTemps(inner) | ExprKind::AddrOf(_, _, inner) => inner,
             // `read(path).map(..)`: the error comes from `read`.
             ExprKind::MethodCall(seg, receiver, ..)
-                if matches!(seg.ident.as_str(), "map" | "map_err" | "and_then" | "inspect" | "inspect_err") =>
+                if matches!(
+                    seg.ident.as_str(),
+                    "map" | "map_err" | "and_then" | "inspect" | "inspect_err"
+                ) =>
             {
                 receiver
             }
@@ -1666,7 +1915,8 @@ fn called<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &'tcx Exp
         ExprKind::MethodCall(..) => typeck.type_dependent_def_id(expr.hir_id),
         ExprKind::Call(callee, _) => fn_def(typeck, callee),
         ExprKind::Path(QPath::Resolved(None, path)) => {
-            return matches!(path.res, Res::Local(_)).then(|| format!("`{}`", snippet(tcx, expr.span)));
+            return matches!(path.res, Res::Local(_))
+                .then(|| format!("`{}`", snippet(tcx, expr.span)));
         }
         _ => None,
     }?;
@@ -1674,8 +1924,15 @@ fn called<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &'tcx Exp
     if let Some(parent) = tcx.opt_parent(did)
         && matches!(tcx.def_kind(parent), DefKind::Impl { of_trait: false })
     {
-        let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
-        return Some(format!("{}::{}", type_text(tcx, self_ty), tcx.item_name(did)));
+        let self_ty = tcx
+            .type_of(parent)
+            .instantiate_identity()
+            .skip_normalization();
+        return Some(format!(
+            "{}::{}",
+            type_text(tcx, self_ty),
+            tcx.item_name(did)
+        ));
     }
     Some(with_no_trimmed_paths!(tcx.def_path_str(did)))
 }
@@ -1690,7 +1947,11 @@ fn type_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
 /// The source of `span` on one line, shortened; `..` when the source is not available (a
 /// span in another crate's macro).
 fn snippet(tcx: TyCtxt<'_>, span: Span) -> String {
-    let Ok(text) = tcx.sess.source_map().span_to_snippet(span.source_callsite()) else {
+    let Ok(text) = tcx
+        .sess
+        .source_map()
+        .span_to_snippet(span.source_callsite())
+    else {
         return "..".to_owned();
     };
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");

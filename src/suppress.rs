@@ -34,7 +34,10 @@ impl Source {
         for (index, text) in lines.iter().enumerate() {
             let trimmed = text.trim_start();
             header = header
-                && (trimmed.is_empty() || ["//", "/*", "*", "#!["].iter().any(|p| trimmed.starts_with(p)));
+                && (trimmed.is_empty()
+                    || ["//", "/*", "*", "#!["]
+                        .iter()
+                        .any(|p| trimmed.starts_with(p)));
             if let Some((rules, reason, inner)) = parse(text) {
                 directives.push(Directive {
                     line: u32::try_from(index + 1).unwrap_or(u32::MAX),
@@ -63,7 +66,9 @@ impl Source {
             .iter()
             .enumerate()
             .filter(move |(_, directive)| {
-                directive.file_level || directive.line == line || (above < directive.line && directive.line < line)
+                directive.file_level
+                    || directive.line == line
+                    || (above < directive.line && directive.line < line)
             })
             .map(|(index, _)| index)
     }
@@ -74,9 +79,11 @@ impl Source {
 fn parse(text: &str) -> Option<(Vec<String>, bool, bool)> {
     let at = text.find(MARK)?;
     let before = text[..at].trim_end();
-    let (opener, inner) = ["//!", "///", "//"]
-        .into_iter()
-        .find_map(|opener| before.strip_suffix(opener).map(|rest| (rest, opener == "//!")))?;
+    let (opener, inner) = ["//!", "///", "//"].into_iter().find_map(|opener| {
+        before
+            .strip_suffix(opener)
+            .map(|rest| (rest, opener == "//!"))
+    })?;
     let quotes = opener.matches('"').count() - opener.matches("\\\"").count();
     if (!opener.is_empty() && !opener.ends_with(char::is_whitespace)) || quotes % 2 == 1 {
         return None;
@@ -90,7 +97,10 @@ fn parse(text: &str) -> Option<(Vec<String>, bool, bool)> {
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
         .collect();
-    let is_name = |name: &String| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let is_name = |name: &String| {
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
     if rules.is_empty() || !rules.iter().all(is_name) {
         return None;
     }

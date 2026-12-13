@@ -142,14 +142,21 @@ impl Lint {
 
     #[must_use]
     pub fn parse(name: &str) -> Option<Lint> {
-        RULES.iter().find(|rule| rule.name == name).map(|rule| rule.lint)
+        RULES
+            .iter()
+            .find(|rule| rule.name == name)
+            .map(|rule| rule.lint)
     }
 }
 
 /// Every rule name, for error messages.
 #[must_use]
 pub fn known_rules() -> String {
-    RULES.iter().map(|rule| rule.name).collect::<Vec<_>>().join(", ")
+    RULES
+        .iter()
+        .map(|rule| rule.name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Reads one rule name, or explains which names exist.
@@ -163,7 +170,12 @@ pub fn parse_rule(name: &str) -> Result<Lint, Error> {
             "rule `{name}` was removed; `{replacement}` replaces it but judges something else, see {DOCS_BASE}/{replacement}.md"
         )));
     }
-    Lint::parse(name).ok_or_else(|| Error::new(format!("unknown rule `{name}` (known rules: {})", known_rules())))
+    Lint::parse(name).ok_or_else(|| {
+        Error::new(format!(
+            "unknown rule `{name}` (known rules: {})",
+            known_rules()
+        ))
+    })
 }
 
 /// Removed rule names and the rule that replaced each. Configuration naming one is an error
@@ -176,7 +188,9 @@ pub const REMOVED_RULES: &[(&str, &str)] = &[("shallow-module", "pass-through-la
 ///
 /// Returns a message naming the known profiles when `name` is not one of them.
 pub fn parse_profile(name: &str) -> Result<Vec<Profile>, Error> {
-    Profile::parse(name)
-        .ok_or_else(|| Error::new(format!("unknown profile `{name}` (known profiles: slop, architecture, all)")))
+    Profile::parse(name).ok_or_else(|| {
+        Error::new(format!(
+            "unknown profile `{name}` (known profiles: slop, architecture, all)"
+        ))
+    })
 }
-

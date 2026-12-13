@@ -114,9 +114,10 @@ pub fn blocking_file_io<'tcx>(
     def_id: DefId,
     receiver: Ty<'tcx>,
 ) -> Option<String> {
-    let trait_did = tcx
-        .trait_of_assoc(def_id)
-        .or_else(|| tcx.trait_item_of(def_id).and_then(|item| tcx.trait_of_assoc(item)))?;
+    let trait_did = tcx.trait_of_assoc(def_id).or_else(|| {
+        tcx.trait_item_of(def_id)
+            .and_then(|item| tcx.trait_of_assoc(item))
+    })?;
     let trait_name = tcx.item_name(trait_did);
     if !is_std_family(tcx, trait_did)
         || !FILE_IO_TRAITS.contains(&trait_name.as_str())
@@ -199,16 +200,17 @@ fn returns_future(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
         match ty.kind() {
             ty::Dynamic(preds, ..) => preds.principal_def_id() == Some(future_did),
             ty::Alias(_, alias) => match alias.kind {
-                ty::Opaque { def_id } => tcx
-                    .explicit_item_bounds(def_id)
-                    .skip_binder()
-                    .iter()
-                    .any(|(clause, _)| {
-                        matches!(
-                            clause.kind().skip_binder(),
-                            ty::ClauseKind::Trait(pred) if pred.def_id() == future_did
-                        )
-                    }),
+                ty::Opaque { def_id } => {
+                    tcx.explicit_item_bounds(def_id)
+                        .skip_binder()
+                        .iter()
+                        .any(|(clause, _)| {
+                            matches!(
+                                clause.kind().skip_binder(),
+                                ty::ClauseKind::Trait(pred) if pred.def_id() == future_did
+                            )
+                        })
+                }
                 _ => false,
             },
             _ => false,

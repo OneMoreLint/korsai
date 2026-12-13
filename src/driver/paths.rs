@@ -18,7 +18,10 @@ impl DefPath {
     fn of(tcx: TyCtxt<'_>, def_id: DefId) -> DefPath {
         let owner = match tcx.opt_parent(def_id) {
             Some(parent) if matches!(tcx.def_kind(parent), DefKind::Impl { .. }) => {
-                let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
+                let self_ty = tcx
+                    .type_of(parent)
+                    .instantiate_identity()
+                    .skip_normalization();
                 match self_ty.kind() {
                     ty::Adt(adt, _) => Some(tcx.item_name(adt.did()).as_str().to_owned()),
                     _ => None,
@@ -56,7 +59,9 @@ impl DefPath {
             return false;
         };
         let (modules, owner) = match middle {
-            [modules @ .., owner] if owner.starts_with(char::is_uppercase) => (modules, Some(*owner)),
+            [modules @ .., owner] if owner.starts_with(char::is_uppercase) => {
+                (modules, Some(*owner))
+            }
             _ => (middle, None),
         };
         *first == self.krate
@@ -79,5 +84,7 @@ pub fn lookup<'t, T>(
 
 fn is_subsequence(wanted: &[&str], path: &[String]) -> bool {
     let mut iter = path.iter();
-    wanted.iter().all(|segment| iter.any(|part| part == segment))
+    wanted
+        .iter()
+        .all(|segment| iter.any(|part| part == segment))
 }

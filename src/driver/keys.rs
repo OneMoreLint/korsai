@@ -126,9 +126,14 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     fn kind_and_name(&self, def_id: DefId) -> Option<(WireItemKind, String)> {
         let def_kind = self.tcx.def_kind(def_id);
         match def_kind {
-            DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias => {
-                Some((WireItemKind::Type, self.tcx.item_name(def_id).as_str().to_owned()))
-            }
+            DefKind::Struct
+            | DefKind::Enum
+            | DefKind::Union
+            | DefKind::Trait
+            | DefKind::TyAlias => Some((
+                WireItemKind::Type,
+                self.tcx.item_name(def_id).as_str().to_owned(),
+            )),
             DefKind::Variant => {
                 let enum_did = self.tcx.parent(def_id);
                 let name = format!(
@@ -244,7 +249,9 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
             let assoc_prefix = match self_ty.kind() {
                 ty::Adt(adt_def, args)
                     if args.types().all(|arg| matches!(arg.kind(), ty::Param(_)))
-                        && args.consts().all(|arg| matches!(arg.kind(), ty::ConstKind::Param(_))) =>
+                        && args
+                            .consts()
+                            .all(|arg| matches!(arg.kind(), ty::ConstKind::Param(_))) =>
                 {
                     self.tcx.item_name(adt_def.did()).as_str().to_owned()
                 }
@@ -273,7 +280,8 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
             ty::Slice(inner) => format!("[{}]", self.ty_text(inner)),
             ty::Array(inner, len) => format!("[{}; {}]", self.ty_text(inner), self.const_text(len)),
             ty::Tuple(fields) => {
-                let rendered: Vec<String> = fields.iter().map(|field| self.ty_text(field)).collect();
+                let rendered: Vec<String> =
+                    fields.iter().map(|field| self.ty_text(field)).collect();
                 if rendered.len() == 1 {
                     format!("({},)", rendered[0])
                 } else {

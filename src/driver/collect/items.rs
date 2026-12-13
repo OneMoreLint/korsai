@@ -14,9 +14,9 @@ use korsai::wire::{
 use crate::blocking;
 use crate::errors;
 use crate::keys::KeyBuilder;
+use crate::types;
 use crate::walk::scan::{self, CrateScan};
 use crate::walk::sites::Sites;
-use crate::types;
 use crate::walk::{Collector, Cx};
 
 pub struct Definitions<'a> {
@@ -73,8 +73,10 @@ impl Definitions<'_> {
             return;
         };
         let trait_did = trait_ref.instantiate_identity().skip_normalization().def_id;
-        let (Some(trait_key), Some(impl_key)) = (cx.keys.key_for_def(trait_did), cx.keys.key_for_def(impl_did))
-        else {
+        let (Some(trait_key), Some(impl_key)) = (
+            cx.keys.key_for_def(trait_did),
+            cx.keys.key_for_def(impl_did),
+        ) else {
             return;
         };
         let self_ty = self_type(cx.tcx, impl_did);
@@ -128,7 +130,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             ItemKind::Struct(_, _, fields) | ItemKind::Union(_, _, fields) => {
                 let mut raw = self.raw(key.clone(), None, &written);
                 self.set_dead_code(&mut raw, local_did);
-                raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, item.span);
+                raw.is_entry_or_ffi =
+                    errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, item.span);
                 raw.is_cli_dto = self.scan.cli_dto_types.contains(&def_id);
                 self.out.items.push(raw);
                 self.fields(fields, &written.owner, &key);
@@ -136,7 +139,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             ItemKind::Enum(_, _, enum_def) => {
                 let mut raw = self.raw(key.clone(), None, &written);
                 self.set_dead_code(&mut raw, local_did);
-                raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, item.span);
+                raw.is_entry_or_ffi =
+                    errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, item.span);
                 raw.is_cli_dto = self.scan.cli_dto_types.contains(&def_id);
                 self.out.items.push(raw);
                 for variant in enum_def.variants {
@@ -169,7 +173,13 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         }
     }
 
-    fn trait_items(&mut self, local_did: LocalDefId, key: &CanonicalKey, written: &Written, items: &[hir::TraitItemId]) {
+    fn trait_items(
+        &mut self,
+        local_did: LocalDefId,
+        key: &CanonicalKey,
+        written: &Written,
+        items: &[hir::TraitItemId],
+    ) {
         let (file, line, column) = self.sites.definition(written.name);
         self.out.traits.push(RawTraitInfo {
             key: key.clone(),
@@ -217,7 +227,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         self.set_dead_code(&mut raw, local_did);
         raw.is_entry_or_ffi = ffi;
         raw.is_async = is_async;
-        raw.async_like = !is_async && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(body));
+        raw.async_like =
+            !is_async && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(body));
         raw.stringly_error = !own_test
             && self.tcx.visibility(local_did).is_public()
             && !ffi
@@ -231,11 +242,22 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             let Some(key) = self.keys.key_for_def(field_did) else {
                 continue;
             };
-            let ty = self.tcx.type_of(field_did).instantiate_identity().skip_normalization();
+            let ty = self
+                .tcx
+                .type_of(field_did)
+                .instantiate_identity()
+                .skip_normalization();
             let written = Written {
                 owner: owner.to_vec(),
-                name: if field.is_positional() { field.ty.span } else { field.ident.span },
-                exported: self.tcx.effective_visibilities(()).is_reachable(field.def_id),
+                name: if field.is_positional() {
+                    field.ty.span
+                } else {
+                    field.ident.span
+                },
+                exported: self
+                    .tcx
+                    .effective_visibilities(())
+                    .is_reachable(field.def_id),
                 from_macro: is_non_include_macro(field.span),
             };
             let mut raw = self.raw(key, Some(parent.clone()), &written);
@@ -278,7 +300,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             let written = Written {
                 owner: owner.to_vec(),
                 name: impl_item.ident.span,
-                exported: self.tcx.effective_visibilities(()).is_reachable(local_did) || (public && parent_exported),
+                exported: self.tcx.effective_visibilities(()).is_reachable(local_did)
+                    || (public && parent_exported),
                 from_macro: impl_from_macro || is_non_include_macro(impl_item.span),
             };
             let (takes_self, is_async, is_extern, async_like) = match &impl_item.kind {
@@ -286,7 +309,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     sig.decl.implicit_self().has_implicit_self(),
                     sig.header.is_async(),
                     !matches!(sig.header.abi, ExternAbi::Rust),
-                    !sig.header.is_async() && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body)),
+                    !sig.header.is_async()
+                        && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body)),
                 ),
                 _ => (false, false, false, false),
             };
@@ -360,7 +384,11 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
 }
 
 fn self_type(tcx: TyCtxt<'_>, impl_did: DefId) -> ty::Ty<'_> {
-    types::peel_refs(tcx.type_of(impl_did).instantiate_identity().skip_normalization())
+    types::peel_refs(
+        tcx.type_of(impl_did)
+            .instantiate_identity()
+            .skip_normalization(),
+    )
 }
 
 fn impl_target_is_exported(tcx: TyCtxt<'_>, impl_did: DefId) -> bool {

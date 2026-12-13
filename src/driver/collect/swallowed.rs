@@ -18,7 +18,10 @@ impl SwallowedErrors {
     /// wish, to report an error; written in this package.
     fn judged(cx: &Cx<'_, '_>, span: Span) -> bool {
         let scope = cx.scope;
-        !scope.test && !scope.in_drop && !scope.in_saturating && !cx.sites.written_by_another_package(span)
+        !scope.test
+            && !scope.in_drop
+            && !scope.in_saturating
+            && !cx.sites.written_by_another_package(span)
     }
 
     fn record(&mut self, cx: &mut Cx<'_, '_>, span: Span, kind: &'static str) {

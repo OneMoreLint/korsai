@@ -68,8 +68,19 @@ pub fn extract<'tcx>(
 /// Crates whose deserializing functions read configuration (files, the environment), as
 /// opposed to `serde_json`/`reqwest`, which mostly read protocol messages.
 const CONFIG_CRATES: [&str; 13] = [
-    "config", "confy", "envy", "figment", "json5", "ron", "serde_env", "serde_ini", "serde_yaml",
-    "serde_yml", "toml", "toml_edit", "twelf",
+    "config",
+    "confy",
+    "envy",
+    "figment",
+    "json5",
+    "ron",
+    "serde_env",
+    "serde_ini",
+    "serde_yaml",
+    "serde_yml",
+    "toml",
+    "toml_edit",
+    "twelf",
 ];
 
 /// Handler parameter types whose framework deserializes the request into their type argument:

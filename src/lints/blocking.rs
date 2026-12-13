@@ -23,7 +23,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             continue;
         }
         if call.in_async {
-            direct.entry((call.file, call.holder)).or_default().push(call);
+            direct
+                .entry((call.file, call.holder))
+                .or_default()
+                .push(call);
             if let Some(holder) = call.holder {
                 direct_holders.insert(holder);
             }
@@ -43,7 +46,8 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 
     let callees_of = build_sync_call_graph(program);
     for (index, item) in program.items.iter().enumerate() {
-        if item.is_test() || item.kind != ItemKind::Function || !(item.is_async || item.async_like) {
+        if item.is_test() || item.kind != ItemKind::Function || !(item.is_async || item.async_like)
+        {
             continue;
         }
         let id = ItemId::new(index);

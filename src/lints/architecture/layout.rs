@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::facts::{File, NodeId, Program};
 use crate::lints::report::listed;
 use crate::lints::{Diagnostic, Lint, Location};
-use crate::facts::{File, NodeId, Program};
 
 const MOST_MEMBERS: usize = 15;
 
@@ -92,25 +92,35 @@ fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) 
     } else {
         format!("{directory}/")
     };
-    let shown = if directory.is_empty() { "./" } else { inside.as_str() };
+    let shown = if directory.is_empty() {
+        "./"
+    } else {
+        inside.as_str()
+    };
     let (directories, files): (Vec<String>, Vec<String>) = members
         .iter()
         .map(|&member| member.to_owned())
         .partition(|member| member.ends_with('/'));
-    let notes = [(files, "file", "files"), (directories, "directory", "directories")]
-        .into_iter()
-        .filter(|(names, ..)| !names.is_empty())
-        .map(|(names, one, many)| {
-            let noun = if names.len() == 1 { one } else { many };
-            format!("{} {noun}: {}", names.len(), listed(&names))
-        })
-        .collect();
+    let notes = [
+        (files, "file", "files"),
+        (directories, "directory", "directories"),
+    ]
+    .into_iter()
+    .filter(|(names, ..)| !names.is_empty())
+    .map(|(names, one, many)| {
+        let noun = if names.len() == 1 { one } else { many };
+        format!("{} {noun}: {}", names.len(), listed(&names))
+    })
+    .collect();
     let beside = format!("{directory}.rs");
     let declaring = DECLARING
         .into_iter()
         .map(|name| format!("{inside}{name}"))
         .filter(|path| program.files.iter().any(|file| file.path == *path))
-        .chain((!directory.is_empty() && program.files.iter().any(|file| file.path == beside)).then_some(beside))
+        .chain(
+            (!directory.is_empty() && program.files.iter().any(|file| file.path == beside))
+                .then_some(beside),
+        )
         .next();
     Diagnostic {
         lint: Lint::WideDirectory,

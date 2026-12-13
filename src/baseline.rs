@@ -55,9 +55,11 @@ pub fn write(path: &Path, diagnostics: &[Diagnostic]) -> Result<(), Error> {
             })
             .collect(),
     };
-    let mut text = serde_json::to_string_pretty(&file).map_err(|error| format!("cannot encode baseline: {error}"))?;
+    let mut text = serde_json::to_string_pretty(&file)
+        .map_err(|error| format!("cannot encode baseline: {error}"))?;
     text.push('\n');
-    fs::write(path, text).map_err(|error| Error::new(format!("cannot write baseline {}: {error}", path.display())))
+    fs::write(path, text)
+        .map_err(|error| Error::new(format!("cannot write baseline {}: {error}", path.display())))
 }
 
 /// Reads the fingerprints recorded in `path`.
@@ -77,5 +79,9 @@ pub fn read(path: &Path) -> Result<BTreeSet<String>, Error> {
             file.version
         )));
     }
-    Ok(file.findings.into_iter().map(|entry| entry.fingerprint).collect())
+    Ok(file
+        .findings
+        .into_iter()
+        .map(|entry| entry.fingerprint)
+        .collect())
 }

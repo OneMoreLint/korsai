@@ -88,7 +88,9 @@ pub enum Request {
 /// Returns a message for an unknown flag, a flag without its value, an unknown
 /// rule, profile or format, a workspace path that does not exist or a second
 /// workspace path.
-pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Configuration), Error> {
+pub fn parse(
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<(Request, Configuration), Error> {
     let mut configuration = Configuration {
         root: PathBuf::from("."),
         default_profiles: vec![Profile::Slop],
@@ -99,7 +101,9 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
     let mut setup = false;
     while let Some(argument) = arguments.next() {
         let (flag, inline) = match argument.split_once('=') {
-            Some((flag, value)) if flag.starts_with('-') => (flag.to_owned(), Some(value.to_owned())),
+            Some((flag, value)) if flag.starts_with('-') => {
+                (flag.to_owned(), Some(value.to_owned()))
+            }
             _ => (argument.clone(), None),
         };
         let mut value = |name: &str| {
@@ -148,13 +152,17 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
                     .filter(|feature| !feature.is_empty())
                     .map(str::to_owned),
             ),
-            "--exclude" => configuration.exclude.extend(names(&value("--exclude")?).map(str::to_owned)),
+            "--exclude" => configuration
+                .exclude
+                .extend(names(&value("--exclude")?).map(str::to_owned)),
             "--ignore" => {
                 for name in names(&value("--ignore")?) {
                     configuration.ignored.push(parse_rule(name)?);
                 }
             }
-            _ if flag.starts_with('-') => return Err(Error::new(format!("unknown option `{flag}`"))),
+            _ if flag.starts_with('-') => {
+                return Err(Error::new(format!("unknown option `{flag}`")));
+            }
             _ if setup => return Err(Error::new(format!("unexpected argument `{argument}`"))),
             _ if root.is_none() => {
                 let path = PathBuf::from(&argument);
@@ -176,5 +184,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
 }
 
 fn names(list: &str) -> impl Iterator<Item = &str> {
-    list.split(',').map(str::trim).filter(|name| !name.is_empty())
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
 }

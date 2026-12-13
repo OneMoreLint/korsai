@@ -35,8 +35,16 @@ fn main() -> ExitCode {
         korsai::Request::Run => match korsai::check(&configuration) {
             Ok(report) => {
                 if let Some(path) = &configuration.write_baseline {
-                    let noun = if report.baselined == 1 { "finding" } else { "findings" };
-                    eprintln!("korsai: recorded {} {noun} in {}", report.baselined, path.display());
+                    let noun = if report.baselined == 1 {
+                        "finding"
+                    } else {
+                        "findings"
+                    };
+                    eprintln!(
+                        "korsai: recorded {} {noun} in {}",
+                        report.baselined,
+                        path.display()
+                    );
                 }
                 let rendered = korsai::render(&configuration, &report);
                 if let Err(error) = std::io::stdout().write_all(rendered.as_bytes())

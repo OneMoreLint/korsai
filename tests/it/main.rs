@@ -41,11 +41,15 @@ fn copy(from: &Path, to: &Path) {
 fn workspace(fixture: &str, variant: Option<&str>) -> PathBuf {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let at = NEXT.fetch_add(1, Ordering::Relaxed);
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{fixture}-{}-{at}", std::process::id()));
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{fixture}-{}-{at}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     copy(&tests.join("fixtures").join(fixture), &scratch);
     if let Some(variant) = variant {
-        copy(&tests.join("variants").join(fixture).join(variant), &scratch);
+        copy(
+            &tests.join("variants").join(fixture).join(variant),
+            &scratch,
+        );
     }
     scratch
 }
@@ -134,7 +138,11 @@ fn field_leak_shapes() {
             None,
             &["field-leak a::q::Q::len", "field-leak a::q::Q::tag"],
         ),
-        case("setter", None, &["field-leak setter::guard::MoveGuard::ticks"]),
+        case(
+            "setter",
+            None,
+            &["field-leak setter::guard::MoveGuard::ticks"],
+        ),
         case("two_crates", Some("getter_across"), &[]),
         case(
             "macros",
@@ -150,17 +158,37 @@ fn field_leak_shapes() {
 #[test]
 fn included_files() {
     check(&[
-        case("included_module", None, &["field-leak flags::flags::Flags::names"]),
-        case("included_root", None, &["field-leak wt::cli::Args::verbose"]),
-        case("included_root", Some("renamed"), &["field-leak wt::cli::Args::verbose"]),
+        case(
+            "included_module",
+            None,
+            &["field-leak flags::flags::Flags::names"],
+        ),
+        case(
+            "included_root",
+            None,
+            &["field-leak wt::cli::Args::verbose"],
+        ),
+        case(
+            "included_root",
+            Some("renamed"),
+            &["field-leak wt::cli::Args::verbose"],
+        ),
     ]);
 }
 
 #[test]
 fn module_cycle() {
     check(&[
-        case("module_cycle", None, &["module-cycle net::kinds,net::socket"]),
-        case("module_cycle", Some("reexported"), &["module-cycle net::kinds,net::socket"]),
+        case(
+            "module_cycle",
+            None,
+            &["module-cycle net::kinds,net::socket"],
+        ),
+        case(
+            "module_cycle",
+            Some("reexported"),
+            &["module-cycle net::kinds,net::socket"],
+        ),
         case(
             "module_cycle",
             Some("relayed"),
@@ -191,7 +219,8 @@ fn module_cycle() {
 
 #[test]
 fn module_cycle_follows_cfg() {
-    let mut expected = BTreeSet::from(["module-cycle gated::metrics::counter,gated::metrics::sink".to_owned()]);
+    let mut expected =
+        BTreeSet::from(["module-cycle gated::metrics::counter,gated::metrics::sink".to_owned()]);
     if cfg!(any(windows, target_arch = "aarch64")) {
         expected.insert("module-cycle gated::console::handle,gated::console::modes".to_owned());
     }
@@ -224,11 +253,16 @@ fn tangle_of_seven_in_one_module_passes() {
     let ring = ["A", "B", "C", "D", "E", "F", "G"]
         .iter()
         .zip(["B", "C", "D", "E", "F", "G", "A"])
-        .map(|(name, next)| format!("pub struct {name} {{\n    pub next: Option<Box<{next}>>,\n}}\n\n"))
+        .map(|(name, next)| {
+            format!("pub struct {name} {{\n    pub next: Option<Box<{next}>>,\n}}\n\n")
+        })
         .collect::<Vec<_>>()
         .concat();
     fs::write(root.join("src/ring.rs"), ring).unwrap();
-    assert_eq!(keys(root), BTreeSet::from([KERNEL_CYCLE.to_owned(), TASKS_AND_TIMERS.to_owned()]));
+    assert_eq!(
+        keys(root),
+        BTreeSet::from([KERNEL_CYCLE.to_owned(), TASKS_AND_TIMERS.to_owned()])
+    );
 }
 
 fn only_found(fixture: &str, variant: Option<&str>, rule: korsai::Lint) -> Vec<korsai::Diagnostic> {
@@ -293,7 +327,10 @@ fn inert_config_field() {
     let found = only_found("inert_config", None, rule);
     assert_eq!(keyed(&found), inert.map(str::to_owned).into());
     // Printing the loaded config back is a round trip: it makes no field take effect.
-    assert_eq!(only("inert_config", Some("serialized"), rule), inert.map(str::to_owned).into());
+    assert_eq!(
+        only("inert_config", Some("serialized"), rule),
+        inert.map(str::to_owned).into()
+    );
     // A publishable library's public config may be read by its users.
     assert_eq!(only("inert_library", None, rule), BTreeSet::new());
     assert_eq!(
@@ -305,14 +342,24 @@ fn inert_config_field() {
         .filter(|diagnostic| diagnostic.key.ends_with("verbose_logging"))
         .flat_map(|diagnostic| diagnostic.notes)
         .collect();
-    assert!(notes.iter().any(|note| note.starts_with("read only by tests, at src/config.rs:")), "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.starts_with("read only by tests, at src/config.rs:")),
+        "{notes:?}"
+    );
 }
 
 #[test]
 fn shallow_module_is_removed() {
     let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-    let error = korsai::parse(args("--only shallow-module")).unwrap_err().to_string();
-    assert!(error.contains("`shallow-module` was removed") && error.contains("pass-through-layer"), "{error}");
+    let error = korsai::parse(args("--only shallow-module"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("`shallow-module` was removed") && error.contains("pass-through-layer"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -347,7 +394,10 @@ fn layout(modules: usize, lines: usize) -> BTreeSet<String> {
     for at in 0..modules {
         fs::write(src.join(format!("m{at:02}.rs")), "pub fn f() {}\n").unwrap();
     }
-    let long_file = format!("pub fn f() {{}}\n{}", "// pad\n".repeat(lines.saturating_sub(1)));
+    let long_file = format!(
+        "pub fn f() {{}}\n{}",
+        "// pad\n".repeat(lines.saturating_sub(1))
+    );
     fs::write(src.join("m00.rs"), long_file).unwrap();
     keys(root)
         .into_iter()
@@ -360,7 +410,10 @@ fn wide_directory_and_long_file_limits() {
     assert_eq!(layout(15, 2_000), BTreeSet::new());
     assert_eq!(
         layout(16, 2_001),
-        BTreeSet::from(["long-file src/m00.rs".to_owned(), "wide-directory src/".to_owned()])
+        BTreeSet::from([
+            "long-file src/m00.rs".to_owned(),
+            "wide-directory src/".to_owned()
+        ])
     );
 }
 
@@ -368,11 +421,7 @@ fn wide_directory_and_long_file_limits() {
 fn derived_impls_do_not_trigger_field_leak() {
     let root = workspace("clean", None);
     let src = root.join("src");
-    fs::write(
-        src.join("lib.rs"),
-        "pub mod data;\npub mod user;\n",
-    )
-    .unwrap();
+    fs::write(src.join("lib.rs"), "pub mod data;\npub mod user;\n").unwrap();
     fs::write(
         src.join("data.rs"),
         "#[derive(Debug, Clone)]\npub struct Config {\n    pub items: Vec<u32>,\n    secret: u64,\n}\n\npub fn make() -> Config {\n    Config { items: Vec::new(), secret: 1 }\n}\n",
@@ -443,7 +492,11 @@ fn consuming_builder_and_scalar_enums_do_not_false_positive() {
 fn long_file_ignores_inline_cfg_test_and_generated_files() {
     let root = workspace("clean", None);
     let src = root.join("src");
-    fs::write(src.join("lib.rs"), "pub mod prod_with_tests;\npub mod gen_file;\n").unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod prod_with_tests;\npub mod gen_file;\n",
+    )
+    .unwrap();
     let prod_with_tests = format!(
         "pub fn ok() -> u32 {{ 1 }}\n\n#[cfg(test)]\nmod tests {{\n{}\n    #[test]\n    fn runs() {{ assert_eq!(super::ok(), 1); }}\n}}\n",
         "    // test pad\n".repeat(2_100)
@@ -454,7 +507,10 @@ fn long_file_ignores_inline_cfg_test_and_generated_files() {
         "// gen pad\n".repeat(2_100)
     );
     fs::write(src.join("gen_file.rs"), gen_file).unwrap();
-    let doc_heavy = format!("{}pub fn documented() -> u32 {{ 3 }}\n", "/// doc line\n".repeat(2_100));
+    let doc_heavy = format!(
+        "{}pub fn documented() -> u32 {{ 3 }}\n",
+        "/// doc line\n".repeat(2_100)
+    );
     fs::write(src.join("doc_heavy.rs"), doc_heavy).unwrap();
     fs::write(
         src.join("lib.rs"),
@@ -955,7 +1011,9 @@ mod tests {
     .unwrap();
     assert_eq!(
         keys(root),
-        BTreeSet::from(["time-in-test clean::tests::sleep_with_system_time_still_reports".to_owned()])
+        BTreeSet::from([
+            "time-in-test clean::tests::sleep_with_system_time_still_reports".to_owned()
+        ])
     );
 }
 
@@ -993,7 +1051,11 @@ fn unwired_code_follows_reachability_and_reports_dead_groups() {
     );
     assert_eq!(engine.notes.len(), 4);
     let ping = report(&found, "prec_unwired::ping");
-    assert!(ping.notes.iter().any(|note| note.ends_with("`prec_unwired::pong`")));
+    assert!(
+        ping.notes
+            .iter()
+            .any(|note| note.ends_with("`prec_unwired::pong`"))
+    );
     let tested = report(&found, "prec_unwired::tested_entry");
     assert_eq!(
         tested.message,
@@ -1005,7 +1067,10 @@ fn unwired_code_follows_reachability_and_reports_dead_groups() {
 #[test]
 fn blocking_in_async_tables_offloads_and_future_returning_roots() {
     let found = reports(workspace("prec_async", None), "blocking-in-async");
-    let keys: BTreeSet<&str> = found.iter().map(|diagnostic| diagnostic.key.as_str()).collect();
+    let keys: BTreeSet<&str> = found
+        .iter()
+        .map(|diagnostic| diagnostic.key.as_str())
+        .collect();
     assert_eq!(
         keys,
         BTreeSet::from([
@@ -1055,7 +1120,10 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         ("default_on_failure", "Err(_) => return Default::default()"),
         ("dropped", "drop(<Result>)"),
         ("empty_err_arm", "Err(_) => {}"),
-        ("if_let_without_else", "if let Ok(..) = <Result> without else"),
+        (
+            "if_let_without_else",
+            "if let Ok(..) = <Result> without else",
+        ),
         // A suppression without a reason is ignored; with one, the finding is suppressed.
         ("korsai_allow_without_reason", "let _ = <Result>"),
         ("lookalike_flush", "let _ = <Result>"),
@@ -1065,7 +1133,10 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         ("narrating_comment_after", "let _ = <Result>"),
         ("narrating_comment_in_arm", "Err(_) => {}"),
         ("success_on_failure", "Err(_) => return Ok(..)"),
-        ("unused_underscore_binding", "let _x = <Result> (never used)"),
+        (
+            "unused_underscore_binding",
+            "let _x = <Result> (never used)",
+        ),
     ]
     .map(|(name, kind)| {
         let key = format!("prec_errors::{name}");
@@ -1168,8 +1239,13 @@ fn ident_dead_code_suppression_follows_lint_levels() {
     let found: BTreeSet<(String, bool)> = diagnostics(workspace("ident_dead_code", None))
         .into_iter()
         .map(|diagnostic| {
-            let suppressed = diagnostic.message.contains("suppressed with `#[allow(dead_code)]`");
-            (format!("{} {}", diagnostic.lint.name(), diagnostic.key), suppressed)
+            let suppressed = diagnostic
+                .message
+                .contains("suppressed with `#[allow(dead_code)]`");
+            (
+                format!("{} {}", diagnostic.lint.name(), diagnostic.key),
+                suppressed,
+            )
         })
         .collect();
     let expected: BTreeSet<(String, bool)> = [
@@ -1215,14 +1291,24 @@ fn ident_facts_are_byte_identical_across_clean_runs() {
         };
         let first = analyse();
         let second = analyse();
-        assert!(first.len() > 1, "{fixture}: no facts written: {:?}", first.keys());
+        assert!(
+            first.len() > 1,
+            "{fixture}: no facts written: {:?}",
+            first.keys()
+        );
         let differing: Vec<&PathBuf> = first
             .iter()
             .filter(|(path, bytes)| second.get(*path) != Some(*bytes))
             .map(|(path, _)| path)
             .collect();
-        assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>());
-        assert!(differing.is_empty(), "{fixture}: facts differ between runs: {differing:?}");
+        assert_eq!(
+            first.keys().collect::<Vec<_>>(),
+            second.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            differing.is_empty(),
+            "{fixture}: facts differ between runs: {differing:?}"
+        );
     }
 }
 
@@ -1253,8 +1339,15 @@ fn ident_crate_root_allow_is_reported_once_at_the_attribute() {
         "crate-level `#![allow(dead_code)]` without a reason hides 12 unreferenced items"
     );
     let location = bare.location.as_ref().unwrap();
-    assert_eq!((location.file.as_str(), location.line), ("bare/src/lib.rs", 1));
-    let hidden: Vec<&String> = bare.notes.iter().filter(|note| note.starts_with("hidden: ")).collect();
+    assert_eq!(
+        (location.file.as_str(), location.line),
+        ("bare/src/lib.rs", 1)
+    );
+    let hidden: Vec<&String> = bare
+        .notes
+        .iter()
+        .filter(|note| note.starts_with("hidden: "))
+        .collect();
     assert_eq!(hidden.len(), 10);
     assert_eq!(hidden[0], "hidden: `bare::dead_00`");
     assert!(bare.notes.contains(&"and 2 more".to_owned()));
@@ -1279,7 +1372,10 @@ fn keyed(found: &[korsai::Diagnostic]) -> BTreeSet<String> {
 
 fn failure(configuration: &Configuration) -> String {
     match run(configuration) {
-        Ok(diagnostics) => panic!("expected a failure, found {} diagnostics", diagnostics.len()),
+        Ok(diagnostics) => panic!(
+            "expected a failure, found {} diagnostics",
+            diagnostics.len()
+        ),
         Err(error) => error.to_string(),
     }
 }
@@ -1306,7 +1402,11 @@ fn build_failure_is_an_error_even_with_facts_of_an_earlier_run() {
         ..Configuration::default()
     };
     let lib = root.join("src/lib.rs");
-    fs::write(&lib, "pub fn helper() -> u32 {\n    1\n}\n\nfn dead() -> u32 {\n    2\n}\n").unwrap();
+    fs::write(
+        &lib,
+        "pub fn helper() -> u32 {\n    1\n}\n\nfn dead() -> u32 {\n    2\n}\n",
+    )
+    .unwrap();
     assert_eq!(
         configured_keys(&configuration),
         BTreeSet::from(["unwired-code clean::dead".to_owned()])
@@ -1344,7 +1444,10 @@ fn cargo_lock_stays_untouched() {
     let lock = "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 3\n\n[[package]]\nname = \"clean\"\nversion = \"0.1.0\"\n";
     fs::write(present.join("Cargo.lock"), lock).unwrap();
     assert_eq!(keys(present.clone()), BTreeSet::new());
-    assert_eq!(fs::read_to_string(present.join("Cargo.lock")).unwrap(), lock);
+    assert_eq!(
+        fs::read_to_string(present.join("Cargo.lock")).unwrap(),
+        lock
+    );
 }
 
 #[test]
@@ -1356,7 +1459,8 @@ fn stale_or_missing_facts_are_regenerated() {
     // Facts of another wire version, gutted: trusting them would report nothing.
     let files = facts_files(&root);
     for file in &files {
-        let mut facts: korsai::wire::CrateFacts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        let mut facts: korsai::wire::CrateFacts =
+            serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         assert_eq!(facts.wire_version, korsai::wire::WIRE_VERSION);
         facts.wire_version = 0;
         facts.items.clear();
@@ -1365,7 +1469,8 @@ fn stale_or_missing_facts_are_regenerated() {
     }
     assert_eq!(keys(root.clone()), expected);
     for file in &files {
-        let facts: korsai::wire::CrateFacts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        let facts: korsai::wire::CrateFacts =
+            serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         assert_eq!(facts.wire_version, korsai::wire::WIRE_VERSION);
     }
 
@@ -1456,7 +1561,10 @@ fn exclude_and_setup_target_options() {
     let (request, configuration) =
         korsai::parse(args("setup --target wasm32-unknown-unknown")).unwrap();
     assert_eq!(request, korsai::Request::Setup);
-    assert_eq!(configuration.target.as_deref(), Some("wasm32-unknown-unknown"));
+    assert_eq!(
+        configuration.target.as_deref(),
+        Some("wasm32-unknown-unknown")
+    );
     assert!(korsai::parse(args("setup somewhere")).is_err());
 }
 
@@ -1466,11 +1574,14 @@ fn located(found: &[korsai::Diagnostic]) -> BTreeSet<(String, String, String)> {
     found
         .iter()
         .map(|diagnostic| {
-            let at = diagnostic
-                .location
-                .as_ref()
-                .map_or_else(String::new, |at| format!("{}:{}:{}", at.file, at.line, at.column));
-            (diagnostic.lint.name().to_owned(), diagnostic.key.clone(), at)
+            let at = diagnostic.location.as_ref().map_or_else(String::new, |at| {
+                format!("{}:{}:{}", at.file, at.line, at.column)
+            });
+            (
+                diagnostic.lint.name().to_owned(),
+                diagnostic.key.clone(),
+                at,
+            )
         })
         .collect()
 }
@@ -1482,8 +1593,16 @@ fn walk_nested_functions_do_not_inherit_drop_saturating_or_async() {
     // `saturating_total` are exempt; those in the functions nested in them are not, and belong
     // to the enclosing item. `read_config` is not async, so `serve` blocks nothing.
     let expected = [
-        ("silent-error", "walk_nested::<Journal as Drop>::drop", "src/lib.rs:31:13"),
-        ("silent-error", "walk_nested::saturating_total", "src/lib.rs:50:16"),
+        (
+            "silent-error",
+            "walk_nested::<Journal as Drop>::drop",
+            "src/lib.rs:31:13",
+        ),
+        (
+            "silent-error",
+            "walk_nested::saturating_total",
+            "src/lib.rs:50:16",
+        ),
     ]
     .map(|(lint, key, at)| (lint.to_owned(), key.to_owned(), at.to_owned()));
     let found: BTreeSet<_> = located(&found)
@@ -1499,16 +1618,40 @@ fn col_locations_point_at_names_calls_and_arms() {
     let found = located(&diagnostics(root.clone()));
     let expected = [
         // At the name, not at the doc comment or attributes above it.
-        ("stringly-error", "col_locations::stringly", "src/lib.rs:21:8"),
+        (
+            "stringly-error",
+            "col_locations::stringly",
+            "src/lib.rs:21:8",
+        ),
         // At the arm that drops the error, not at the `match`.
-        ("silent-error", "col_locations::arm_dropped", "src/lib.rs:28:9"),
+        (
+            "silent-error",
+            "col_locations::arm_dropped",
+            "src/lib.rs:28:9",
+        ),
         // At the call that drops the error, not at the start of the chain.
         ("silent-error", "col_locations::chained", "src/lib.rs:35:10"),
-        ("silent-error", "col_locations::discarded_ok", "src/lib.rs:39:13"),
-        ("blocking-in-async", "col_locations::blocking", "src/lib.rs:43:18"),
+        (
+            "silent-error",
+            "col_locations::discarded_ok",
+            "src/lib.rs:39:13",
+        ),
+        (
+            "blocking-in-async",
+            "col_locations::blocking",
+            "src/lib.rs:43:18",
+        ),
         ("unwired-code", "col_locations::Mode", "src/lib.rs:48:6"),
-        ("single-impl-trait", "col_locations::Shape", "src/lib.rs:55:7"),
-        ("time-in-test", "col_locations::tests::waits", "src/lib.rs:74:9"),
+        (
+            "single-impl-trait",
+            "col_locations::Shape",
+            "src/lib.rs:55:7",
+        ),
+        (
+            "time-in-test",
+            "col_locations::tests::waits",
+            "src/lib.rs:74:9",
+        ),
     ]
     .map(|(lint, key, at)| (lint.to_owned(), key.to_owned(), at.to_owned()));
     assert_eq!(found, BTreeSet::from(expected));
@@ -1516,7 +1659,10 @@ fn col_locations_point_at_names_calls_and_arms() {
     // Members are located at their own names: variants and trait methods not at the enum or
     // trait, a tuple field at its type.
     let mut facts = std::collections::BTreeMap::new();
-    facts_snapshot(&root.join("target").join("korsai").join("facts"), &mut facts);
+    facts_snapshot(
+        &root.join("target").join("korsai").join("facts"),
+        &mut facts,
+    );
     let mut members = BTreeSet::new();
     for (path, bytes) in &facts {
         if path.ends_with("plan.json") {
@@ -1525,8 +1671,15 @@ fn col_locations_point_at_names_calls_and_arms() {
         let crate_facts: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         for item in crate_facts["items"].as_array().unwrap() {
             let name = item["name"].as_str().unwrap();
-            if ["Mode::", "Shape::", "Config::", "Pair::"].iter().any(|prefix| name.starts_with(prefix)) {
-                members.insert((name.to_owned(), item["line"].as_u64().unwrap(), item["column"].as_u64().unwrap()));
+            if ["Mode::", "Shape::", "Config::", "Pair::"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                members.insert((
+                    name.to_owned(),
+                    item["line"].as_u64().unwrap(),
+                    item["column"].as_u64().unwrap(),
+                ));
             }
         }
     }
@@ -1546,10 +1699,17 @@ fn col_locations_point_at_names_calls_and_arms() {
 #[test]
 fn persisted_hashes_are_pinned() {
     // FNV-1a's published value for "a": the hash does not depend on the Rust release.
-    assert_eq!(korsai::wire::StableHash::new().bytes(b"a").finish(), 0xaf63_dc4c_8601_ec8c);
+    assert_eq!(
+        korsai::wire::StableHash::new().bytes(b"a").finish(),
+        0xaf63_dc4c_8601_ec8c
+    );
     // korsai and korsai-driver name facts files alike, across builds.
     assert_eq!(
-        korsai::wire::facts_file_name("app", Path::new("/work/target/korsai/debug/deps"), "1a2b3c4d5e6f7a8b"),
+        korsai::wire::facts_file_name(
+            "app",
+            Path::new("/work/target/korsai/debug/deps"),
+            "1a2b3c4d5e6f7a8b"
+        ),
         "app-6a19723b14f4e2fc.json"
     );
 }
@@ -1558,7 +1718,10 @@ fn persisted_hashes_are_pinned() {
 fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
     let all = diagnostics(workspace("swallow_log", None));
     // The fixture's discards all log: none is `silent-error`'s.
-    assert!(all.iter().all(|d| d.lint.name() != "silent-error"), "{all:?}");
+    assert!(
+        all.iter().all(|d| d.lint.name() != "silent-error"),
+        "{all:?}"
+    );
     let found: Vec<korsai::Diagnostic> = all
         .into_iter()
         .filter(|d| d.lint.name() == "log-and-swallow")
@@ -1566,7 +1729,10 @@ fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
     let mut places = BTreeSet::new();
     for diagnostic in &found {
         let location = diagnostic.location.clone().unwrap();
-        assert!(places.insert((location.file, location.line)), "{diagnostic:?}");
+        assert!(
+            places.insert((location.file, location.line)),
+            "{diagnostic:?}"
+        );
     }
     let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
     let expected = BTreeSet::from([
@@ -1603,7 +1769,10 @@ fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
         ]
     );
     let refresh = report(&found, "swallow_log::async_refresh std::fs::remove_file");
-    assert_eq!(refresh.notes[1], "it returns `Result`, so `?` could have passed the error on");
+    assert_eq!(
+        refresh.notes[1],
+        "it returns `Result`, so `?` could have passed the error on"
+    );
 }
 
 #[test]
@@ -1627,7 +1796,10 @@ fn error_source_erasure_reports_conversions_to_text() {
     // `{e:#}` of an `anyhow::Error`, sources that are not `Send + Sync + 'static`, and tests.
     assert_eq!(keys, expected);
 
-    let anyhow = report(&found, "erasure_map_err::read_anyhow std::fs::read_to_string");
+    let anyhow = report(
+        &found,
+        "erasure_map_err::read_anyhow std::fs::read_to_string",
+    );
     assert_eq!(
         anyhow.message,
         "`erasure_map_err::read_anyhow` turns the `std::io::Error` from `std::fs::read_to_string` into text with `anyhow::anyhow!`, dropping its `source()` chain"
@@ -1636,7 +1808,10 @@ fn error_source_erasure_reports_conversions_to_text() {
         anyhow.notes[1],
         "`anyhow::Error` keeps the cause chain with `.context(..)` / `.with_context(..)`"
     );
-    let lossy = report(&found, "erasure_map_err::read_to_string_lossy std::fs::read_to_string");
+    let lossy = report(
+        &found,
+        "erasure_map_err::read_to_string_lossy std::fs::read_to_string",
+    );
     assert_eq!(
         lossy.notes,
         [
@@ -1651,7 +1826,12 @@ fn detached_fallible_task_reports_dropped_handles_of_fallible_tasks() {
     let found = reports(workspace("task_detached", None), "detached-fallible-task");
     let sites: BTreeSet<(&str, u32)> = found
         .iter()
-        .map(|diagnostic| (diagnostic.key.as_str(), diagnostic.location.as_ref().unwrap().line))
+        .map(|diagnostic| {
+            (
+                diagnostic.key.as_str(),
+                diagnostic.location.as_ref().unwrap().line,
+            )
+        })
         .collect();
     assert_eq!(
         sites,
@@ -1675,9 +1855,18 @@ fn detached_fallible_task_reports_dropped_handles_of_fallible_tasks() {
         "`tokio::spawn` in `task_detached::let_underscore` detaches a task returning `Result<(), SyncError>`: \
          its handle is discarded by `let _ =`, so the error is never seen"
     );
-    assert!(message("task_detached::unused_binding").contains("bound to `_handle`, which is never used"));
-    assert!(message("task_detached::runtime_handle").starts_with("`tokio::runtime::Handle::spawn_blocking`"));
-    assert!(message("task_detached::builder_question_mark").starts_with("`std::thread::Builder::spawn`"));
+    assert!(
+        message("task_detached::unused_binding")
+            .contains("bound to `_handle`, which is never used")
+    );
+    assert!(
+        message("task_detached::runtime_handle")
+            .starts_with("`tokio::runtime::Handle::spawn_blocking`")
+    );
+    assert!(
+        message("task_detached::builder_question_mark")
+            .starts_with("`std::thread::Builder::spawn`")
+    );
     assert!(message("task_detached::dropped_explicitly").contains("passed to `drop`"));
     assert!(message("task_detached::detached_task").contains("detached by `.detach()`"));
     assert!(
@@ -1690,14 +1879,18 @@ fn detached_fallible_task_reports_dropped_handles_of_fallible_tasks() {
         report(&found, "task_detached::option_as_failure")
             .notes
             .iter()
-            .any(|note| note.starts_with("src/main.rs:78: the task gives up with `?` on an `Option`"))
+            .any(|note| note
+                .starts_with("src/main.rs:78: the task gives up with `?` on an `Option`"))
     );
 }
 
 #[test]
 fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters() {
     let found = reports(workspace("stub_fake", None), "fake-implementation");
-    let keys: BTreeSet<&str> = found.iter().map(|diagnostic| diagnostic.key.as_str()).collect();
+    let keys: BTreeSet<&str> = found
+        .iter()
+        .map(|diagnostic| diagnostic.key.as_str())
+        .collect();
     assert_eq!(
         keys,
         BTreeSet::from([
@@ -1718,17 +1911,22 @@ fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters()
     assert_eq!(send.location.as_ref().unwrap().line, 55);
     assert_eq!(
         send.notes,
-        ["its comment calls it a placeholder: \"In a real implementation, this would talk to the SMTP relay.\""]
+        [
+            "its comment calls it a placeholder: \"In a real implementation, this would talk to the SMTP relay.\""
+        ]
     );
     assert_eq!(
         report(&found, "stub_fake::billing::Gateway::charge").message,
         "`stub_fake::billing::Gateway::charge` ignores `amount_cents`, `card_token` and always returns `Ok(String::new())`"
     );
     assert!(
-        report(&found, "stub_fake::store::<PostgresRepository as Repository>::save")
-            .notes
-            .iter()
-            .any(|note| note.contains("TODO: persist to postgres"))
+        report(
+            &found,
+            "stub_fake::store::<PostgresRepository as Repository>::save"
+        )
+        .notes
+        .iter()
+        .any(|note| note.contains("TODO: persist to postgres"))
     );
 }
 
@@ -1763,7 +1961,10 @@ fn log_and_swallow_reports_the_main_effect_of_result_functions_only() {
     // propagated later, and a debug-level log (by either rule).
     assert_eq!(
         keys("silent-error"),
-        BTreeSet::from(["swallow_main::silent_default".to_owned(), "swallow_main::silent_discard".to_owned()])
+        BTreeSet::from([
+            "swallow_main::silent_default".to_owned(),
+            "swallow_main::silent_discard".to_owned()
+        ])
     );
 
     let nested = report(&found, "swallow_main::nested_arm std::fs::read_to_string");
@@ -1771,7 +1972,10 @@ fn log_and_swallow_reports_the_main_effect_of_result_functions_only() {
         nested.message,
         "`swallow_main::nested_arm` logs the `std::io::Error` from `std::fs::read_to_string` and returns `Ok(0)`"
     );
-    let logged = report(&found, "swallow_main::logged_default std::fs::read_to_string");
+    let logged = report(
+        &found,
+        "swallow_main::logged_default std::fs::read_to_string",
+    );
     assert_eq!(
         logged.notes,
         [
@@ -1809,10 +2013,19 @@ fn error_source_erasure_reports_err_branches_methods_and_foreign_constructors() 
             "`anyhow::Error` keeps the cause chain with `.context(..)` / `.with_context(..)`",
         ]
     );
-    let custom = report(&found, "erasure_arms::foreign_custom std::fs::read_to_string");
-    assert_eq!(custom.notes[1], "`foreign::Kind::custom` builds it from the error itself");
+    let custom = report(
+        &found,
+        "erasure_arms::foreign_custom std::fs::read_to_string",
+    );
+    assert_eq!(
+        custom.notes[1],
+        "`foreign::Kind::custom` builds it from the error itself"
+    );
     let into = report(&found, "erasure_arms::foreign_into std::fs::read_to_string");
-    assert_eq!(into.notes[1], "`foreign::Wrapped::new` builds it from the error itself");
+    assert_eq!(
+        into.notes[1],
+        "`foreign::Wrapped::new` builds it from the error itself"
+    );
     let method = report(&found, "erasure_arms::method_result read_at");
     assert_eq!(
         method.message,
@@ -1832,13 +2045,19 @@ fn detached_fallible_task_follows_bound_moved_and_collected_handles() {
                 .split_once(": its handle is ")
                 .and_then(|(_, rest)| rest.strip_suffix(", so the error is never seen"))
                 .unwrap();
-            ((diagnostic.key.as_str(), location.line, location.column), how)
+            (
+                (diagnostic.key.as_str(), location.line, location.column),
+                how,
+            )
         })
         .collect();
     assert_eq!(
         sites,
         std::collections::BTreeMap::from([
-            (("task_handles::named_unused", 27, 18), "bound to `handle`, which is never used"),
+            (
+                ("task_handles::named_unused", 27, 18),
+                "bound to `handle`, which is never used"
+            ),
             (
                 ("task_handles::named_dropped_later", 31, 18),
                 "bound to `handle`, then passed to `drop`"
@@ -1859,9 +2078,18 @@ fn detached_fallible_task_follows_bound_moved_and_collected_handles() {
                 ("task_handles::moved_then_dropped", 57, 18),
                 "bound to `handle`, then bound to `moved`, then passed to `drop`"
             ),
-            (("task_handles::tuple_pattern", 63, 23), "bound to `first`, which is never used"),
-            (("task_handles::tuple_pattern", 63, 47), "discarded by a `_` pattern"),
-            (("task_handles::shadowed", 67, 18), "bound to `handle`, which is never used"),
+            (
+                ("task_handles::tuple_pattern", 63, 23),
+                "bound to `first`, which is never used"
+            ),
+            (
+                ("task_handles::tuple_pattern", 63, 47),
+                "discarded by a `_` pattern"
+            ),
+            (
+                ("task_handles::shadowed", 67, 18),
+                "bound to `handle`, which is never used"
+            ),
         ])
     );
 }
@@ -1911,7 +2139,10 @@ fn inert_config_field_output_handlers_and_registries() {
         "inert-config-field svc::cli::Command::Serve::workers",
         "inert-config-field svc::protocol::Limits::max_bytes",
     ];
-    assert_eq!(only("inert_config", Some("status"), rule), unserialized.map(str::to_owned).into());
+    assert_eq!(
+        only("inert_config", Some("status"), rule),
+        unserialized.map(str::to_owned).into()
+    );
     // Handler parameters (`Json`, `Query`, `Form`, rmcp's `Parameters`, also from a macro) load
     // their type; settings loaded from a store and saved back are judged. A request body not
     // named like configuration, and a local wrapper named `Json`, are not.
@@ -1931,5 +2162,8 @@ fn inert_config_field_output_handlers_and_registries() {
         only("inert_library", Some("undescribed"), rule),
         BTreeSet::from(["inert-config-field settings::Settings::max_connections".to_owned()])
     );
-    assert_eq!(only("inert_library", Some("registry"), rule), BTreeSet::new());
+    assert_eq!(
+        only("inert_library", Some("registry"), rule),
+        BTreeSet::new()
+    );
 }

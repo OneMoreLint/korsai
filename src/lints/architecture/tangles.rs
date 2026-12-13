@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, listed};
-use crate::lints::{Diagnostic, Lint};
 use crate::facts::{ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId};
+use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, listed};
+use crate::lints::{Diagnostic, Lint};
 
 #[derive(Default)]
 struct Written {
@@ -16,7 +16,10 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         .tangles
         .iter()
         .map(|members| Written {
-            modules: members.iter().map(|&member| graph.thing(member).home).collect(),
+            modules: members
+                .iter()
+                .map(|&member| graph.thing(member).home)
+                .collect(),
             ties: BTreeMap::new(),
         })
         .collect();
@@ -64,8 +67,7 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
                 let item_id = graph.thing(member).item;
                 let kind = program.item(item_id).kind;
                 matches!(kind, ItemKind::Function | ItemKind::Constant)
-                    || (kind == ItemKind::Type
-                        && program.traits.iter().any(|t| t.item == item_id))
+                    || (kind == ItemKind::Type && program.traits.iter().any(|t| t.item == item_id))
             });
         let static_lookup_table = {
             let mut types = 0usize;
@@ -93,7 +95,12 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     diagnostics
 }
 
-fn diagnostic(program: &Program, graph: &Graph, members: &[ThingId], written: &Written) -> Diagnostic {
+fn diagnostic(
+    program: &Program,
+    graph: &Graph,
+    members: &[ThingId],
+    written: &Written,
+) -> Diagnostic {
     let mut names: Vec<String> = members
         .iter()
         .map(|&member| full_name(program, graph, member))
@@ -103,7 +110,10 @@ fn diagnostic(program: &Program, graph: &Graph, members: &[ThingId], written: &W
         .ties
         .iter()
         .map(|(&(from, to), tie)| {
-            let names = (full_name(program, graph, from), full_name(program, graph, to));
+            let names = (
+                full_name(program, graph, from),
+                full_name(program, graph, to),
+            );
             (names, tie)
         })
         .collect();

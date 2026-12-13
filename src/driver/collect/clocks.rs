@@ -49,7 +49,10 @@ impl<'tcx> Collector<'tcx> for Clocks {
     fn function(&mut self, cx: &mut Cx<'_, 'tcx>, function: &Function<'_, 'tcx>) {
         if function.owner == FnOwner::Free
             && let Some(key) = function.key
-            && clock::starts_paused_attr(cx.tcx.hir_attrs(cx.tcx.local_def_id_to_hir_id(function.def_id)))
+            && clock::starts_paused_attr(
+                cx.tcx
+                    .hir_attrs(cx.tcx.local_def_id_to_hir_id(function.def_id)),
+            )
         {
             self.paused.push(Some(key.clone()));
         }

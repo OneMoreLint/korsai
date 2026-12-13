@@ -4,16 +4,16 @@ use super::program::{
     BlockingCall, ClockUse, CrateAllow, FieldFacts, File, FileId, Gate, Item, ItemId, ItemKind,
     Program, Reference, Shape, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
-use super::program::{DetachedTask, LogSwallow, SourceErasure, StubFn};
 use super::program::{ConfigField, FieldReads};
-use std::collections::BTreeMap;
+use super::program::{DetachedTask, LogSwallow, SourceErasure, StubFn};
 use super::tree::{NodeId, NodeKind, Tree};
-use crate::wire::{
-    CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawItem, Role, WireAccess,
-    WireFieldFacts, WireItemKind, WireShape, intern_clock_call,
-};
 use crate::wire::TargetKind;
+use crate::wire::{
+    CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawItem, Role, WireAccess, WireFieldFacts,
+    WireItemKind, WireShape, intern_clock_call,
+};
 use crate::wire::{RawLayerFn, WireLayer};
+use std::collections::BTreeMap;
 
 type RefDedupKey = (
     FileId,
@@ -33,8 +33,12 @@ pub fn merge(
     dev_only: &HashSet<String>,
 ) -> Program {
     crates.sort_by(|a, b| {
-        (a.target_kind, a.is_test_harness, &a.package, &a.target_src)
-            .cmp(&(b.target_kind, b.is_test_harness, &b.package, &b.target_src))
+        (a.target_kind, a.is_test_harness, &a.package, &a.target_src).cmp(&(
+            b.target_kind,
+            b.is_test_harness,
+            &b.package,
+            &b.target_src,
+        ))
     });
     fold_targets(&mut crates);
 
@@ -126,7 +130,10 @@ fn fold_targets(crates: &mut [CrateFacts]) {
         });
         if agrees {
             for (key, at) in items {
-                namespace.entry((package.clone(), key)).or_default().insert(at);
+                namespace
+                    .entry((package.clone(), key))
+                    .or_default()
+                    .insert(at);
             }
             folded.insert((package, segment));
         }
@@ -248,7 +255,10 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
 fn unsegment_layer(layer: &mut WireLayer, package: &str, segment: &str) {
     match layer {
         WireLayer::Type(key) | WireLayer::Trait(key) => unsegment_key(key, package, segment),
-        WireLayer::Module { package: owner, path } => {
+        WireLayer::Module {
+            package: owner,
+            path,
+        } => {
             if owner == package {
                 unsegment_path(path, segment);
             }
@@ -256,7 +266,10 @@ fn unsegment_layer(layer: &mut WireLayer, package: &str, segment: &str) {
     }
 }
 
-fn merge_modules_and_files(crates: &[CrateFacts], program: &mut Program) -> HashMap<String, FileId> {
+fn merge_modules_and_files(
+    crates: &[CrateFacts],
+    program: &mut Program,
+) -> HashMap<String, FileId> {
     let mut module_flags: HashMap<NodeId, (bool, bool)> = HashMap::new();
     let mut file_ids: HashMap<String, FileId> = HashMap::new();
     let mut file_flags: HashMap<FileId, (bool, bool)> = HashMap::new();
@@ -738,8 +751,7 @@ fn merge_errors_and_blocking(
             if raw.in_test {
                 continue;
             }
-            if seen_blocking.insert((file_id, raw.line, holder, raw.call.clone(), raw.in_async))
-            {
+            if seen_blocking.insert((file_id, raw.line, holder, raw.call.clone(), raw.in_async)) {
                 program.blocking_calls.push(BlockingCall {
                     file: file_id,
                     line: raw.line,
@@ -1072,7 +1084,15 @@ fn merge_swallows(
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for raw in &krate.log_swallows {
-            let site = production_site(program, package, file_ids, key_to_id, &raw.file, &raw.module, raw.holder.as_ref());
+            let site = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            );
             let Some((file, holder)) = site else {
                 continue;
             };
@@ -1092,7 +1112,15 @@ fn merge_swallows(
             }
         }
         for raw in &krate.source_erasures {
-            let site = production_site(program, package, file_ids, key_to_id, &raw.file, &raw.module, raw.holder.as_ref());
+            let site = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            );
             let Some((file, holder)) = site else {
                 continue;
             };
@@ -1134,7 +1162,15 @@ fn merge_tasks_and_stubs(
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for raw in &krate.detached_tasks {
-            let site = production_site(program, package, file_ids, key_to_id, &raw.file, &raw.module, raw.holder.as_ref());
+            let site = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            );
             let Some((file, holder)) = site else {
                 continue;
             };
@@ -1158,7 +1194,10 @@ fn merge_tasks_and_stubs(
                 continue;
             };
             let module = ensure_module(&mut program.tree, package, &raw.module);
-            if program.tree.is_test(module) || program.item(item).is_test() || !seen_stubs.insert(item) {
+            if program.tree.is_test(module)
+                || program.item(item).is_test()
+                || !seen_stubs.insert(item)
+            {
                 continue;
             }
             program.stub_fns.push(StubFn {
@@ -1188,12 +1227,15 @@ fn merge_config_and_layers(
     let mut fields: BTreeMap<CanonicalKey, ConfigField> = BTreeMap::new();
     let mut layer_fns: BTreeMap<CanonicalKey, RawLayerFn> = BTreeMap::new();
     for krate in crates {
-        let production = krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness;
+        let production =
+            krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness;
         for raw in &krate.config_fields {
-            fields.entry(raw.field.clone()).or_insert_with(|| ConfigField {
-                public_api: raw.exported && registry.contains(&raw.owner.package),
-                raw: raw.clone(),
-            });
+            fields
+                .entry(raw.field.clone())
+                .or_insert_with(|| ConfigField {
+                    public_api: raw.exported && registry.contains(&raw.owner.package),
+                    raw: raw.clone(),
+                });
         }
         for read in &krate.field_reads {
             let reads: &mut FieldReads = program.field_reads.entry(read.field.clone()).or_default();
@@ -1208,13 +1250,20 @@ fn merge_config_and_layers(
             }
         }
         if production {
-            program.config_uses.extend(krate.config_uses.iter().cloned());
+            program
+                .config_uses
+                .extend(krate.config_uses.iter().cloned());
         }
         for raw in &krate.layer_fns {
-            layer_fns.entry(raw.item.clone()).or_insert_with(|| raw.clone());
+            layer_fns
+                .entry(raw.item.clone())
+                .or_insert_with(|| raw.clone());
         }
         for raw in &krate.layer_types {
-            program.layer_types.entry(raw.key.clone()).or_insert_with(|| raw.clone());
+            program
+                .layer_types
+                .entry(raw.key.clone())
+                .or_insert_with(|| raw.clone());
         }
     }
     program.config_fields = fields.into_values().collect();

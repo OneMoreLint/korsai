@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::facts::Program;
 use crate::lints::report::{counted, key_path, listed, module_location};
 use crate::lints::{Diagnostic, Lint, Location};
-use crate::facts::Program;
 use crate::wire::{CanonicalKey, RawLayerFn, WireLayer};
 
 /// Fewer public functions than this make an adapter, not a layer.

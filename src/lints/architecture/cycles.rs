@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 
-use crate::lints::report::{Tie, circle_report, counted, listed};
-use crate::lints::{Diagnostic, Lint};
 use crate::facts::{ItemId, ItemKind, NodeId, NodeKind, Program, Tree};
 use crate::graph::circles;
+use crate::lints::report::{Tie, circle_report, counted, listed};
+use crate::lints::{Diagnostic, Lint};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let tree = &program.tree;
     let mut ties: BTreeMap<NodeId, BTreeMap<(NodeId, NodeId), Tie>> = BTreeMap::new();
-    for reference in program.references.iter().filter(|r| !r.test && !r.foreign_macro) {
+    for reference in program
+        .references
+        .iter()
+        .filter(|r| !r.test && !r.foreign_macro)
+    {
         let item = program.item(reference.item);
         if item.in_test_scope() || item.kind == ItemKind::Type {
             continue;
@@ -35,7 +39,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             uses[place(user)].push(place(used));
         }
         for circle in circles(&uses) {
-            let members: Vec<NodeId> = circle.into_iter().filter_map(|at| children.get(at).copied()).collect();
+            let members: Vec<NodeId> = circle
+                .into_iter()
+                .filter_map(|at| children.get(at).copied())
+                .collect();
             diagnostics.push(diagnostic(program, parent, &members, &ties));
         }
     }
@@ -61,7 +68,10 @@ fn siblings(tree: &Tree, a: NodeId, b: NodeId) -> Option<(NodeId, NodeId, NodeId
     if parent == a || parent == b || tree.node(parent).kind == NodeKind::Workspace {
         return None;
     }
-    let child = |of: NodeId| tree.ancestors(of).find(|&node| tree.parent(node) == Some(parent));
+    let child = |of: NodeId| {
+        tree.ancestors(of)
+            .find(|&node| tree.parent(node) == Some(parent))
+    };
     Some((parent, child(a)?, child(b)?))
 }
 

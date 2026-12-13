@@ -10,7 +10,8 @@ use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::wire::{
-    BUG_REPORT_URL, CrateFacts, PackageInfo, Role, StableHash, TargetInfo, TargetKind, WorkspacePlan,
+    BUG_REPORT_URL, CrateFacts, PackageInfo, Role, StableHash, TargetInfo, TargetKind,
+    WorkspacePlan,
 };
 
 #[derive(Deserialize)]
@@ -301,8 +302,8 @@ fn collect_workspace_targets(
             lib_crate.is_some() && !matches!(&pkg.publish, Some(list) if list.is_empty());
         if publishable_lib {
             publishable_packages.insert(package_name.clone());
-            let crates_io_ready = pkg.description.is_some()
-                && (pkg.license.is_some() || pkg.license_file.is_some());
+            let crates_io_ready =
+                pkg.description.is_some() && (pkg.license.is_some() || pkg.license_file.is_some());
             if pkg.publish.is_some() || crates_io_ready {
                 registry_packages.insert(package_name.clone());
             }

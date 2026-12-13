@@ -140,8 +140,9 @@ fn written_zero(expr: &Expr<'_>) -> bool {
             }
             _ => false,
         },
-        ExprKind::Path(qpath) => last_segment_name(qpath)
-            .is_some_and(|name| matches!(name, "ZERO" | "zero")),
+        ExprKind::Path(qpath) => {
+            last_segment_name(qpath).is_some_and(|name| matches!(name, "ZERO" | "zero"))
+        }
         ExprKind::Field(_, ident) => matches!(ident.as_str(), "ZERO" | "zero"),
         ExprKind::Call(_, args) => matches!(args, [only] if written_zero(only)),
         ExprKind::DropTemps(inner) => written_zero(inner),

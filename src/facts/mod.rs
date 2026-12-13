@@ -12,8 +12,8 @@ pub use program::{
     BlockingCall, ClockUse, CrateAllow, File, FileId, ItemId, ItemKind, Program, Reference,
     SwallowedError, Wrapper,
 };
-pub use program::{LogSwallow, SourceErasure};
 pub use program::{DetachedTask, StubFn};
+pub use program::{LogSwallow, SourceErasure};
 pub use tree::{NodeId, NodeKind, Tree};
 
 pub use load::Located;

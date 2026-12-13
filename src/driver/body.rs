@@ -283,7 +283,8 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
                 self.effects.lends_to_write |= parameter;
             }
             ExprKind::MethodCall(segment, receiver, args, _) if !from_vec => {
-                self.func.method(segment.ident.as_str(), receiver, args, self.effects);
+                self.func
+                    .method(segment.ident.as_str(), receiver, args, self.effects);
             }
             ExprKind::Field(..) => {
                 self.func.field(expr, self.effects);
@@ -312,7 +313,13 @@ impl<'tcx> Function<'_, 'tcx> {
         self.is_self(base).then_some(expr)
     }
 
-    fn method(&self, name: &str, receiver: &'tcx Expr<'tcx>, args: &'tcx [Expr<'tcx>], effects: &mut Effects) {
+    fn method(
+        &self,
+        name: &str,
+        receiver: &'tcx Expr<'tcx>,
+        args: &'tcx [Expr<'tcx>],
+        effects: &mut Effects,
+    ) {
         effects.computes |= !PASSES.contains(&name);
         if !OVERWRITES.contains(&name) {
             return;
@@ -389,7 +396,11 @@ impl<'tcx> Function<'_, 'tcx> {
             return None;
         }
         let field_idx = self.typeck.field_index(field_expr.hir_id);
-        adt_def.non_enum_variant().fields.get(field_idx).map(|f| f.did)
+        adt_def
+            .non_enum_variant()
+            .fields
+            .get(field_idx)
+            .map(|f| f.did)
     }
 
     fn stores_param(&self, expr: &'tcx Expr<'tcx>) -> bool {
@@ -406,7 +417,10 @@ impl<'tcx> Function<'_, 'tcx> {
         }
     }
 
-    fn forwarding(&self, body_expr: &'tcx Expr<'tcx>) -> Option<(&'tcx Expr<'tcx>, Vec<&'tcx Expr<'tcx>>)> {
+    fn forwarding(
+        &self,
+        body_expr: &'tcx Expr<'tcx>,
+    ) -> Option<(&'tcx Expr<'tcx>, Vec<&'tcx Expr<'tcx>>)> {
         let ExprKind::Block(block, _) = body_expr.kind else {
             return None;
         };
@@ -440,7 +454,11 @@ impl<'tcx> Function<'_, 'tcx> {
         Some((call, fields))
     }
 
-    fn forwarder(&self, call: &'tcx Expr<'tcx>, fields: &[&'tcx Expr<'tcx>]) -> Option<RawForwarder> {
+    fn forwarder(
+        &self,
+        call: &'tcx Expr<'tcx>,
+        fields: &[&'tcx Expr<'tcx>],
+    ) -> Option<RawForwarder> {
         let (target_did, is_method) = match call.kind {
             ExprKind::Call(callee, _) => {
                 let ExprKind::Path(ref qpath) = callee.kind else {
@@ -495,27 +513,9 @@ impl<'tcx> Function<'_, 'tcx> {
         })
     }
 
-    fn accessor(&self, effects: &Effects) -> Option<RawAccessor> {
-        let parent = self.parent_key?;
-        let passing = self.passing?;
-        if !self.receiver || parent.kind != WireItemKind::Type {
-            return None;
-        }
-        let sig = self
-            .tcx
-            .fn_sig(self.def_id)
-            .instantiate_identity()
-            .skip_normalization()
-            .skip_binder();
-        let ret_ty = sig.output();
-        let ret = (!ret_ty.is_unit()).then_some(ret_ty);
-        let ret_parts = ret.map_or_default(types::parts);
-        let mut written = ret_parts.clone();
-        for &param_ty in sig.inputs().iter().skip(1) {
-            written.extend(types::parts(param_ty));
-        }
-        // Include types mentioned in trait bounds / `impl Trait` parameter predicates
-        // (e.g., `each: impl FnOnce(&mut Vec<u32>) -> R`).
+    /// Adds the types mentioned in trait bounds and `impl Trait` parameter predicates
+    /// (e.g., `each: impl FnOnce(&mut Vec<u32>) -> R`).
+    fn bound_parts(&self, written: &mut Vec<ty::Ty<'tcx>>) {
         for &(clause, _) in self.tcx.clauses_of(self.def_id).clauses {
             match clause.kind().skip_binder() {
                 ty::ClauseKind::Trait(pred) => {
@@ -538,6 +538,28 @@ impl<'tcx> Function<'_, 'tcx> {
                 _ => {}
             }
         }
+    }
+
+    fn accessor(&self, effects: &Effects) -> Option<RawAccessor> {
+        let parent = self.parent_key?;
+        let passing = self.passing?;
+        if !self.receiver || parent.kind != WireItemKind::Type {
+            return None;
+        }
+        let sig = self
+            .tcx
+            .fn_sig(self.def_id)
+            .instantiate_identity()
+            .skip_normalization()
+            .skip_binder();
+        let ret_ty = sig.output();
+        let ret = (!ret_ty.is_unit()).then_some(ret_ty);
+        let ret_parts = ret.map_or_default(types::parts);
+        let mut written = ret_parts.clone();
+        for &param_ty in sig.inputs().iter().skip(1) {
+            written.extend(types::parts(param_ty));
+        }
+        self.bound_parts(&mut written);
 
         let lends_to_write = effects.lends_to_write
             || ret_parts.iter().any(|&part| {
@@ -569,7 +591,11 @@ impl<'tcx> Function<'_, 'tcx> {
             if self.keys.parent_of_def(field_did).as_ref() != Some(parent) {
                 return None;
             }
-            let field_ty = self.tcx.type_of(field_did).instantiate_identity().skip_normalization();
+            let field_ty = self
+                .tcx
+                .type_of(field_did)
+                .instantiate_identity()
+                .skip_normalization();
             if !types::mentioned(self.tcx, &written, field_ty) {
                 return None;
             }

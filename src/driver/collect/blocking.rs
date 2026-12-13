@@ -21,7 +21,10 @@ impl<'tcx> Collector<'tcx> for BlockingCalls {
         }
         let Some(name) = blocking::blocking_call(cx.tcx, call.def_id)
             .map(str::to_owned)
-            .or_else(|| call.receiver.and_then(|ty| blocking::blocking_file_io(cx.tcx, call.def_id, ty)))
+            .or_else(|| {
+                call.receiver
+                    .and_then(|ty| blocking::blocking_file_io(cx.tcx, call.def_id, ty))
+            })
         else {
             return;
         };

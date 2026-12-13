@@ -225,9 +225,9 @@ pub fn mentioned<'tcx>(tcx: TyCtxt<'tcx>, written: &[Ty<'tcx>], field: Ty<'tcx>)
         let stripped = peel_refs(ty);
         shapes.contains(&rendered)
             || handed_out.is_some_and(|to| name(tcx, stripped).as_deref() == Some(to))
-            || element.as_ref().is_some_and(|el| {
-                matches!(stripped.kind(), ty::Slice(inner) if &text(tcx, inner) == el)
-            })
+            || element.as_ref().is_some_and(
+                |el| matches!(stripped.kind(), ty::Slice(inner) if &text(tcx, inner) == el),
+            )
     })
 }
 

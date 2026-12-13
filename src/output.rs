@@ -15,16 +15,29 @@ const JSON_VERSION: u32 = 1;
 pub fn text(report: &Report) -> String {
     let mut diagnostics: Vec<&Diagnostic> = report.diagnostics.iter().collect();
     diagnostics.sort_by(|a, b| {
-        let place = |d: &Diagnostic| d.location.as_ref().map(|l| (l.file.clone(), l.line, l.column));
-        (place(a).is_none(), place(a), a.lint, &a.key, &a.message)
-            .cmp(&(place(b).is_none(), place(b), b.lint, &b.key, &b.message))
+        let place = |d: &Diagnostic| {
+            d.location
+                .as_ref()
+                .map(|l| (l.file.clone(), l.line, l.column))
+        };
+        (place(a).is_none(), place(a), a.lint, &a.key, &a.message).cmp(&(
+            place(b).is_none(),
+            place(b),
+            b.lint,
+            &b.key,
+            &b.message,
+        ))
     });
     let mut out = String::new();
     for diagnostic in diagnostics {
         let rule = diagnostic.lint.rule();
         let _ = writeln!(out, "{}[{}]: {}", SEVERITY, rule.name, diagnostic.message);
         if let Some(location) = &diagnostic.location {
-            let _ = writeln!(out, "  --> {}:{}:{}", location.file, location.line, location.column);
+            let _ = writeln!(
+                out,
+                "  --> {}:{}:{}",
+                location.file, location.line, location.column
+            );
         }
         for note in &diagnostic.notes {
             let _ = writeln!(out, "  = note: {note}");
@@ -39,11 +52,14 @@ pub fn text(report: &Report) -> String {
     for note in &report.notes {
         let _ = writeln!(out, "note: {note}");
     }
-    let hidden: Vec<String> = [(report.suppressed, "suppressed"), (report.baselined, "baselined")]
-        .into_iter()
-        .filter(|&(count, _)| count > 0)
-        .map(|(count, what)| format!("{count} {what}"))
-        .collect();
+    let hidden: Vec<String> = [
+        (report.suppressed, "suppressed"),
+        (report.baselined, "baselined"),
+    ]
+    .into_iter()
+    .filter(|&(count, _)| count > 0)
+    .map(|(count, what)| format!("{count} {what}"))
+    .collect();
     let hidden = if hidden.is_empty() {
         String::new()
     } else {
@@ -173,7 +189,7 @@ pub fn sarif(report: &Report) -> String {
 
 fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
-    chars
-        .next()
-        .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }

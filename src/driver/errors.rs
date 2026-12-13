@@ -68,7 +68,10 @@ pub fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCode
     let crate_root = matches!(tcx.hir_node(holder), Node::Crate(_));
     let module_level = matches!(
         tcx.hir_node(holder),
-        Node::Item(Item { kind: ItemKind::Mod(..), .. })
+        Node::Item(Item {
+            kind: ItemKind::Mod(..),
+            ..
+        })
     );
     let from_cfg_attr = attrs.iter().any(|attr| match attr {
         Attribute::Parsed(AttributeKind::CfgAttrTrace(traces)) => {
@@ -173,9 +176,7 @@ pub fn is_stringly_error_fn(tcx: TyCtxt<'_>, local_did: LocalDefId, is_async: bo
         .skip_normalization()
         .skip_binder();
     let mut output = sig.output();
-    if is_async
-        && let Some(future_out) = async_output_ty(tcx, output)
-    {
+    if is_async && let Some(future_out) = async_output_ty(tcx, output) {
         output = future_out;
     }
     let Some(err_ty) = result_err_ty(tcx, output) else {
@@ -467,7 +468,8 @@ pub fn detect_expr<'tcx>(
             if is_ignored_err_type(tcx, err_ty)
                 || is_benign_fallback_receiver(tcx, typeck, receiver)
                 || logged_result(tcx, receiver)
-                || (name == "unwrap_or_else" && args.first().is_some_and(|arg| closure_logs(tcx, arg)))
+                || (name == "unwrap_or_else"
+                    && args.first().is_some_and(|arg| closure_logs(tcx, arg)))
             {
                 return None;
             }
@@ -529,8 +531,10 @@ fn is_deliberate(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, hir_id: HirId, spa
 /// (`// Try to read config`) says nothing about the discarded error.
 pub fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
     let source_map = tcx.sess.source_map();
-    let (Ok(first), Ok(last)) = (source_map.lookup_line(span.lo()), source_map.lookup_line(span.hi()))
-    else {
+    let (Ok(first), Ok(last)) = (
+        source_map.lookup_line(span.lo()),
+        source_map.lookup_line(span.hi()),
+    ) else {
         return false;
     };
     let after_end = last.sf.get_line(last.line).is_some_and(|text| {
@@ -617,7 +621,9 @@ pub fn split_comments(text: &str) -> (String, String) {
             }
             (_, Some(at)) => {
                 code.push_str(&rest[..at]);
-                let end = rest[at + 2..].find("*/").map_or(rest.len(), |n| at + 2 + n + 2);
+                let end = rest[at + 2..]
+                    .find("*/")
+                    .map_or(rest.len(), |n| at + 2 + n + 2);
                 comments.push_str(rest[at + 2..end].trim_end_matches("*/"));
                 comments.push('\n');
                 rest = &rest[end..];
@@ -670,10 +676,12 @@ fn returns_err_after(block: &Block<'_>, child: HirId) -> bool {
     }) else {
         return false;
     };
-    let later = block.stmts[at + 1..].iter().filter_map(|stmt| match stmt.kind {
-        StmtKind::Semi(expr) | StmtKind::Expr(expr) => Some(expr),
-        _ => None,
-    });
+    let later = block.stmts[at + 1..]
+        .iter()
+        .filter_map(|stmt| match stmt.kind {
+            StmtKind::Semi(expr) | StmtKind::Expr(expr) => Some(expr),
+            _ => None,
+        });
     later.chain(block.expr).any(|expr| match expr.kind {
         ExprKind::Ret(Some(value)) => is_variant_call(value, "Err"),
         _ => is_variant_call(expr, "Err"),
@@ -928,7 +936,10 @@ fn is_known_flush(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>) 
             .is_some_and(|did| {
                 let krate = tcx.crate_name(did.krate);
                 STD.contains(&krate.as_str())
-                    || matches!(krate.as_str(), "tokio" | "futures_util" | "futures_io" | "async_std")
+                    || matches!(
+                        krate.as_str(),
+                        "tokio" | "futures_util" | "futures_io" | "async_std"
+                    )
             })
 }
 
@@ -993,14 +1004,19 @@ fn is_benign_fallback_receiver<'tcx>(
                     if krate.as_str() == "std"
                         && matches!(
                             name.as_str(),
-                            "available_parallelism" | "canonicalize" | "metadata" | "symlink_metadata"
+                            "available_parallelism"
+                                | "canonicalize"
+                                | "metadata"
+                                | "symlink_metadata"
                         )
                     {
                         return true;
                     }
                     if krate.as_str() == "serde_json"
                         && matches!(name.as_str(), "to_string" | "to_string_pretty" | "to_vec")
-                        && args.first().is_some_and(|arg| is_serde_json_value(tcx, typeck, arg))
+                        && args
+                            .first()
+                            .is_some_and(|arg| is_serde_json_value(tcx, typeck, arg))
                     {
                         return true;
                     }

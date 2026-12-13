@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
-use crate::wire::{CanonicalKey, RawConfigField, RawConfigUse, RawLayerFn, RawLayerType, WireLayer};
+use crate::wire::{
+    CanonicalKey, RawConfigField, RawConfigUse, RawLayerFn, RawLayerType, WireLayer,
+};
 
 #[derive(Debug, Default)]
 pub struct Program {

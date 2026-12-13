@@ -27,14 +27,7 @@ const COPIES: [&str; 15] = [
 ];
 
 const BORROWS: [&str; 8] = [
-    "as_bytes",
-    "as_deref",
-    "as_path",
-    "as_ref",
-    "as_slice",
-    "as_str",
-    "borrow",
-    "deref",
+    "as_bytes", "as_deref", "as_path", "as_ref", "as_slice", "as_str", "borrow", "deref",
 ];
 
 const MUTATES: [&str; 24] = [
@@ -201,8 +194,9 @@ pub fn reaches_inside(tcx: TyCtxt<'_>, start: HirId) -> bool {
 }
 
 fn is_called(tcx: TyCtxt<'_>, id: HirId) -> bool {
-    enclosing_expr(tcx, id)
-        .is_some_and(|parent| matches!(parent.kind, ExprKind::Call(callee, _) if callee.hir_id == id))
+    enclosing_expr(tcx, id).is_some_and(
+        |parent| matches!(parent.kind, ExprKind::Call(callee, _) if callee.hir_id == id),
+    )
 }
 
 pub fn place<'tcx>(

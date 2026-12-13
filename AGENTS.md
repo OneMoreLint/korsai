@@ -30,7 +30,7 @@ Guidance for coding agents working in `korsai` (`OneMoreLint/korsai`).
 
 ## Verification
 
-Run the checks (clippy pedantic, the tests, and korsai built from this checkout checking itself) before finishing any code change:
+Run the checks (rustfmt, clippy pedantic, the tests, and korsai built from this checkout checking itself) before finishing any code change:
 
 ```bash
 just check

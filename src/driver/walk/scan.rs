@@ -92,7 +92,10 @@ impl CrateScan {
             }
             scan.item(tcx, keys, ws_root, item, test_only);
         }
-        scan.test_fns = markers.iter().filter_map(|marker| fns.get(marker).copied()).collect();
+        scan.test_fns = markers
+            .iter()
+            .filter_map(|marker| fns.get(marker).copied())
+            .collect();
         scan
     }
 
@@ -187,7 +190,10 @@ fn cli_parser_type(tcx: TyCtxt<'_>, impl_did: LocalDefId) -> Option<DefId> {
         .skip_normalization()
         .def_id;
     let is_cli_trait = matches!(
-        (tcx.crate_name(trait_did.krate).as_str(), tcx.item_name(trait_did).as_str()),
+        (
+            tcx.crate_name(trait_did.krate).as_str(),
+            tcx.item_name(trait_did).as_str()
+        ),
         ("clap" | "clap_builder", "Parser" | "Args" | "Subcommand") | ("structopt", "StructOpt")
     );
     if !is_cli_trait {

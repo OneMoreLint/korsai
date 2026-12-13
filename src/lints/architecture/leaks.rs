@@ -1,28 +1,37 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::lints::report::{HELD_IN_MIND, clickable, counted, item_display, listed};
-use crate::lints::{Diagnostic, Lint, Location};
 use crate::facts::{ItemId, ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId, Use};
+use crate::lints::report::{HELD_IN_MIND, clickable, counted, item_display, listed};
+use crate::lints::{Diagnostic, Lint, Location};
 
 pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     let mut fields: BTreeMap<ItemId, (ThingId, Vec<ItemId>)> = BTreeMap::new();
     for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
-        let owner = item.parent.filter(|&parent| program.item(parent).kind == ItemKind::Type);
+        let owner = item
+            .parent
+            .filter(|&parent| program.item(parent).kind == ItemKind::Type);
         if item.kind == ItemKind::Field
             && !program.field(id).holds_nothing()
             && let Some(owner) = owner
             && let Some(thing) = graph.thing_of(id)
         {
-            fields.entry(owner).or_insert_with(|| (thing, Vec::new())).1.push(id);
+            fields
+                .entry(owner)
+                .or_insert_with(|| (thing, Vec::new()))
+                .1
+                .push(id);
         }
     }
     let mut outside: HashMap<ItemId, Vec<&Use>> = HashMap::new();
     let mut working: HashSet<ItemId> = HashSet::new();
     for usage in &graph.uses {
         let field = program.item(usage.item);
-        let Some(owner) = graph.thing_of(usage.item).filter(|_| field.kind == ItemKind::Field) else {
+        let Some(owner) = graph
+            .thing_of(usage.item)
+            .filter(|_| field.kind == ItemKind::Field)
+        else {
             continue;
         };
         let tangle = graph.tangle_of(owner);
@@ -33,7 +42,9 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
             outside.entry(usage.item).or_default().push(usage);
         } else if usage.user == Some(owner)
             && works(program, usage)
-            && let Some(declaring) = field.parent.filter(|&parent| program.item(parent).kind == ItemKind::Type)
+            && let Some(declaring) = field
+                .parent
+                .filter(|&parent| program.item(parent).kind == ItemKind::Type)
         {
             working.insert(declaring);
         }
@@ -63,13 +74,20 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
                 continue;
             }
             let others = others(program, field, &fields, &outside);
-            diagnostics.push(diagnostic(program, graph, owner_type, thing, field, &uses, &others));
+            diagnostics.push(diagnostic(
+                program, graph, owner_type, thing, field, &uses, &others,
+            ));
         }
     }
     diagnostics
 }
 
-fn is_benign_access(program: &Program, usage: &Use, field_private: bool, owner_home: NodeId) -> bool {
+fn is_benign_access(
+    program: &Program,
+    usage: &Use,
+    field_private: bool,
+    owner_home: NodeId,
+) -> bool {
     if usage.copies || is_wrapper_adapter(program, usage) || is_read_only_accessor(program, usage) {
         return true;
     }
@@ -83,7 +101,10 @@ fn is_benign_access(program: &Program, usage: &Use, field_private: bool, owner_h
 
 fn is_wrapper_adapter(program: &Program, usage: &Use) -> bool {
     usage.through.is_some_and(|wrapper| {
-        matches!(bare_name(program, wrapper).as_str(), "get_mut" | "into_inner")
+        matches!(
+            bare_name(program, wrapper).as_str(),
+            "get_mut" | "into_inner"
+        )
     })
 }
 
@@ -105,12 +126,19 @@ fn works(program: &Program, usage: &Use) -> bool {
         .is_some_and(|holder| holder.kind == ItemKind::Function && holder.takes_self)
 }
 
-fn others(program: &Program, field: ItemId, fields: &[ItemId], outside: &HashMap<ItemId, Vec<&Use>>) -> Vec<String> {
+fn others(
+    program: &Program,
+    field: ItemId,
+    fields: &[ItemId],
+    outside: &HashMap<ItemId, Vec<&Use>>,
+) -> Vec<String> {
     let (mut known, mut kept) = (Vec::new(), Vec::new());
     for &other in fields.iter().filter(|&&other| other != field) {
         match outside.get(&other) {
             None if !program.field(other).may_escape => kept.push(bare_name(program, other)),
-            Some(uses) if uses.iter().any(|usage| !usage.copies) => known.push(bare_name(program, other)),
+            Some(uses) if uses.iter().any(|usage| !usage.copies) => {
+                known.push(bare_name(program, other));
+            }
             None | Some(_) => {}
         }
     }
@@ -154,7 +182,10 @@ fn diagnostic(
         });
         // One place per line: the first reference on it gives the column.
         let line = (program.file(reference.file).path.clone(), reference.line);
-        places.entry(reference.from).or_default().insert(line.clone());
+        places
+            .entry(reference.from)
+            .or_default()
+            .insert(line.clone());
         sites
             .entry(line)
             .or_insert((reference.column, format!("`{from}`{through}")));
@@ -175,7 +206,10 @@ fn diagnostic(
         })
         .collect();
     if sites.len() > HELD_IN_MIND {
-        notes.push(format!("and {}", counted(sites.len() - HELD_IN_MIND, "more place")));
+        notes.push(format!(
+            "and {}",
+            counted(sites.len() - HELD_IN_MIND, "more place")
+        ));
     }
     notes.extend(others.iter().cloned());
     Diagnostic {
@@ -186,11 +220,14 @@ fn diagnostic(
             counted(sites.len(), "place"),
             counted(places.len(), "module")
         ),
-        location: sites.iter().next().map(|((file, line), (column, _))| Location {
-            file: file.clone(),
-            line: *line,
-            column: *column,
-        }),
+        location: sites
+            .iter()
+            .next()
+            .map(|((file, line), (column, _))| Location {
+                file: file.clone(),
+                line: *line,
+                column: *column,
+            }),
         notes,
     }
 }

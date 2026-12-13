@@ -18,7 +18,9 @@ impl<'tcx> Collector<'tcx> for WrapperFns {
         };
         let parent = match function.owner {
             FnOwner::Free => None,
-            FnOwner::Impl { trait_impl: false } => cx.keys.parent_of_def(function.def_id.to_def_id()),
+            FnOwner::Impl { trait_impl: false } => {
+                cx.keys.parent_of_def(function.def_id.to_def_id())
+            }
             FnOwner::Impl { trait_impl: true } | FnOwner::Trait => return,
         };
         let found = body::wrappers(

@@ -6,7 +6,9 @@ use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::RawFile;
 
-use crate::files::{file_name_to_path, file_stats, one_based, relative_path, span_file_path, span_location};
+use crate::files::{
+    file_name_to_path, file_stats, one_based, relative_path, span_file_path, span_location,
+};
 
 /// A place in the workspace: a path relative to the workspace root, a 1-based line and a
 /// 1-based character column.
@@ -50,7 +52,8 @@ impl<'tcx> Sites<'tcx> {
         let source_map = self.tcx.sess.source_map();
         let keeps_own_place = !span.from_expansion()
             || (is_include(span)
-                && span_file_path(source_map, span).is_some_and(|file| file.starts_with(&self.ws_root)));
+                && span_file_path(source_map, span)
+                    .is_some_and(|file| file.starts_with(&self.ws_root)));
         let effective = if keeps_own_place {
             span
         } else {
@@ -105,4 +108,3 @@ fn is_include(span: Span) -> bool {
         ExpnKind::Macro(MacroKind::Bang, name) if name.as_str() == "include"
     )
 }
-
