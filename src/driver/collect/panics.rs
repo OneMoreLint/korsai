@@ -106,6 +106,7 @@ impl<'tcx> Collector<'tcx> for Panics {
         }
         if panics::in_const_context(cx.tcx, expr.hir_id)
             || panics::searched_index(cx.tcx, typeck, base, index, Bound::Below)
+            || panics::guarded_first(cx.tcx, typeck, base, index)
         {
             return;
         }

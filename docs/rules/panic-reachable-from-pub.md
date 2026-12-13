@@ -47,6 +47,25 @@ The index is an immutable local that `let`, `if let`, `let else` or a
 and the call, no code can use the receiver other than through a shared
 borrow, and the call is in the same loop or closure as the search.
 
+Reading the first element of a slice or a `Vec` (`v[0]`, `&v[1..]`, `&v[..1]`)
+is not a panic after a check that the same receiver is not empty:
+
+```rust
+!text.is_empty() && matches(rest, &text[1..])
+text.first() == Some(byte) && matches(rest, &text[1..])
+if values.is_empty() { 0 } else { values[0] }
+```
+
+The read is on the right of `&&`, in the `then` branch of an `if` that checks
+the receiver is not empty, or in the `else` branch of one that checks it is
+empty. A check is `is_empty()`, `len()` compared with `0` or `1`, or a
+`first()`, `last()` or `get(0)`, also through `map`, `and_then` or `filter`,
+that is `Some` (`is_some`, `is_some_and`,
+`is_none`, `== Some(..)`, `if let Some(..) =`), negated, joined with `&&`
+(or `||` for an emptiness check), or held in an immutable local. The same
+rules as for a search apply between the check and the read. A `str` is not
+covered: a cut after its first byte can fall inside a character.
+
 The roots are the exported functions of library targets. Crates that only
 `[dev-dependencies]` name are not roots. The calls run from a root to the
 function with the panic. A trait method call counts when the type checker
@@ -112,7 +131,9 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
   division by zero are not panics here.
 - The rule proves a bound only for the searches above. An index from a
   function that wraps a search, from arithmetic on the result (`at + 1`) or
-  from a check such as `if at < v.len()` is reported.
+  from a check such as `if at < v.len()` is reported. A non-empty check
+  covers only the first element, and an early `return` on an empty
+  receiver (`if v.is_empty() { return; }`) is not followed.
 - Between the search and the call, a `&mut` use of the receiver that does
   not change its length (`get_mut`) still makes the index unproven. A change
   of the receiver through another path, such as a raw pointer, is not seen.

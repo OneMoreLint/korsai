@@ -96,3 +96,37 @@ pub fn batched(out: &mut [f32]) -> usize {
     let (head, _) = out.split_at_mut(whole);
     head.len()
 }
+
+pub fn matches(glob: &[u8], text: &[u8]) -> bool {
+    match glob.split_first() {
+        None => text.is_empty(),
+        Some((b'?', rest)) => !text.is_empty() && matches(rest, &text[1..]),
+        Some((byte, rest)) => text.first() == Some(byte) && matches(rest, &text[1..]),
+    }
+}
+
+pub fn without_self(params: &[u32]) -> &[u32] {
+    let has_self = params.first().is_some_and(|&param| param == 0);
+    if has_self { &params[1..] } else { params }
+}
+
+pub fn head(values: &Vec<u8>) -> u8 {
+    if values.is_empty() { 0 } else { values[0] }
+}
+
+pub fn lead(values: &[u8]) -> &[u8] {
+    if let Some(&first) = values.get(0) && first > 0 { &values[..1] } else { values }
+}
+
+pub fn tail_len(values: &[u8]) -> usize {
+    if values.len() > 0 { values[1..].len() } else { 0 }
+}
+
+pub fn rest_or_all(values: &[u8]) -> &[u8] {
+    if values.first().is_none() { values } else { &values[1..] }
+}
+
+pub fn without_receiver<'a>(params: &'a [(u32, Option<&'a str>)]) -> &'a [(u32, Option<&'a str>)] {
+    let has_receiver = params.first().and_then(|param| param.1).is_some_and(|name| name == "self");
+    if has_receiver { &params[1..] } else { params }
+}

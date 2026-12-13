@@ -61,3 +61,40 @@ impl Sorted {
         }
     }
 }
+
+pub fn cleared_first(values: &mut Vec<u8>) -> u8 {
+    if values.is_empty() {
+        return 0;
+    }
+    values.clear();
+    values[0]
+}
+
+pub fn changed_first(values: &mut Vec<u8>) -> u8 {
+    if !values.is_empty() {
+        values.clear();
+        values[0]
+    } else {
+        0
+    }
+}
+
+pub fn second(values: &[u8]) -> u8 {
+    if !values.is_empty() { values[1] } else { 0 }
+}
+
+pub fn other_tail<'a>(checked: &[u8], cut: &'a [u8]) -> &'a [u8] {
+    if !checked.is_empty() { &cut[1..] } else { cut }
+}
+
+pub fn text_tail(text: &str) -> &str {
+    if !text.is_empty() { &text[1..] } else { text }
+}
+
+pub fn either_tail(values: &[u8], flag: bool) -> &[u8] {
+    if flag || !values.is_empty() { &values[1..] } else { values }
+}
+
+pub fn reversed_cut(values: &[u8]) -> &[u8] {
+    if !values.is_empty() { &values[1..0] } else { values }
+}

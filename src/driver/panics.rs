@@ -576,6 +576,281 @@ pub fn searched_index<'tcx>(
         && unchanged_between(tcx, typeck, &place, search.expr.span, receiver)
 }
 
+/// `receiver[index]` reads no further than the first element of a slice or a `Vec` (`index`
+/// is `0`, `1..`, `..1` or `0..1`), and runs only after a check that the
+/// same place is not empty: on the right of `&&` or in the `then` branch of an `if` that checks
+/// it, or in the `else` branch of one that checks it is empty. No code between the check and
+/// the read can change the place.
+///
+/// A check is `is_empty()`, `len()` compared with `0` or `1`, or `first()`, `last()` or
+/// `get(0)`, also through `map`, `and_then`, `filter` and the like, taken apart by `is_some`,
+/// `is_some_and`, `is_none`, `== Some(..)` or `if let Some(..) =`; or the negation of one, one
+/// side of `&&` or `||`, or an immutable local bound to one.
+pub fn guarded_first<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    receiver: &'tcx Expr<'tcx>,
+    index: &Expr<'_>,
+) -> bool {
+    let Some(place) = Place::of(receiver) else {
+        return false;
+    };
+    if !is_sequence(tcx, typeck.expr_ty(receiver)) || !reads_first_only(tcx, typeck, index) {
+        return false;
+    }
+    let mut child = receiver.hir_id;
+    for (id, node) in tcx.hir_parent_iter(receiver.hir_id) {
+        let below = std::mem::replace(&mut child, id);
+        let (condition, non_empty) = match node {
+            Node::Expr(Expr {
+                kind: ExprKind::Closure(..),
+                ..
+            })
+            | Node::Item(_)
+            | Node::ImplItem(_)
+            | Node::TraitItem(_) => return false,
+            Node::Expr(Expr {
+                kind: ExprKind::Binary(op, left, right),
+                ..
+            }) if op.node == BinOpKind::And && right.hir_id == below => (*left, true),
+            Node::Expr(Expr {
+                kind: ExprKind::If(condition, then, otherwise),
+                ..
+            }) => {
+                if then.hir_id == below {
+                    (*condition, true)
+                } else if otherwise.is_some_and(|otherwise| otherwise.hir_id == below) {
+                    (*condition, false)
+                } else {
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+        if let Some(check) = emptiness_check(tcx, typeck, condition, &place, non_empty, 0)
+            && same_loop(tcx, check.hir_id, receiver.hir_id)
+            && unchanged_between(tcx, typeck, &place, check.span, receiver)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// A slice or a `Vec`, behind any references. A `str` is left out: a cut after
+/// its first byte can still fall inside a character.
+fn is_sequence(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
+    match ty.peel_refs().kind() {
+        ty::Slice(_) => true,
+        ty::Adt(adt, _) => tcx.is_diagnostic_item(sym::Vec, adt.did()),
+        _ => false,
+    }
+}
+
+/// `0`, `1..`, `..1` or `0..1`: an index that only an empty receiver fails.
+fn reads_first_only(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, index: &Expr<'_>) -> bool {
+    if let Some(value) = int_literal(index) {
+        return value == 0;
+    }
+    let ExprKind::Struct(_, fields, _) = index.kind else {
+        return false;
+    };
+    let ty::Adt(range, _) = typeck.expr_ty(index).kind() else {
+        return false;
+    };
+    let bound = |name: Symbol| {
+        fields
+            .iter()
+            .find(|field| field.ident.name == name)
+            .and_then(|field| int_literal(field.expr))
+    };
+    let is = |item: LangItem| tcx.is_lang_item(range.did(), item);
+    let end = bound(sym::end).filter(|&end| end <= 1);
+    if is(LangItem::RangeFrom) {
+        bound(sym::start).is_some_and(|start| start <= 1)
+    } else if is(LangItem::Range) {
+        bound(sym::start)
+            .zip(end)
+            .is_some_and(|(start, end)| start <= end)
+    } else {
+        is(LangItem::RangeTo) && end.is_some()
+    }
+}
+
+fn int_literal(expr: &Expr<'_>) -> Option<u128> {
+    match expr.kind {
+        ExprKind::Lit(lit) => match lit.node {
+            LitKind::Int(value, _) => Some(value.get()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+const IS_EMPTY: &[&str] = &["core::slice::is_empty", "alloc::vec::Vec::is_empty"];
+
+const ENDS: &[&str] = &[
+    "core::slice::first",
+    "core::slice::last",
+    "core::slice::first_mut",
+    "core::slice::last_mut",
+];
+
+/// `Option` methods that return `None` when the option is `None`.
+const SOME_ONLY_IF_SOME: &[&str] = &[
+    "core::option::Option::and_then",
+    "core::option::Option::map",
+    "core::option::Option::filter",
+    "core::option::Option::copied",
+    "core::option::Option::cloned",
+    "core::option::Option::as_ref",
+    "core::option::Option::as_deref",
+];
+
+const OPTION_SOME: &[&str] = &[
+    "core::option::Option::is_some",
+    "core::option::Option::is_some_and",
+];
+
+/// The part of `condition` that, when `condition` is true, shows that `place` is not empty
+/// (`non_empty`) or that it is empty (`!non_empty`).
+fn emptiness_check<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    condition: &'tcx Expr<'tcx>,
+    place: &Place,
+    non_empty: bool,
+    hops: usize,
+) -> Option<&'tcx Expr<'tcx>> {
+    let calls = |expr: &Expr<'_>, paths: &[&str]| {
+        typeck
+            .type_dependent_def_id(expr.hir_id)
+            .is_some_and(|def_id| paths::lookup(tcx, def_id, paths, |path| path).is_some())
+    };
+    let method = |expr: &Expr<'_>, paths: &[&str]| -> Option<Place> {
+        let ExprKind::MethodCall(_, receiver, _, _) = expr.kind else {
+            return None;
+        };
+        calls(expr, paths).then(|| Place::of(receiver)).flatten()
+    };
+    let end_of = |mut expr: &Expr<'_>| -> Option<Place> {
+        while let ExprKind::MethodCall(_, receiver, _, _) = expr.kind
+            && calls(expr, SOME_ONLY_IF_SOME)
+        {
+            expr = receiver;
+        }
+        if let ExprKind::MethodCall(_, receiver, [at], _) = expr.kind
+            && int_literal(at) == Some(0)
+            && calls(expr, &["core::slice::get"])
+        {
+            return Place::of(receiver);
+        }
+        method(expr, ENDS)
+    };
+    let found = match condition.kind {
+        ExprKind::DropTemps(inner) => {
+            return emptiness_check(tcx, typeck, inner, place, non_empty, hops);
+        }
+        ExprKind::Unary(UnOp::Not, inner) => {
+            return emptiness_check(tcx, typeck, inner, place, !non_empty, hops);
+        }
+        ExprKind::Binary(op, left, right)
+            if op.node
+                == (if non_empty {
+                    BinOpKind::And
+                } else {
+                    BinOpKind::Or
+                }) =>
+        {
+            return emptiness_check(tcx, typeck, left, place, non_empty, hops)
+                .or_else(|| emptiness_check(tcx, typeck, right, place, non_empty, hops));
+        }
+        ExprKind::Binary(op, left, right) => {
+            let length = |expr: &Expr<'_>| length_of(tcx, typeck, expr).as_ref() == Some(place);
+            let (len_left, len_right) = (length(left), length(right));
+            let (left_value, right_value) = (int_literal(left), int_literal(right));
+            match op.node {
+                BinOpKind::Ne | BinOpKind::Gt if non_empty => {
+                    len_left && right_value == Some(0)
+                        || op.node == BinOpKind::Ne && len_right && left_value == Some(0)
+                }
+                BinOpKind::Lt if non_empty => len_right && left_value == Some(0),
+                BinOpKind::Ge if non_empty => len_left && right_value == Some(1),
+                BinOpKind::Eq if !non_empty => {
+                    len_left && right_value == Some(0) || len_right && left_value == Some(0)
+                }
+                BinOpKind::Lt if !non_empty => len_left && right_value == Some(1),
+                BinOpKind::Eq if non_empty => {
+                    end_of(left).as_ref() == Some(place) && is_some_call(tcx, typeck, right)
+                        || end_of(right).as_ref() == Some(place) && is_some_call(tcx, typeck, left)
+                }
+                _ => false,
+            }
+        }
+        ExprKind::MethodCall(_, receiver, _, _) => {
+            if non_empty {
+                calls(condition, OPTION_SOME) && end_of(receiver).as_ref() == Some(place)
+            } else {
+                method(condition, IS_EMPTY).as_ref() == Some(place)
+                    || calls(condition, &["core::option::Option::is_none"])
+                        && end_of(receiver).as_ref() == Some(place)
+            }
+        }
+        ExprKind::Let(let_expr) if non_empty => {
+            is_some_pattern(tcx, typeck, let_expr.pat)
+                && end_of(let_expr.init).as_ref() == Some(place)
+        }
+        ExprKind::Path(QPath::Resolved(None, path)) if hops == 0 => {
+            let Res::Local(local) = path.res else {
+                return None;
+            };
+            let init = immutable_let_init(tcx, local)?;
+            return emptiness_check(tcx, typeck, init, place, non_empty, hops + 1);
+        }
+        _ => false,
+    };
+    found.then_some(condition)
+}
+
+/// `Some(..)`.
+fn is_some_call(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> bool {
+    let ExprKind::Call(callee, [_]) = expr.kind else {
+        return false;
+    };
+    let ExprKind::Path(qpath) = &callee.kind else {
+        return false;
+    };
+    matches!(
+        typeck.qpath_res(qpath, callee.hir_id),
+        Res::Def(DefKind::Ctor(..), ctor) if tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionSome)
+    )
+}
+
+/// `Some(..)` as a pattern.
+fn is_some_pattern(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &rustc_hir::Pat<'_>) -> bool {
+    let PatKind::TupleStruct(qpath, [_], _) = pat.kind else {
+        return false;
+    };
+    matches!(
+        typeck.qpath_res(&qpath, pat.hir_id),
+        Res::Def(DefKind::Ctor(..), ctor) if tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionSome)
+    )
+}
+
+/// The initializer of an immutable local that a `let` statement binds by name.
+fn immutable_let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
+    let Node::Pat(binding) = tcx.hir_node(local) else {
+        return None;
+    };
+    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind else {
+        return None;
+    };
+    match tcx.parent_hir_node(binding.hir_id) {
+        Node::LetStmt(statement) => statement.init,
+        _ => None,
+    }
+}
+
 /// The search that `expr` evaluates to, following at most one more local.
 fn search_of<'tcx>(
     tcx: TyCtxt<'tcx>,
