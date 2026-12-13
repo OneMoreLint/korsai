@@ -62,6 +62,17 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 - `module-cycle` does not count a call from the module of a type into a method
   of that type written in a sibling module. This rule reports the `impl` of
   that method, so the two rules split the job.
+- An `impl` whose move would close a circle of modules is not reported: its
+  items use a module that, through the code that stays, uses the module of the
+  type. The block stays where it is because it needs that module. A method of
+  the type counts as code of the type's module, wherever it is written. For a
+  trait impl, the module of a trait in another package always closes a circle
+  of packages. The fix names only the module that closes no circle; when both
+  close one, the impl is not reported. When the block uses a type in one
+  `tangle` with its own type, the circle is the tangle itself, and the impl is
+  reported as before. This check counts references to types, and
+  `module-cycle` does not, so the check skips more moves than `module-cycle`
+  would report. A `use` line and the header of an `impl` count on neither side.
 - Moving the methods out as free functions over public fields is not seen by
   this rule. `accessor-beside-pub-field` and `field-leak` judge the fields.
 - Impls written by a macro, impls in tests, impls of traits from outside the

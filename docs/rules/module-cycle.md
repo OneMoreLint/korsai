@@ -57,3 +57,7 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
   cycles, for example `serde_json`'s `Value` with `Map` and its `de`/`ser`
   modules, or `jiff`'s civil date and time types.
 - Cycles caused only by items compiled under a disabled `cfg` are not seen.
+- A call from the module of a type into a method of that type written in a
+  sibling module does not count. `impl-away-from-type` reports that `impl`
+  instead, when moving it beside its type closes no circle of modules or when
+  the `impl` uses a type in one `tangle` with its own type.

@@ -2423,6 +2423,7 @@ fn impl_away_from_type() {
             ],
         ),
         case("impl_away_neg", None, &[]),
+        case("impl_away_cycle", None, &[]),
         case(
             "impl_away_evade",
             None,

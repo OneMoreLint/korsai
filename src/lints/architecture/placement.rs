@@ -1,16 +1,26 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::facts::{ItemId, ItemKind, Program, Wrapper};
+use crate::graph::Graph;
+use crate::lints::architecture::cycles::move_closes_circle;
 use crate::lints::report::{clickable, handwritten, item_display, item_location, legit, listed};
 use crate::lints::{Diagnostic, Lint};
 
-pub fn check(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
-    let mut diagnostics = impls_away(program, generated);
+pub fn check(
+    program: &Program,
+    graph: &Graph,
+    generated: impl Fn(&str) -> bool,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = impls_away(program, graph, generated);
     diagnostics.extend(accessors_beside_pub_fields(program));
     diagnostics
 }
 
-fn impls_away(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
+fn impls_away(
+    program: &Program,
+    graph: &Graph,
+    generated: impl Fn(&str) -> bool,
+) -> Vec<Diagnostic> {
     let local_traits: HashMap<ItemId, ItemId> = program
         .trait_impls
         .iter()
@@ -53,16 +63,81 @@ fn impls_away(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagno
         } else {
             None
         };
+        let in_block = |holder: ItemId| {
+            program.item(holder).is_some_and(|member| {
+                member.parent == Some(self_type)
+                    && member.owner == item.owner
+                    && member.kind != ItemKind::Impl
+                    && member.trait_impl == item.trait_impl
+                    && member
+                        .name
+                        .strip_prefix(item.name.as_str())
+                        .is_some_and(|rest| rest.starts_with("::"))
+                        == item.trait_impl
+            })
+        };
+        let tangled = tangled_with_type(program, graph, self_type, in_block);
+        let closes = |destination| !tangled && move_closes_circle(program, destination, in_block);
+        let trait_item = match trait_item {
+            None if closes(type_home) => continue,
+            None => None,
+            Some(trait_item) => {
+                let trait_home = program.item(trait_item).map(|trait_def| trait_def.owner);
+                match (
+                    closes(type_home),
+                    trait_home.is_none_or(|trait_home| {
+                        program.tree.package_of(trait_home) != program.tree.package_of(item.owner)
+                            || closes(trait_home)
+                    }),
+                ) {
+                    (true, true) => continue,
+                    (true, false) => Some((trait_item, Open::Trait)),
+                    (false, true) => Some((trait_item, Open::Type)),
+                    (false, false) => Some((trait_item, Open::Both)),
+                }
+            }
+        };
         diagnostics.extend(diagnostic(program, id, self_type, trait_item));
     }
     diagnostics
+}
+
+/// Whether the items of an `impl` block use a part of a type in one tangle with the block's own
+/// type. Such a block hides the tangle from `module-cycle`, so a circle on its move is no reason
+/// to keep it away from its type.
+fn tangled_with_type(
+    program: &Program,
+    graph: &Graph,
+    self_type: ItemId,
+    in_block: impl Fn(ItemId) -> bool,
+) -> bool {
+    let Some(own) = graph.thing_of(self_type) else {
+        return false;
+    };
+    let Some(tangle) = graph.tangle_of(own) else {
+        return false;
+    };
+    program
+        .references
+        .iter()
+        .filter(|reference| !reference.test && reference.holder.is_some_and(&in_block))
+        .filter_map(|reference| graph.thing_of(reference.item))
+        .any(|thing| thing != own && graph.tangle_of(thing) == Some(tangle))
+}
+
+/// The modules a trait `impl` can move into without closing a circle of modules.
+#[derive(Clone, Copy)]
+enum Open {
+    Both,
+    Type,
+    Trait,
 }
 
 fn diagnostic(
     program: &Program,
     impl_item: ItemId,
     self_type: ItemId,
-    trait_item: Option<ItemId>,
+    trait_item: Option<(ItemId, Open)>,
 ) -> Option<Diagnostic> {
     let tree = &program.tree;
     let item = program.item(impl_item)?;
@@ -96,7 +171,7 @@ fn diagnostic(
                 ),
             ),
         ),
-        Some(trait_item) => {
+        Some((trait_item, open)) => {
             evidence.push(format!("the trait is {}", defined(trait_item)?));
             let trait_def = program.item(trait_item)?;
             let trait_home_path = tree.display(trait_def.owner);
@@ -105,10 +180,20 @@ fn diagnostic(
                     "`{}` is written in `{here}`, a module of neither the type `{type_name}` nor the trait `{}`",
                     item.name, trait_def.name
                 ),
-                format!(
-                    "move `{}` into `{type_home_path}` beside `{type_name}`, or into `{trait_home_path}` beside `{}`",
-                    item.name, trait_def.name
-                ),
+                match open {
+                    Open::Type => format!(
+                        "move `{}` into `{type_home_path}` beside `{type_name}`; the module of the trait `{}` would close a circle of modules",
+                        item.name, trait_def.name
+                    ),
+                    Open::Trait => format!(
+                        "move `{}` into `{trait_home_path}` beside `{}`; the module of the type `{type_name}` would close a circle of modules",
+                        item.name, trait_def.name
+                    ),
+                    Open::Both => format!(
+                        "move `{}` into `{type_home_path}` beside `{type_name}`, or into `{trait_home_path}` beside `{}`",
+                        item.name, trait_def.name
+                    ),
+                },
                 legit(
                     Lint::ImplAwayFromType,
                     &format!(

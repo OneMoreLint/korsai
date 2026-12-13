@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::facts::{ItemId, ItemKind, NodeId, NodeKind, Program, Tree};
+use crate::facts::{ItemId, ItemKind, NodeId, NodeKind, Program, Reference, Tree};
 use crate::graph::circles;
 use crate::lints::report::{Tie, circle_report, counted, legit, listed};
 use crate::lints::{Diagnostic, Lint};
@@ -71,6 +71,88 @@ fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) ->
     parent.kind == ItemKind::Type
         && program.tree.is_within(parent.owner, user)
         && program.tree.package_of(parent.owner) == program.tree.package_of(user)
+}
+
+/// Whether moving the items of an `impl` block into `destination` closes a circle of sibling
+/// modules: a module that the items use reaches `destination` through the code that stays. A
+/// reference outside an item, such as a `use` line or the header of an `impl`, counts on neither
+/// side. An inherent method counts as code of its type's module, wherever it is written.
+pub(super) fn move_closes_circle(
+    program: &Program,
+    destination: NodeId,
+    in_block: impl Fn(ItemId) -> bool,
+) -> bool {
+    let tree = &program.tree;
+    let structural = |reference: &&Reference| {
+        !reference.test
+            && !reference.foreign_macro
+            && reference.holder.is_some()
+            && program
+                .item(reference.item)
+                .is_some_and(|item| !item.is_test() && item.kind != ItemKind::Impl)
+    };
+    let reached: BTreeSet<NodeId> = program
+        .references
+        .iter()
+        .filter(structural)
+        .filter(|reference| reference.holder.is_some_and(&in_block))
+        .filter_map(|reference| home(program, reference.item))
+        .collect();
+    let mut tried = BTreeSet::new();
+    for module in reached {
+        let Some((parent, target, start)) = siblings(tree, destination, module) else {
+            continue;
+        };
+        if !tried.insert((parent, start)) {
+            continue;
+        }
+        let mut edges: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+        for reference in program
+            .references
+            .iter()
+            .filter(structural)
+            .filter(|reference| !reference.holder.is_some_and(&in_block))
+        {
+            let (Some(from), Some(to)) = (
+                reference.holder.and_then(|holder| home(program, holder)),
+                home(program, reference.item),
+            ) else {
+                continue;
+            };
+            if let Some((common, from, to)) = siblings(tree, from, to)
+                && common == parent
+            {
+                edges.entry(from).or_default().insert(to);
+            }
+        }
+        let mut seen = BTreeSet::from([start]);
+        let mut queue = vec![start];
+        while let Some(at) = queue.pop() {
+            if at == target {
+                return true;
+            }
+            for &next in edges.get(&at).into_iter().flatten() {
+                if seen.insert(next) {
+                    queue.push(next);
+                }
+            }
+        }
+    }
+    false
+}
+
+fn home(program: &Program, item_id: ItemId) -> Option<NodeId> {
+    let item = program.item(item_id)?;
+    let type_home = item
+        .parent
+        .and_then(|parent| program.item(parent))
+        .filter(|parent| {
+            item.kind == ItemKind::Function
+                && !item.trait_impl
+                && parent.kind == ItemKind::Type
+                && program.tree.package_of(parent.owner) == program.tree.package_of(item.owner)
+        });
+    Some(type_home.map_or(item.owner, |parent| parent.owner))
 }
 
 fn siblings(tree: &Tree, a: NodeId, b: NodeId) -> Option<(NodeId, NodeId, NodeId)> {

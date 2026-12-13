@@ -28,7 +28,7 @@ pub fn check(
     diagnostics.extend(leaks::check(program, graph));
     diagnostics.extend(layout::check(program));
     diagnostics.extend(passthrough::check(program));
-    diagnostics.extend(placement::check(program, generated));
+    diagnostics.extend(placement::check(program, graph, generated));
     diagnostics.extend(reexports::check(program, &options.shim_reexport));
     diagnostics.extend(visibility::check(program));
     diagnostics.extend(deps::check(program));
