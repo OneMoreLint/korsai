@@ -29,6 +29,12 @@ of `pub fn parse(..) -> Result<u8, Error>` need a name for `Error`. That
 re-export is not reported, as long as callers do not also import the item
 from its own crate.
 
+A `pub type` that applies generic or const arguments (`pub type DimWorld =
+World<Dim>`) defines a new type shape and is not reported; only an alias whose
+right side is a bare path counts. An item that is `#[doc(hidden)]`, or whose
+name or module name starts with `__`, is macro support that callers never
+import by hand and is not reported.
+
 ## Example
 
 From a run on the rule's test fixture:

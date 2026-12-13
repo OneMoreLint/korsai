@@ -12,6 +12,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Fixed
 
+- `shim-reexport` skips a `pub type` alias that applies generic or const arguments (it names a new type shape, not a rename), and an item that is `#[doc(hidden)]` or has a name or an enclosing module name that starts with `__` (macro support). A bare path alias and a `pub use` are still reported. The facts format changed (`WIRE_VERSION` 19).
 - `test-only-api` reports a `#[cfg(test)]` item only when the crate exports it. An item that is `pub` in a private module, or `pub(crate)` (a method or field of a type of the crate, or a free fixture), is white-box access for the unit tests of the crate and is no longer reported.
 
 ## [0.6.0] - 2026-12-13

@@ -13,7 +13,7 @@ use rustc_hir::{
     VariantData,
 };
 use rustc_middle::ty::{self, GenericArgKind, TyCtxt};
-use rustc_span::{ExpnKind, Ident, MacroKind, Span, kw, sym};
+use rustc_span::{ExpnKind, Ident, MacroKind, Span, Symbol, kw, sym};
 
 use korsai::wire::{
     CanonicalKey, CrateFacts, RawCrateAllow, RawImportPath, RawItem, RawReexport, RawTraitImpl,
@@ -166,7 +166,10 @@ impl Definitions<'_> {
         let Some(target_package) = cx.keys.package_for_def(target_did) else {
             return;
         };
-        if target_package == current || !cx.tcx.visibility(def_id).is_public() {
+        if target_package == current
+            || !cx.tcx.visibility(def_id).is_public()
+            || is_macro_support(cx.tcx, def_id, name.map(|ident| ident.name))
+        {
             return;
         }
         let alias = match (name, &target) {
@@ -323,13 +326,19 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             .type_of(local_did)
             .instantiate_identity()
             .skip_normalization();
-        let ty::Adt(adt, _) = ty.kind() else {
+        let ty::Adt(adt, args) = ty.kind() else {
             return;
         };
+        if !args.is_empty() {
+            return;
+        }
         let Some(target_package) = self.keys.package_for_def(adt.did()) else {
             return;
         };
-        if target_package == key.package || !self.tcx.visibility(local_did).is_public() {
+        if target_package == key.package
+            || !self.tcx.visibility(local_did).is_public()
+            || is_macro_support(self.tcx, local_did, Some(Symbol::intern(&key.name)))
+        {
             return;
         }
         let (file, line, column) = self.sites.definition(written.name);
@@ -583,6 +592,21 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             _ => None,
         };
     }
+}
+
+/// A name that only macro output writes: `#[doc(hidden)]`, or `__`-prefixed, on the item or on
+/// a module around it.
+fn is_macro_support(tcx: TyCtxt<'_>, local_did: LocalDefId, name: Option<Symbol>) -> bool {
+    let hidden_name = |name: &str| name.starts_with("__");
+    name.is_some_and(|name| hidden_name(name.as_str()))
+        || std::iter::successors(Some(local_did.to_def_id()), |&did| tcx.opt_parent(did)).any(
+            |did| {
+                tcx.is_doc_hidden(did)
+                    || tcx
+                        .opt_item_name(did)
+                        .is_some_and(|name| hidden_name(name.as_str()))
+            },
+        )
 }
 
 fn visibility(tcx: TyCtxt<'_>, local_did: LocalDefId) -> WireVis {

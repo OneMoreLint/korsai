@@ -18,3 +18,9 @@ impl Compression {
 pub struct Error {
     pub line: u32,
 }
+
+pub struct Boxed<T>(pub T);
+
+pub struct Hidden;
+
+pub struct Support;
