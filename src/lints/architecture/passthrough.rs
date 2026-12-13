@@ -26,7 +26,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             .file
             .as_deref()
             .is_some_and(|file| generated.contains(file));
-        if function.visible && !in_generated {
+        if function.visible && !function.constructor && !in_generated {
             layers.entry(&function.layer).or_default().push(function);
         }
     }

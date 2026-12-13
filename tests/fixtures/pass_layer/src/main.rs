@@ -1,5 +1,6 @@
 mod adapters;
 mod api;
+mod locked;
 mod orders;
 mod repo;
 mod service;
@@ -18,4 +19,5 @@ fn main() {
     let _ = orders.put(orders::Order { id: 2 });
     let _ = orders.remove(2);
     adapters::exercise();
+    locked::exercise();
 }

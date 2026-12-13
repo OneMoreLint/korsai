@@ -557,6 +557,8 @@ pub struct RawLayerFn {
     pub visible: bool,
     /// Reachable from the crate's public API.
     pub exported: bool,
+    /// An associated function without `self` that returns `Self` (or `Result`/`Option` of it).
+    pub constructor: bool,
     /// The workspace function its body only forwards to, with that function's layer.
     pub target: Option<(CanonicalKey, WireLayer)>,
     pub file: Option<String>,

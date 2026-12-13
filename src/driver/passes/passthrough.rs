@@ -25,6 +25,24 @@ use korsai::wire::{
 use crate::errors;
 use crate::files::{file_name_to_path, relative_path};
 use crate::keys::KeyBuilder;
+use crate::paths;
+
+/// Lock methods whose guard a forwarder may call through: `self.repo.lock().await.get(id)`.
+const LOCKS: [&str; 13] = [
+    "std::sync::Mutex::lock",
+    "std::sync::RwLock::read",
+    "std::sync::RwLock::write",
+    "tokio::sync::Mutex::lock",
+    "tokio::sync::RwLock::read",
+    "tokio::sync::RwLock::write",
+    "lock_api::Mutex::lock",
+    "lock_api::RwLock::read",
+    "lock_api::RwLock::write",
+    "futures_util::lock::Mutex::lock",
+    "async_lock::Mutex::lock",
+    "async_lock::RwLock::read",
+    "async_lock::RwLock::write",
+];
 
 /// Adds this unit's layer functions and their types to `facts` (production units only).
 pub fn extract(
@@ -92,6 +110,7 @@ pub fn extract(
             layer,
             visible: visible(tcx, owner),
             exported: tcx.effective_visibilities(()).is_reachable(owner),
+            constructor: adt.is_some_and(|adt| is_constructor(tcx, owner, adt)),
             target,
             file,
             line,
@@ -160,6 +179,35 @@ fn target_layer(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, callee: DefId) -> Op
             }
         }
         _ => None,
+    }
+}
+
+/// An associated function without `self` that returns `Self`, `Result<Self, _>` or
+/// `Option<Self>`: it builds the layer rather than forwarding through it.
+fn is_constructor(tcx: TyCtxt<'_>, owner: LocalDefId, adt: DefId) -> bool {
+    if tcx.associated_item(owner.to_def_id()).is_method() {
+        return false;
+    }
+    let sig = tcx
+        .fn_sig(owner)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder();
+    let mut output = sig.output();
+    loop {
+        let ty::Adt(def, args) = output.kind() else {
+            return false;
+        };
+        if def.did() == adt {
+            return true;
+        }
+        let wrapper = [rustc_span::sym::Result, rustc_span::sym::Option]
+            .into_iter()
+            .any(|name| tcx.is_diagnostic_item(name, def.did()));
+        match args.types().next() {
+            Some(inner) if wrapper => output = inner,
+            _ => return false,
+        }
     }
 }
 
@@ -345,6 +393,7 @@ impl<'tcx> Reader<'_, 'tcx> {
     fn callee(&self, call: &'tcx Expr<'tcx>) -> Option<DefId> {
         match call.kind {
             ExprKind::MethodCall(_, receiver, args, _) => {
+                let receiver = self.peel_guard(receiver);
                 if !self.is_self_path(receiver) && !self.is_param(receiver) {
                     return None;
                 }
@@ -369,10 +418,40 @@ impl<'tcx> Reader<'_, 'tcx> {
         }
     }
 
-    /// An argument that hands on a parameter, `self` or a field of `self` unchanged.
+    /// The lock a receiver goes through, peeled: `self.repo.lock().await`,
+    /// `self.repo.read().unwrap()` and `self.repo.write().expect("..")` give `self.repo`.
+    fn peel_guard(&self, receiver: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
+        let mut expr = peel_drop_temps(receiver);
+        loop {
+            if let Some(inner) = peel_try_or_await(expr) {
+                expr = peel_drop_temps(inner);
+                continue;
+            }
+            match expr.kind {
+                ExprKind::MethodCall(_, inner, args, _)
+                    if args.len() <= 1 && self.is_std_method(expr, &["unwrap", "expect"]) =>
+                {
+                    expr = peel_drop_temps(inner);
+                }
+                ExprKind::MethodCall(_, lock, [], _) if self.is_lock(expr) => return lock,
+                _ => return receiver,
+            }
+        }
+    }
+
+    fn is_lock(&self, call: &Expr<'_>) -> bool {
+        self.typeck
+            .type_dependent_def_id(call.hir_id)
+            .is_some_and(|did| paths::lookup(self.tcx, did, &LOCKS, |path| path).is_some())
+    }
+
+    /// An argument that hands on a parameter, `self`, or a field of either unchanged.
     fn is_passed(&self, expr: &'tcx Expr<'tcx>) -> bool {
-        let expr = self.peel_arg(expr);
-        self.is_param(expr) || self.is_self_path(expr)
+        let mut expr = self.peel_arg(expr);
+        while let ExprKind::Field(base, _) = expr.kind {
+            expr = self.peel_arg(base);
+        }
+        self.is_param(expr) || single_name(expr) == Some("self")
     }
 
     fn peel_arg(&self, mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {

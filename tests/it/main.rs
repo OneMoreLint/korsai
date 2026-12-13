@@ -243,12 +243,16 @@ fn only(fixture: &str, variant: Option<&str>, rule: korsai::Lint) -> BTreeSet<St
 fn pass_through_layer() {
     let rule = korsai::Lint::PassThroughLayer;
     // Sync service over a repository, async service over a trait store, a module of free
-    // functions over the service; silent for a `Deref` adapter, a newtype exposing a subset, a
+    // functions over the service, services that forward through a lock, beside constructors or
+    // with a request's field; silent for a `Deref` adapter, a newtype exposing a subset, a
     // layer that does work, a tiny one, private forwarders and trait impls.
     assert_eq!(
         only("pass_layer", None, rule),
         BTreeSet::from([
             "pass-through-layer shop::api".to_owned(),
+            "pass-through-layer shop::locked::BuiltService".to_owned(),
+            "pass-through-layer shop::locked::LockedService".to_owned(),
+            "pass-through-layer shop::locked::RequestService".to_owned(),
             "pass-through-layer shop::orders::OrderService".to_owned(),
             "pass-through-layer shop::service::UserService".to_owned(),
         ])
@@ -1760,4 +1764,22 @@ fn inert_config_field_output_handlers_and_registries() {
         BTreeSet::from(["inert-config-field settings::Settings::max_connections".to_owned()])
     );
     assert_eq!(only("inert_library", Some("registry"), rule), BTreeSet::new());
+}
+
+#[test]
+fn pass_through_layer_leaves_constructors_out_of_the_count() {
+    let found: Vec<korsai::Diagnostic> = run(&Configuration {
+        root: workspace("pass_layer", None),
+        only: vec![korsai::Lint::PassThroughLayer],
+        ..Configuration::default()
+    })
+    .unwrap();
+    let built = found
+        .iter()
+        .find(|diagnostic| diagnostic.key == "shop::locked::BuiltService")
+        .unwrap();
+    assert_eq!(
+        built.notes[0],
+        "3 of its 4 public functions only forward to `shop::repo::UserRepository`, passing their arguments unchanged"
+    );
 }
