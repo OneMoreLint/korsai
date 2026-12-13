@@ -985,3 +985,47 @@ fn ident_facts_are_byte_identical_across_clean_runs() {
     assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>());
     assert!(differing.is_empty(), "facts differ between runs: {differing:?}");
 }
+
+#[test]
+fn ident_crate_root_allow_is_reported_once_at_the_attribute() {
+    // A bare crate-root `#![allow(dead_code)]` / `#![allow(unused)]` keeps the items out of
+    // `unwired-code` one by one, but is reported once at the attribute when it hides any
+    // production-unreferenced item. A reason, `cfg_attr`, or a non-root module-level allow stays
+    // silent, and a bare root allow that hides nothing is not reported.
+    let configuration = Configuration {
+        root: workspace("ident_crate_allow", None),
+        ..Configuration::default()
+    };
+    let diagnostics = run(&configuration).unwrap();
+    let found: BTreeSet<String> = diagnostics
+        .iter()
+        .map(|diagnostic| format!("{} {}", diagnostic.lint.name(), diagnostic.key))
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "unwired-code bare/src/lib.rs#![allow(dead_code)]".to_owned(),
+            "unwired-code tool/src/main.rs#![allow(dead_code)]".to_owned(),
+        ])
+    );
+    let bare = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.key.starts_with("bare/"))
+        .unwrap();
+    assert_eq!(
+        bare.message,
+        "crate-level `#![allow(dead_code)]` without a reason hides 12 unreferenced items"
+    );
+    let location = bare.location.as_ref().unwrap();
+    assert_eq!((location.file.as_str(), location.line), ("bare/src/lib.rs", 1));
+    let hidden: Vec<&String> = bare.notes.iter().filter(|note| note.starts_with("hidden: ")).collect();
+    assert_eq!(hidden.len(), 10);
+    assert_eq!(hidden[0], "hidden: `bare::dead_00`");
+    assert!(bare.notes.contains(&"and 2 more".to_owned()));
+    assert!(!bare.notes.iter().any(|note| note.contains("module_level")));
+    let tool = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.key.starts_with("tool/"))
+        .unwrap();
+    assert_eq!(tool.notes[0], "hidden: `tool::leftover`");
+}

@@ -10,7 +10,7 @@ use rustc_lint_defs::Level;
 use rustc_lint_defs::builtin::DEAD_CODE;
 use rustc_middle::lint::LintLevelSource;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt, TypeckResults};
-use rustc_span::{ExpnKind, MacroKind, Span, sym};
+use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 use rustc_structures::CrateType;
 
 pub fn is_proc_macro_crate(tcx: TyCtxt<'_>) -> bool {
@@ -30,7 +30,19 @@ pub fn has_unjustified_allow_dead_code(tcx: TyCtxt<'_>, local_did: LocalDefId) -
 }
 
 pub fn has_justified_allow_dead_code(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
-    dead_code_suppression(tcx, local_did) == DeadCodeSuppression::Justified
+    matches!(
+        dead_code_suppression(tcx, local_did),
+        DeadCodeSuppression::Justified | DeadCodeSuppression::CrateRoot { .. }
+    )
+}
+
+/// The crate-root `#![allow(..)]` without a reason that silences `dead_code` at this item, as the
+/// attribute's span and the lint name it allows (`dead_code`, `unused`, `warnings`).
+pub fn crate_root_dead_code_allow(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Option<(Span, String)> {
+    match dead_code_suppression(tcx, local_did) {
+        DeadCodeSuppression::CrateRoot { span, lint } => Some((span, lint.as_str().to_owned())),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,8 +53,11 @@ enum DeadCodeSuppression {
     /// itself or on an enclosing impl, trait or type, with no reason.
     Bare,
     /// Allowed with a `reason`, through `cfg_attr(..)`, on a `#[cfg(..)]`-gated item, at module
-    /// or crate level, or on the command line.
+    /// level, or on the command line.
     Justified,
+    /// A bare crate-root `#![allow(dead_code)]` (no reason, not through `cfg_attr`): the item is
+    /// not reported on its own, the attribute is reported once for all the items it hides.
+    CrateRoot { span: Span, lint: Symbol },
 }
 
 /// Classifies the effective `dead_code` level at an item, the way the compiler resolves it.
@@ -52,10 +67,10 @@ fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCodeSupp
     if !matches!(spec.level(), Level::Allow | Level::Expect) {
         return DeadCodeSuppression::None;
     }
-    let (span, reason) = match spec.src {
+    let (span, reason, lint) = match spec.src {
         LintLevelSource::Default => return DeadCodeSuppression::None,
         LintLevelSource::CommandLine(..) => return DeadCodeSuppression::Justified,
-        LintLevelSource::Node { span, reason, .. } => (span, reason),
+        LintLevelSource::Node { span, reason, name } => (span, reason, name.name),
     };
     if reason.is_some() {
         return DeadCodeSuppression::Justified;
@@ -68,9 +83,10 @@ fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCodeSupp
         return DeadCodeSuppression::Justified;
     };
     let attrs = tcx.hir_attrs(holder);
+    let crate_root = matches!(tcx.hir_node(holder), Node::Crate(_));
     let module_level = matches!(
         tcx.hir_node(holder),
-        Node::Crate(_) | Node::Item(Item { kind: ItemKind::Mod(..), .. })
+        Node::Item(Item { kind: ItemKind::Mod(..), .. })
     );
     let from_cfg_attr = attrs.iter().any(|attr| match attr {
         Attribute::Parsed(AttributeKind::CfgAttrTrace(traces)) => {
@@ -78,7 +94,13 @@ fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCodeSupp
         }
         _ => false,
     });
-    if module_level || from_cfg_attr || (holder == hir_id && has_cfg_attr(attrs)) {
+    if crate_root && !from_cfg_attr {
+        DeadCodeSuppression::CrateRoot { span, lint }
+    } else if crate_root
+        || module_level
+        || from_cfg_attr
+        || (holder == hir_id && has_cfg_attr(attrs))
+    {
         DeadCodeSuppression::Justified
     } else {
         DeadCodeSuppression::Bare

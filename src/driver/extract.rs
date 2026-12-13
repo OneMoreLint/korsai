@@ -14,8 +14,8 @@ use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::{
-    CanonicalKey, CrateFacts, RawAccessor, RawBlockingCall, RawClock, RawFile, RawForwarder,
-    RawItem, RawModule, RawRef, RawSwallowedError, RawTraitImpl, RawTraitInfo, Role, TargetInfo,
+    CanonicalKey, CrateFacts, RawAccessor, RawBlockingCall, RawClock, RawCrateAllow, RawFile,
+    RawForwarder, RawItem, RawModule, RawRef, RawSwallowedError, RawTraitImpl, RawTraitInfo, Role, TargetInfo,
     WireAccess, WireFieldFacts, WireItemKind, WorkspacePlan,
 };
 
@@ -411,6 +411,7 @@ fn base_raw_item(
         from_macro,
         is_cli_dto: false,
         field: None,
+        crate_allow: None,
         key,
     }
 }
@@ -435,6 +436,7 @@ fn collect_item<'tcx>(
     let exported = tcx.effective_visibilities(()).is_reachable(local_did);
     let allow_dead_code = errors::has_unjustified_allow_dead_code(tcx, local_did);
     let dead_code_justified = errors::has_justified_allow_dead_code(tcx, local_did);
+    let crate_allow = crate_allow(tcx, ws_root, local_did);
     let is_cli_dto = cli_dto_types.contains(&def_id);
     let vis_is_public = tcx.visibility(local_did).is_public();
     let from_macro = is_non_include_macro(item.span);
@@ -447,6 +449,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Type;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 raw.is_entry_or_ffi = errors::is_entry_or_ffi(tcx, local_did, false, &key.name, item.span);
                 raw.is_cli_dto = is_cli_dto;
                 push_item(items, item_parents, raw);
@@ -459,6 +462,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Type;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 raw.is_entry_or_ffi = errors::is_entry_or_ffi(tcx, local_did, false, &key.name, item.span);
                 raw.is_cli_dto = is_cli_dto;
                 push_item(items, item_parents, raw);
@@ -486,6 +490,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Type;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 push_item(items, item_parents, raw);
                 for ti_ref in *trait_items {
                     let ti = tcx.hir_trait_item(*ti_ref);
@@ -503,6 +508,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Type;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 push_item(items, item_parents, raw);
             }
         }
@@ -513,6 +519,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Constant;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 raw.is_entry_or_ffi = ffi;
                 push_item(items, item_parents, raw);
             }
@@ -530,6 +537,7 @@ fn collect_item<'tcx>(
                 raw.own_test = own_test;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 raw.is_entry_or_ffi = ffi;
                 raw.is_async = is_async;
                 raw.stringly_error = !own_test
@@ -554,6 +562,16 @@ fn collect_item<'tcx>(
         }
         _ => {}
     }
+}
+
+fn crate_allow(tcx: TyCtxt<'_>, ws_root: &Path, local_did: LocalDefId) -> Option<RawCrateAllow> {
+    let (attr_span, allowed) = errors::crate_root_dead_code_allow(tcx, local_did)?;
+    let (file, line) = span_location(tcx, ws_root, attr_span);
+    Some(RawCrateAllow {
+        file,
+        line,
+        lint: allowed,
+    })
 }
 
 fn push_item(
@@ -606,6 +624,7 @@ fn collect_fields<'tcx>(
                     from_macro: is_non_include_macro(field.span),
                     is_cli_dto: false,
                     field: Some(WireFieldFacts { shape, may_escape }),
+                    crate_allow: None,
                     key: field_key,
                 },
             );
@@ -655,6 +674,7 @@ fn collect_impl<'tcx>(
             from_macro: impl_from_macro,
             is_cli_dto: false,
             field: None,
+            crate_allow: None,
             key: impl_key.clone(),
         },
     );
@@ -713,6 +733,7 @@ fn collect_impl<'tcx>(
                 from_macro,
                 is_cli_dto: false,
                 field: None,
+                crate_allow: crate_allow(tcx, ws_root, ii_local),
                 key: ii_key,
             },
         );

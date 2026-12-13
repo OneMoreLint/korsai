@@ -1,0 +1,3 @@
+[workspace]
+members = ["bare", "reasoned", "gated", "clean", "tool"]
+resolver = "2"

@@ -1,5 +1,6 @@
 mod blocking;
 mod clocks;
+mod crate_allow;
 mod cycles;
 mod errors;
 mod layout;
@@ -26,6 +27,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(blocking::check(program));
     diagnostics.extend(traits::check(program));
     diagnostics.extend(unwired::check(program));
+    diagnostics.extend(crate_allow::check(program));
     diagnostics.sort_by(|a, b| {
         a.lint
             .cmp(&b.lint)

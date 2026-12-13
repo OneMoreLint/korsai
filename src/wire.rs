@@ -143,6 +143,17 @@ pub struct RawItem {
     #[serde(default)]
     pub is_cli_dto: bool,
     pub field: Option<WireFieldFacts>,
+    /// The bare crate-root `#![allow(dead_code)]` that silences this item, if any.
+    #[serde(default)]
+    pub crate_allow: Option<RawCrateAllow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RawCrateAllow {
+    pub file: Option<String>,
+    pub line: u32,
+    /// Lint name the attribute allows: `dead_code`, `unused` or `warnings`.
+    pub lint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

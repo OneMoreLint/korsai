@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use super::program::{
-    BlockingCall, ClockUse, FieldFacts, File, FileId, Gate, Item, ItemId, ItemKind, Program,
-    Reference, Shape, SwallowedError, TraitImpl, TraitInfo, Wrapper,
+    BlockingCall, ClockUse, CrateAllow, FieldFacts, File, FileId, Gate, Item, ItemId, ItemKind,
+    Program, Reference, Shape, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
-    CanonicalKey, CrateFacts, RawAccessor, RawForwarder, Role, WireAccess, WireFieldFacts,
-    WireItemKind, WireShape, intern_clock_call,
+    CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawItem, Role, WireAccess,
+    WireFieldFacts, WireItemKind, WireShape, intern_clock_call,
 };
 
 type RefDedupKey = (
@@ -322,6 +322,9 @@ fn merge_items(
                     entry.stringly_error |= item.stringly_error;
                     entry.from_macro |= item.from_macro;
                     entry.is_cli_dto |= item.is_cli_dto;
+                    if entry.crate_allow.is_none() {
+                        entry.crate_allow = intern_crate_allow(&mut program.crate_allows, item);
+                    }
                     if let (Some(dst), Some(src)) = (entry.field.as_mut(), item.field) {
                         dst.may_escape |= src.may_escape;
                     }
@@ -353,6 +356,7 @@ fn merge_items(
                 is_cli_dto: item.is_cli_dto,
                 gate: Gate::Production,
                 field: item.field.map(convert_field_facts),
+                crate_allow: intern_crate_allow(&mut program.crate_allows, item),
             });
             key_to_id.insert(item.key.clone(), id);
             raw_parents.push(item.parent.clone());
@@ -376,6 +380,19 @@ fn merge_items(
         &own_test_map,
     );
     key_to_id
+}
+
+fn intern_crate_allow(allows: &mut Vec<CrateAllow>, item: &RawItem) -> Option<usize> {
+    let raw = item.crate_allow.as_ref()?;
+    let allow = CrateAllow {
+        file: raw.file.clone(),
+        line: raw.line,
+        lint: raw.lint.clone(),
+    };
+    Some(allows.iter().position(|known| *known == allow).unwrap_or_else(|| {
+        allows.push(allow);
+        allows.len() - 1
+    }))
 }
 
 fn settle_item_gates(
