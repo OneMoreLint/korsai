@@ -1204,7 +1204,11 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
         let def_id = local_did.to_def_id();
         let prev = self.context.clone();
         let item_key = self.keys.key_for_def(def_id);
-        self.context.holder.clone_from(&item_key);
+        // Members of an impl nested in a function body have no key: their uses belong to
+        // the enclosing function.
+        if item_key.is_some() {
+            self.context.holder.clone_from(&item_key);
+        }
 
         intravisit::walk_generics(self, ii.generics);
         match &ii.kind {
