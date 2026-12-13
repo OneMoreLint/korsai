@@ -6,6 +6,19 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Intel macOS (`x86_64-apple-darwin`) release bundles, built on `macos-15-intel`, and the matching `on_intel` block in the Homebrew formula.
+- `cargo-korsai` link in release bundles (`bin/cargo-korsai`), in `install.sh` (next to `korsai` in `KORSAI_BIN_DIR`) and in the Homebrew formula, so `cargo korsai` works after a standalone install.
+- `install.sh` falls back to `wget` when `curl` is missing, prints the installed `korsai --version`, and accepts `KORSAI_RELEASES_URL` to install from a mirror.
+- Reproducible corpus harness (`scripts/corpus/`): commit-pinned gold and slop manifest, per-rule counts with KLOC normalization, a labeling sheet, per-rule precision with 95% Wilson intervals, and a nightly `corpus` workflow. Method in `docs/benchmarks.md`.
+
+### Changed
+
+- Linux release bundles are built in `manylinux_2_28` and require glibc 2.28 or newer (Debian 10+, Ubuntu 20.04+, RHEL 8+). Release CI fails if any bundled binary needs a newer `GLIBC_*` symbol and smoke-tests the bundles on AlmaLinux 8, Debian 11/12 and Ubuntu 20.04/22.04.
+- `install.sh` resolves the latest release from the `releases/latest` redirect instead of the rate-limited GitHub API, and only replaces a `KORSAI_HOME` that is empty or holds an earlier korsai install (marked with `.korsai-install`); any other directory is left untouched and the install aborts.
+- README benchmark numbers from 0.1.0 are withdrawn pending re-measurement with the new harness: they reported finding counts as precision and were not normalized per KLOC.
+
 ### Fixed
 
 - `field-leak`: respect Rust's module-scoped privacy for strictly private fields accessed by sibling peers inside the declaring module, treat read-only `&self -> &T` accessors without interior mutability as benign inspection, and classify pure scalar observer methods (`len`, `is_empty`, `capacity`, `contains`, `contains_key`, `is_some`, `is_none`, `is_ok`, `is_err`, `count`) as read-only.
@@ -17,6 +30,9 @@ All notable changes to `korsai` are documented here. The format follows
 - `unwired-code`: skip test-only warnings on transitive `[dev-dependencies]`-only test-support / fixture workspace crates unless suppressed with bare `#[allow(dead_code)]`.
 - Automatically override unstable `codegen-backend` (e.g. Cranelift in Bevy workspaces) with `CARGO_PROFILE_DEV_CODEGEN_BACKEND=llvm` during `cargo check` so workspaces using custom dev codegen backends analyze out of the box.
 - Add `preserve_rpath` to the generated Homebrew formula so macOS installs do not fail Mach-O dylib ID relocation on bundled `rustc` libraries.
+- Linux bundles built on the CI runner's glibc 2.39 could fail to start on older distributions such as Debian 11/12, Ubuntu 20.04/22.04 and RHEL 8 (`version GLIBC_2.3x not found`).
+- `install.sh` on Intel Macs now fails with an explicit message when a release has no Intel bundle instead of a bare 404.
+- `korsai-driver` in release bundles no longer embeds the build machine's sysroot path; `scripts/package-bundle.sh` now fails on any embedded sysroot path or absolute rpath and prints the bundle size.
 
 ## [0.1.0] - 2026-12-13
 

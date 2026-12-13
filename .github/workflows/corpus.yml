@@ -1,0 +1,75 @@
+name: Corpus
+
+# Runs the corpus harness (scripts/corpus/corpus.py, method in docs/benchmarks.md) on a
+# small pinned subset every night, and on any subset by hand. The tables are uploaded as
+# an artifact; nothing is committed. Precision still needs human labels.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      subset:
+        description: "Manifest subset column to run (empty runs every row: slow)"
+        required: false
+        default: nightly
+        type: string
+      only:
+        description: "Comma-separated manifest names (overrides subset)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corpus
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  measure:
+    name: Measure corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install pinned nightly toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build korsai
+        run: cargo build --release --locked --bins
+
+      - name: Cache corpus checkouts
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/korsai-corpus
+          key: corpus-${{ hashFiles('scripts/corpus/manifest.csv') }}
+          restore-keys: corpus-
+
+      - name: Run the harness
+        env:
+          SUBSET: ${{ github.event_name == 'schedule' && 'nightly' || inputs.subset }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          args=(run --korsai target/release/korsai --out corpus-out)
+          if [ -n "${ONLY}" ]; then
+            args+=(--only "${ONLY}")
+          elif [ -n "${SUBSET}" ]; then
+            args+=(--subset "${SUBSET}")
+          fi
+          python3 scripts/corpus/corpus.py "${args[@]}" | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload tables
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: corpus-${{ github.run_id }}
+          path: corpus-out
+          if-no-files-found: warn
+          retention-days: 30

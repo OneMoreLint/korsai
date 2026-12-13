@@ -112,7 +112,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Shellcheck
-        run: shellcheck install.sh scripts/*.sh scripts/corpus/*.sh .github/scripts/*.sh
+        run: shellcheck install.sh scripts/*.sh .github/scripts/*.sh
 
       # ubuntu runners ship wget next to curl, so the wget fallback case runs here.
       - name: install.sh against a fake release server, under dash
