@@ -1,12 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
+pub use crate::wire::{
+    BoolArgVia, RawCrateAllow as CrateAllow, ReexportKind, WireFieldFacts as FieldFacts,
+    WireItemKind as ItemKind, WireVis as Visibility,
+};
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawLayerFn, RawLayerType, TargetKind, WireLayer,
-};
-pub use crate::wire::{
-    RawCrateAllow as CrateAllow, ReexportKind, WireFieldFacts as FieldFacts,
-    WireItemKind as ItemKind, WireVis as Visibility,
 };
 
 #[derive(Debug, Default)]
@@ -32,6 +32,8 @@ pub struct Program {
     pub source_erasures: Vec<SourceErasure>,
     pub detached_tasks: Vec<DetachedTask>,
     pub stub_fns: Vec<StubFn>,
+    /// Production calls passing a `bool` written in the code to a workspace function.
+    pub bool_args: Vec<BoolArg>,
     /// Fields filled in by a derived `Deserialize` or clap parser, by field key.
     pub config_fields: Vec<ConfigField>,
     /// Reads of workspace fields outside derive-generated code, by field key.
@@ -303,6 +305,19 @@ pub struct StubFn {
     pub unused: Vec<String>,
     pub marker: String,
     pub trait_impl: bool,
+}
+
+#[derive(Debug)]
+pub struct BoolArg {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub callee: ItemId,
+    /// Index of the parameter in the callee's signature, `self` included.
+    pub param_index: u32,
+    pub param_name: String,
+    pub code: String,
+    pub via: BoolArgVia,
 }
 
 impl Program {

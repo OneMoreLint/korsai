@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 7;
+pub const WIRE_VERSION: u32 = 8;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -263,6 +263,41 @@ pub struct CrateFacts {
     pub reexports: Vec<RawReexport>,
     #[serde(default)]
     pub import_paths: Vec<RawImportPath>,
+    #[serde(default)]
+    pub bool_args: Vec<RawBoolArg>,
+}
+
+/// A call that passes a `bool` written in the code to a `bool` parameter of a workspace
+/// function.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawBoolArg {
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    /// The last line of the call and the 1-based column after it.
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub callee: CanonicalKey,
+    /// Index of the parameter in the callee's signature, `self` included.
+    pub param_index: u32,
+    pub param_name: String,
+    /// The argument as written (`true`, `flag`, `Self::FAST`).
+    pub code: String,
+    pub via: BoolArgVia,
+    pub test: bool,
+}
+
+/// How a `bool` argument got its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum BoolArgVia {
+    /// `true` or `false` written in the call.
+    Literal,
+    /// An immutable local bound to a literal (or to another such value).
+    Local,
+    /// A constant of the crate whose value is a literal.
+    Const,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

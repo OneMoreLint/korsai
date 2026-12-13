@@ -11,9 +11,9 @@ use crate::diagnostic::Error;
 pub use crate::wire::TargetKind;
 pub use load::Located;
 pub use program::{
-    BlockingCall, ClockUse, CrateAllow, DetachedTask, File, FileId, Gate, Item, ItemId, ItemKind,
-    LogSwallow, Program, Reexport, ReexportKind, Reference, SourceErasure, StubFn, SwallowedError,
-    Visibility, Wrapper,
+    BlockingCall, BoolArg, BoolArgVia, ClockUse, CrateAllow, DetachedTask, File, FileId, Gate,
+    Item, ItemId, ItemKind, LogSwallow, Program, Reexport, ReexportKind, Reference, SourceErasure,
+    StubFn, SwallowedError, Visibility, Wrapper,
 };
 pub use tree::{NodeId, NodeKind, Tree};
 

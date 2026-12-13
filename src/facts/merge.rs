@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::load::Dependencies;
 use super::program::{
-    BlockingCall, ClockUse, ConfigField, DetachedTask, FieldReads, File, FileId, Gate, ImportPath,
-    Item, ItemId, ItemKind, LogSwallow, Program, Reexport, Reference, SourceErasure, StubFn,
-    SwallowedError, TraitImpl, TraitInfo, Wrapper,
+    BlockingCall, BoolArg, ClockUse, ConfigField, DetachedTask, FieldReads, File, FileId, Gate,
+    ImportPath, Item, ItemId, ItemKind, LogSwallow, Program, Reexport, Reference, SourceErasure,
+    StubFn, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
@@ -187,6 +187,7 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
     let key = |key: &mut CanonicalKey| unsegment_key(key, &package, segment);
     let keys = |list: &mut Vec<CanonicalKey>| list.iter_mut().for_each(key);
     let path = |path: &mut Vec<String>| unsegment_path(path, segment);
+    unsegment_sites(krate, &package, segment);
     for module in &mut krate.modules {
         path(&mut module.path);
     }
@@ -214,18 +215,6 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         keys(&mut raw.copied);
         keys(&mut raw.stored);
     }
-    for raw in &mut krate.clocks {
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-    }
-    for raw in &mut krate.swallowed_errors {
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-    }
-    for raw in &mut krate.blocking_calls {
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-    }
     for raw in &mut krate.traits {
         key(&mut raw.key);
     }
@@ -244,18 +233,6 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         key(&mut raw.target);
     }
     keys(&mut krate.derive_used);
-    for raw in &mut krate.log_swallows {
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-    }
-    for raw in &mut krate.source_erasures {
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-    }
-    for raw in &mut krate.detached_tasks {
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-    }
     for raw in &mut krate.stub_fns {
         path(&mut raw.module);
         key(&mut raw.item);
@@ -282,6 +259,37 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
     }
     for raw in &mut krate.layer_types {
         key(&mut raw.key);
+    }
+}
+
+/// Facts about a place in code: the module it is in and the item that holds it.
+fn unsegment_sites(krate: &mut CrateFacts, package: &str, segment: &str) {
+    let key = |key: &mut CanonicalKey| unsegment_key(key, package, segment);
+    let site = |module: &mut Vec<String>, holder: &mut Option<CanonicalKey>| {
+        unsegment_path(module, segment);
+        holder.iter_mut().for_each(key);
+    };
+    for raw in &mut krate.clocks {
+        site(&mut raw.module, &mut raw.holder);
+    }
+    for raw in &mut krate.swallowed_errors {
+        site(&mut raw.module, &mut raw.holder);
+    }
+    for raw in &mut krate.blocking_calls {
+        site(&mut raw.module, &mut raw.holder);
+    }
+    for raw in &mut krate.log_swallows {
+        site(&mut raw.module, &mut raw.holder);
+    }
+    for raw in &mut krate.source_erasures {
+        site(&mut raw.module, &mut raw.holder);
+    }
+    for raw in &mut krate.detached_tasks {
+        site(&mut raw.module, &mut raw.holder);
+    }
+    for raw in &mut krate.bool_args {
+        site(&mut raw.module, &mut raw.holder);
+        key(&mut raw.callee);
     }
 }
 
@@ -691,6 +699,58 @@ fn merge_anti_slop_facts(
     merge_traits(crates, file_ids, key_to_id, program);
     merge_swallows(crates, file_ids, key_to_id, program);
     merge_tasks_and_stubs(crates, file_ids, key_to_id, program);
+    merge_bool_args(crates, file_ids, key_to_id, program);
+}
+
+/// Production calls that pass a `bool` written in the code to a `bool` parameter of a
+/// workspace function whose name does not say what the parameter means.
+fn merge_bool_args(
+    crates: &[CrateFacts],
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    let mut seen: HashSet<(FileId, u32, u32, u32)> = HashSet::new();
+    for krate in crates {
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        for raw in &krate.bool_args {
+            if raw.test {
+                continue;
+            }
+            let Some(&callee) = key_to_id.get(&raw.callee) else {
+                continue;
+            };
+            if program.item(callee).name.contains(raw.param_name.as_str()) {
+                continue;
+            }
+            let site = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            );
+            let Some((file, _)) = site else {
+                continue;
+            };
+            if seen.insert((file, raw.line, raw.column, raw.param_index)) {
+                program.bool_args.push(BoolArg {
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                    callee,
+                    param_index: raw.param_index,
+                    param_name: raw.param_name.clone(),
+                    code: raw.code.clone(),
+                    via: raw.via,
+                });
+            }
+        }
+    }
 }
 
 fn merge_errors_and_blocking(

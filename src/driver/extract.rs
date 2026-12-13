@@ -5,6 +5,7 @@ use rustc_middle::ty::TyCtxt;
 use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan};
 
 use crate::collect::blocking::BlockingCalls;
+use crate::collect::callsites::CallSites;
 use crate::collect::clocks::Clocks;
 use crate::collect::items::Definitions;
 use crate::collect::refs::{MacroUses, References};
@@ -52,6 +53,7 @@ pub fn extract(
     walker.add(BlockingCalls::default());
     walker.add(References::default());
     walker.add(WrapperFns::default());
+    walker.add(CallSites::default());
     let production = target.role == Role::Normal && !is_test_harness;
     if production {
         walker.add(MacroUses::default());

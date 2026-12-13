@@ -122,12 +122,20 @@ pub struct Call<'tcx> {
 pub struct Reference {
     pub span: Span,
     pub res: Res,
-    /// Named in user code by a path, type, call, struct or pattern: what keeps an item alive
-    /// for `MacroUses`.
-    pub named: bool,
+    pub naming: Naming,
     pub access: WireAccess,
     /// How the result of a call is used.
     pub result: Option<WireAccess>,
+}
+
+/// How a reference names its definition.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Naming {
+    /// By a path, type, call, struct or pattern in user code: what keeps an item alive for
+    /// `MacroUses`.
+    Named,
+    /// Through a field, a trait reference or a path pattern.
+    Unnamed,
 }
 
 /// Turns walk events into facts. Every hook defaults to doing nothing; a new kind of fact is
@@ -556,14 +564,14 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         &mut self,
         span: Span,
         res: Res,
-        named: bool,
+        naming: Naming,
         access: WireAccess,
         result: Option<WireAccess>,
     ) {
         let reference = Reference {
             span,
             res,
-            named,
+            naming,
             access,
             result,
         };
@@ -571,7 +579,13 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
     }
 
     fn field_reference(&mut self, span: Span, field: DefId, access: WireAccess) {
-        self.reference(span, Res::Def(DefKind::Field, field), false, access, None);
+        self.reference(
+            span,
+            Res::Def(DefKind::Field, field),
+            Naming::Unnamed,
+            access,
+            None,
+        );
     }
 
     fn resolve_qpath(&self, qpath: &QPath<'tcx>, hir_id: HirId) -> Res {
@@ -710,7 +724,13 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 }
             }
             let result = access::result(self.tcx, self.scope().typeck_of(expr.hir_id), expr.hir_id);
-            self.reference(callee.span, res, true, WireAccess::Work, Some(result));
+            self.reference(
+                callee.span,
+                res,
+                Naming::Named,
+                WireAccess::Work,
+                Some(result),
+            );
             self.walk_qpath_args(qpath);
         } else {
             self.visit_expr(callee);
@@ -758,7 +778,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 result = WireAccess::CopyOrRead;
             }
             let res = Res::Def(self.tcx.def_kind(def_id), def_id);
-            self.reference(span, res, true, access, Some(result));
+            self.reference(span, res, Naming::Named, access, Some(result));
         }
         if let Some(args) = segment.args {
             self.walk_args(args);
@@ -804,7 +824,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
     fn visit_ty(&mut self, ty: &'tcx hir::Ty<'tcx, hir::AmbigArg>) {
         if let TyKind::Path(qpath) = &ty.kind {
             let res = self.resolve_qpath(qpath, ty.hir_id);
-            self.reference(ty.span, res, true, WireAccess::CopyOrRead, None);
+            self.reference(ty.span, res, Naming::Named, WireAccess::CopyOrRead, None);
             self.walk_qpath_args(qpath);
             return;
         }
@@ -813,7 +833,13 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
 
     fn visit_trait_ref(&mut self, trait_ref: &'tcx TraitRef<'tcx>) {
         let path = trait_ref.path;
-        self.reference(path.span, path.res, false, WireAccess::CopyOrRead, None);
+        self.reference(
+            path.span,
+            path.res,
+            Naming::Unnamed,
+            WireAccess::CopyOrRead,
+            None,
+        );
         for segment in path.segments {
             if let Some(args) = segment.args {
                 self.walk_args(args);
@@ -826,14 +852,20 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             PatKind::Expr(pat_expr) => {
                 if let PatExprKind::Path(qpath) = &pat_expr.kind {
                     let res = self.resolve_qpath(qpath, pat_expr.hir_id);
-                    self.reference(pat_expr.span, res, false, WireAccess::CopyOrRead, None);
+                    self.reference(
+                        pat_expr.span,
+                        res,
+                        Naming::Unnamed,
+                        WireAccess::CopyOrRead,
+                        None,
+                    );
                     self.walk_qpath_args(qpath);
                     return;
                 }
             }
             PatKind::TupleStruct(qpath, subpats, _) => {
                 let res = self.resolve_qpath(qpath, pat.hir_id);
-                self.reference(pat.span, res, true, WireAccess::CopyOrRead, None);
+                self.reference(pat.span, res, Naming::Named, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);
                 for subpat in *subpats {
                     self.visit_pat(subpat);
@@ -842,7 +874,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             }
             PatKind::Struct(qpath, fields, _) => {
                 let res = self.resolve_qpath(qpath, pat.hir_id);
-                self.reference(pat.span, res, true, WireAccess::CopyOrRead, None);
+                self.reference(pat.span, res, Naming::Named, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);
                 for field in *fields {
                     if let Some(field_did) = self.struct_field(res, field.hir_id) {
@@ -886,7 +918,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             }
             ExprKind::Path(qpath) => {
                 let res = self.resolve_qpath(qpath, expr.hir_id);
-                self.reference(expr.span, res, true, WireAccess::CopyOrRead, None);
+                self.reference(expr.span, res, Naming::Named, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);
             }
             ExprKind::Field(base, ident) => {
@@ -920,7 +952,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             }
             ExprKind::Struct(qpath, fields, tail) => {
                 let res = self.resolve_qpath(qpath, expr.hir_id);
-                self.reference(expr.span, res, true, WireAccess::CopyOrRead, None);
+                self.reference(expr.span, res, Naming::Named, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);
                 for field in *fields {
                     if let Some(field_did) = self.struct_field(res, field.hir_id) {

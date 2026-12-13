@@ -2355,7 +2355,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 24, "{rules:?}");
+    assert_eq!(rules.len(), 25, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2546,6 +2546,31 @@ fn single_impl_trait_self_scope() {
             &[
                 "single-impl-trait app::Render",
                 "single-impl-trait app::Summary",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn bool_literal_argument() {
+    check(&[
+        case(
+            "bool_arg_pos",
+            None,
+            &[
+                "bool-literal-argument fx::scene::Scene::draw(wireframe)",
+                "bool-literal-argument fx::scene::render(fast)",
+            ],
+        ),
+        case("bool_arg_neg", None, &[]),
+        case(
+            "bool_arg_evade",
+            None,
+            &[
+                "bool-literal-argument fx_core::draw::Brush::stroke(soft)",
+                "bool-literal-argument fx_core::draw::outline(thick)",
+                "bool-literal-argument fx_core::draw::render(fast)",
+                "bool-literal-argument fx_core::draw::shade(dark)",
             ],
         ),
     ]);

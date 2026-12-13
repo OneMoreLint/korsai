@@ -8,6 +8,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
+- `bool-literal-argument` (`architecture`): a `bool` parameter of a workspace function that production calls, from any workspace crate, fill with `true` or `false`, with an immutable local bound to one, or with a constant of the calling crate set to one. A function whose name contains the parameter name (`set_visible(visible)`), a generic parameter and a value from data are not reported. One finding covers one parameter and lists its calls. The facts format changed (`WIRE_VERSION` 8).
 - `single-impl-trait` option `self_scope`: `"trait-crate"` (the default, the behaviour so far) exempts a trait implemented for a type of another crate as an extension trait; `"workspace"` counts an implementation for a type of any workspace crate, so only a type outside the workspace exempts the trait.
 - `dependency-for-one-item` (`architecture`): a normal dependency on another workspace crate of which production code uses one item. A `use` through the dependency and a re-export of its items count as uses; a glob re-export exempts the dependency.
 - `test-only-api` (`slop`): a library item gated by a feature that only `[dev-dependencies]` entries switch on, or a `#[cfg(test)]` item that is not private and that tests of another module use. `unwired-code` no longer reports an item that is not private and that such a feature gates.

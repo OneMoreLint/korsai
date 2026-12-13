@@ -324,13 +324,8 @@ fn is_ffi(tcx: TyCtxt<'_>, owner: LocalDefId, span: Span) -> bool {
         .hir_node_by_def_id(owner)
         .fn_sig()
         .is_some_and(|sig| sig.header.abi != rustc_abi::ExternAbi::Rust);
-    errors::is_entry_or_ffi(
-        tcx,
-        owner,
-        extern_abi,
-        tcx.item_name(owner.to_def_id()).as_str(),
-        span,
-    )
+    extern_abi
+        || errors::is_entry_or_ffi(tcx, owner, tcx.item_name(owner.to_def_id()).as_str(), span)
 }
 
 fn forwards_to<'tcx>(

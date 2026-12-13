@@ -178,6 +178,9 @@ rules! {
     DependencyForOneItem => "dependency-for-one-item", Architecture, STATE,
         "A normal dependency on another workspace crate of which production code uses one item.",
         "move the item next to its user and remove the dependency";
+    BoolLiteralArgument => "bool-literal-argument", Architecture, STATE,
+        "`bool` parameters of workspace functions that calls fill with `true`, `false` or a local or constant bound to one.",
+        "replace the parameter with an enum whose variants name both cases, or split the function into two named functions";
 }
 
 impl Lint {

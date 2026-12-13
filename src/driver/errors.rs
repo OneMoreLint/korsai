@@ -118,14 +118,8 @@ const FFI_ATTR_MACROS: [&str; 7] = [
     "dtor",
 ];
 
-pub fn is_entry_or_ffi(
-    tcx: TyCtxt<'_>,
-    local_did: LocalDefId,
-    is_extern_abi: bool,
-    name: &str,
-    span: Span,
-) -> bool {
-    if is_extern_abi || name == "main" || span_from_ffi_attr_macro(tcx, span) {
+pub fn is_entry_or_ffi(tcx: TyCtxt<'_>, local_did: LocalDefId, name: &str, span: Span) -> bool {
+    if name == "main" || span_from_ffi_attr_macro(tcx, span) {
         return true;
     }
     let hir_id = tcx.local_def_id_to_hir_id(local_did);

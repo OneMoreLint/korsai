@@ -199,7 +199,7 @@ fn constant_body<'tcx>(
                 in_async_fn = false;
                 tcx.hir_body(closure.body).value
             }
-            _ => return is_constant(tcx, typeck, expr, false).then_some(expr),
+            _ => return is_constant(tcx, typeck, expr, Within::Bare).then_some(expr),
         };
     }
 }
@@ -234,6 +234,13 @@ fn is_local_path(expr: &Expr<'_>) -> bool {
     }
 }
 
+/// Where a constant stands: on its own, or inside `Ok(..)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    Bare,
+    Ok,
+}
+
 /// `Ok(())`, `Ok(x)` and bare `x` for `x` one of `Default::default()` (or `T::default()`),
 /// `Vec::new()`, `vec![]`, `String::new()`, an empty `HashMap`, `BTreeMap`, `HashSet` or
 /// `BTreeSet`, `Some(T::default())`, `None`, `true`, `false`, `0`, `0.0`, `json!({})` or
@@ -242,8 +249,9 @@ fn is_constant<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
-    in_ok: bool,
+    within: Within,
 ) -> bool {
+    let in_ok = within == Within::Ok;
     match expr.kind {
         ExprKind::Lit(lit) => match lit.node {
             LitKind::Bool(_) => true,
@@ -272,13 +280,13 @@ fn is_constant<'tcx>(
                     };
                     let variant = tcx.parent(ctor);
                     if tcx.is_lang_item(variant, LangItem::ResultOk) {
-                        !in_ok && is_constant(tcx, typeck, inner, true)
+                        !in_ok && is_constant(tcx, typeck, inner, Within::Ok)
                     } else if tcx.is_lang_item(variant, LangItem::OptionSome)
                         || is_json_value(tcx, ctor, "Object")
                     {
                         // `Some(T::default())`, `json!({})`: an empty value, never a literal.
                         matches!(inner.kind, ExprKind::Call(_, []))
-                            && is_constant(tcx, typeck, inner, in_ok)
+                            && is_constant(tcx, typeck, inner, within)
                     } else {
                         false
                     }
@@ -288,8 +296,8 @@ fn is_constant<'tcx>(
         }
         ExprKind::Block(block, None) if block.stmts.is_empty() => block
             .expr
-            .is_some_and(|inner| is_constant(tcx, typeck, inner, in_ok)),
-        ExprKind::DropTemps(inner) => is_constant(tcx, typeck, inner, in_ok),
+            .is_some_and(|inner| is_constant(tcx, typeck, inner, within)),
+        ExprKind::DropTemps(inner) => is_constant(tcx, typeck, inner, within),
         _ => false,
     }
 }

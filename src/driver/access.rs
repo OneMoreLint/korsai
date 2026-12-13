@@ -120,13 +120,20 @@ fn is_try_or_await_match(expr: &Expr<'_>) -> bool {
     )
 }
 
+/// Whether a chain of places goes on through a borrow of the place (`&place`, `&mut place`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Borrows {
+    Stop,
+    Follow,
+}
+
 /// Walks up the HIR parent chain from `start`, collecting enclosing place expressions.
 /// Handles `?` and `.await` desugars transparently.
-fn places(tcx: TyCtxt<'_>, start: HirId, through_borrows: bool) -> Vec<HirId> {
+fn places(tcx: TyCtxt<'_>, start: HirId, borrows: Borrows) -> Vec<HirId> {
     let mut chain = vec![start];
     let mut at = start;
     while let Some(parent_expr) = enclosing_expr(tcx, at) {
-        let Some(new_at) = step_projection(tcx, parent_expr, at, through_borrows) else {
+        let Some(new_at) = step_projection(tcx, parent_expr, at, borrows) else {
             break;
         };
         chain.push(new_at);
@@ -149,14 +156,14 @@ fn step_projection<'tcx>(
     tcx: TyCtxt<'tcx>,
     parent: &'tcx Expr<'tcx>,
     child: HirId,
-    through_borrows: bool,
+    borrows: Borrows,
 ) -> Option<HirId> {
     match parent.kind {
         ExprKind::Field(base, _) if base.hir_id == child => Some(parent.hir_id),
         ExprKind::Index(base, _, _) if base.hir_id == child => Some(parent.hir_id),
         ExprKind::Unary(UnOp::Deref, inner) if inner.hir_id == child => Some(parent.hir_id),
         ExprKind::DropTemps(inner) if inner.hir_id == child => Some(parent.hir_id),
-        ExprKind::AddrOf(_, _, inner) if through_borrows && inner.hir_id == child => {
+        ExprKind::AddrOf(_, _, inner) if borrows == Borrows::Follow && inner.hir_id == child => {
             Some(parent.hir_id)
         }
         ExprKind::Call(_, [arg]) if arg.hir_id == child => {
@@ -180,7 +187,7 @@ pub enum Assignment<'tcx> {
 }
 
 pub fn assignment(tcx: TyCtxt<'_>, start: HirId) -> Option<Assignment<'_>> {
-    let top = *places(tcx, start, false).last()?;
+    let top = *places(tcx, start, Borrows::Stop).last()?;
     assignment_at(tcx, top)
 }
 
@@ -194,7 +201,7 @@ fn assignment_at(tcx: TyCtxt<'_>, top: HirId) -> Option<Assignment<'_>> {
 }
 
 pub fn reaches_inside(tcx: TyCtxt<'_>, start: HirId) -> bool {
-    places(tcx, start, true)
+    places(tcx, start, Borrows::Follow)
         .iter()
         .skip(1)
         .any(|&id| match tcx.hir_node(id) {
@@ -218,7 +225,7 @@ pub fn place<'tcx>(
     typeck: Option<&TypeckResults<'tcx>>,
     start: HirId,
 ) -> Option<WireAccess> {
-    let chain = places(tcx, start, false);
+    let chain = places(tcx, start, Borrows::Stop);
     if chain
         .last()
         .is_some_and(|&top| assignment_at(tcx, top).is_some())

@@ -7,7 +7,7 @@ use rustc_hir::def_id::DefId;
 
 use korsai::wire::{CanonicalKey, CrateFacts, RawRef};
 
-use crate::walk::{Collector, Cx, Reference};
+use crate::walk::{Collector, Cx, Naming, Reference};
 
 #[derive(Default)]
 pub struct References {
@@ -72,7 +72,7 @@ impl<'tcx> Collector<'tcx> for MacroUses {
     }
 
     fn reference(&mut self, cx: &mut Cx<'_, 'tcx>, reference: &Reference) {
-        if reference.named
+        if reference.naming == Naming::Named
             && let Res::Def(_, def_id) = reference.res
             && let Some(key) = cx.keys.key_for_def(def_id)
         {
