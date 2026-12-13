@@ -157,9 +157,9 @@ else
   not_ok "BIN_DIR guard"; cat "$WORK/out" >&2
 fi
 
-# 7. A missing release asset fails with a clear message.
+# 7. A missing release asset fails with a clear message (Intel Macs get their own wording).
 if ! run_install "$WORK/t7/korsai" "$WORK/t7/bin" KORSAI_VERSION=v0.0.0 \
-  && grep -q "could not download" "$WORK/out"; then
+  && grep -qE "could not download|has no Intel macOS bundle" "$WORK/out"; then
   ok "missing release asset reports what could not be downloaded"
 else
   not_ok "missing asset message"; cat "$WORK/out" >&2
