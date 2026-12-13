@@ -1,0 +1,72 @@
+name: Build and smoke-test a bundle
+description: >-
+  Packages the standalone bundle into dist/ (Linux targets inside manylinux_2_28),
+  checks its glibc floor, runs it through a symlink with a stripped environment,
+  and installs it with install.sh from a local release mirror.
+
+inputs:
+  version:
+    description: Version in the bundle's file name.
+    required: true
+  target:
+    description: Rust target triple of the bundle.
+    required: true
+  linux:
+    description: "'true' to build inside the manylinux_2_28 container."
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned nightly toolchain
+      if: inputs.linux != 'true'
+      shell: bash
+      run: rustup show active-toolchain
+
+    - uses: Swatinem/rust-cache@v2
+      if: inputs.linux != 'true'
+      with:
+        key: bundle-${{ inputs.target }}
+
+    - name: Cache the container toolchain and build
+      if: inputs.linux == 'true'
+      uses: actions/cache@v6
+      with:
+        path: target/linux-build
+        key: linux-build-${{ inputs.target }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+    - name: Package bundle
+      if: inputs.linux != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: scripts/package-bundle.sh dist "${VERSION}"
+
+    - name: Package bundle in manylinux_2_28
+      if: inputs.linux == 'true'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: .github/scripts/build-linux-bundle.sh dist "${VERSION}"
+
+    - name: Check the newest glibc the bundle needs
+      if: inputs.linux == 'true'
+      shell: bash
+      env:
+        BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.tar.gz
+      run: .github/scripts/check-glibc.sh "${BUNDLE}" 2.28
+
+    # Clean PATH (no rustup, no ~/.cargo/bin), empty HOME, run through symlinks:
+    # korsai --version, korsai check on tests/fixtures/clean, and cargo korsai.
+    - name: Run the bundle through a symlink with a stripped environment
+      shell: bash
+      env:
+        BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.tar.gz
+      run: .github/scripts/smoke-bundle.sh "${BUNDLE}"
+
+    - name: Install the bundle with install.sh from a local release mirror
+      shell: bash
+      env:
+        BUNDLE: dist/korsai-${{ inputs.version }}-${{ inputs.target }}.tar.gz
+      run: .github/scripts/test-install.sh "${BUNDLE}"

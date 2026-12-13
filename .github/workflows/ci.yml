@@ -26,21 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install pinned nightly toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Clippy pedantic
-        run: cargo clippy --all-targets --locked -- -D warnings -W clippy::pedantic
-
-      - name: Integration tests
-        run: cargo test --locked
-
-      - name: Dogfood self-check
-        run: |
-          cargo build --release --locked --bins
-          ./target/release/korsai check .
+      - uses: ./.github/actions/verify
 
   # What AGENTS.md asks humans to do by hand after touching build.rs, sysroot/driver
   # resolution (src/facts/load.rs), install.sh or package-bundle.sh: package a bundle and
@@ -67,43 +53,15 @@ jobs:
       - name: Read the crate version
         run: echo "VERSION=$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)" >> "${GITHUB_ENV}"
 
-      - name: Install pinned nightly toolchain
-        if: ${{ !matrix.linux }}
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@v2
-        if: ${{ !matrix.linux }}
+      - uses: ./.github/actions/bundle
         with:
-          key: bundle
-
-      - name: Cache the container toolchain and build
-        if: ${{ matrix.linux }}
-        uses: actions/cache@v6
-        with:
-          path: target/linux-build
-          key: linux-build-${{ matrix.target }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-
-      - name: Package bundle
-        if: ${{ !matrix.linux }}
-        run: scripts/package-bundle.sh dist "${VERSION}"
-
-      - name: Package bundle in manylinux_2_28
-        if: ${{ matrix.linux }}
-        run: .github/scripts/build-linux-bundle.sh dist "${VERSION}"
-
-      - name: Check the newest glibc the bundle needs
-        if: ${{ matrix.linux }}
-        run: .github/scripts/check-glibc.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz" 2.28
-
-      - name: Run the bundle through a symlink with a stripped environment
-        run: .github/scripts/smoke-bundle.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz"
+          version: ${{ env.VERSION }}
+          target: ${{ matrix.target }}
+          linux: ${{ matrix.linux || false }}
 
       - name: Run the bundle on the oldest and newest supported distributions
         if: ${{ matrix.linux }}
         run: .github/scripts/smoke-bundle.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz" almalinux:8 debian:bookworm
-
-      - name: Install the bundle with install.sh from a local release mirror
-        run: .github/scripts/test-install.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz"
 
   installer:
     name: install.sh (shellcheck, dash, wget)

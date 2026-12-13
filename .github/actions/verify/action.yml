@@ -1,0 +1,25 @@
+name: Verify
+description: Clippy pedantic, the test suite, and korsai checking itself.
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned nightly toolchain
+      shell: bash
+      run: rustup show active-toolchain
+
+    - uses: Swatinem/rust-cache@v2
+
+    - name: Clippy pedantic
+      shell: bash
+      run: cargo clippy --all-targets --locked -- -D warnings -W clippy::pedantic
+
+    - name: Test
+      shell: bash
+      run: cargo test --locked
+
+    - name: Dogfood self-check
+      shell: bash
+      run: |
+        cargo build --release --locked --bins
+        ./target/release/korsai check .
