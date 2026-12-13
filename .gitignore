@@ -3,4 +3,6 @@
 tests/fixtures/**/target
 tests/fixtures/**/Cargo.lock
 !tests/fixtures/clock/Cargo.lock
+!tests/fixtures/inert_config/Cargo.lock
+!tests/fixtures/inert_library/Cargo.lock
 __pycache__/
