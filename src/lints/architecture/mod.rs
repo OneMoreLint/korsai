@@ -5,15 +5,18 @@ mod layout;
 mod leaks;
 mod passthrough;
 mod placement;
+mod reexports;
 mod tangles;
 
 use crate::facts::Program;
 use crate::graph::Graph;
 use crate::lints::Diagnostic;
+use crate::settings::RuleOptions;
 
 pub fn check(
     program: &Program,
     graph: &Graph,
+    options: &RuleOptions,
     generated: impl Fn(&str) -> bool,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = cycles::check(program);
@@ -22,5 +25,6 @@ pub fn check(
     diagnostics.extend(layout::check(program));
     diagnostics.extend(passthrough::check(program));
     diagnostics.extend(placement::check(program, generated));
+    diagnostics.extend(reexports::check(program, &options.shim_reexport));
     diagnostics
 }

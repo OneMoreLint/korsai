@@ -2,10 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
 use crate::wire::{
-    CanonicalKey, RawConfigField, RawConfigUse, RawLayerFn, RawLayerType, WireLayer,
+    CanonicalKey, RawConfigField, RawConfigUse, RawLayerFn, RawLayerType, TargetKind, WireLayer,
 };
 pub use crate::wire::{
-    RawCrateAllow as CrateAllow, WireFieldFacts as FieldFacts, WireItemKind as ItemKind,
+    RawCrateAllow as CrateAllow, ReexportKind, WireFieldFacts as FieldFacts,
+    WireItemKind as ItemKind,
 };
 
 #[derive(Debug, Default)]
@@ -40,6 +41,12 @@ pub struct Program {
     pub layer_modules: HashMap<WireLayer, NodeId>,
     /// Layer functions exported by a publishable library.
     pub public_layer_fns: HashSet<CanonicalKey>,
+    /// Every item, by its key.
+    pub item_ids: HashMap<CanonicalKey, ItemId>,
+    /// `pub` names for definitions of another workspace package, from production units.
+    pub reexports: Vec<Reexport>,
+    /// `use` paths through the crate of a workspace package.
+    pub import_paths: Vec<ImportPath>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -116,6 +123,8 @@ pub struct Reference {
     pub offloaded: bool,
     /// Written by another package's macro: counts for liveness, not for module structure.
     pub foreign_macro: bool,
+    /// The kind of the target the reference is written in.
+    pub unit: TargetKind,
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +183,34 @@ pub struct TraitImpl {
     pub self_in_trait_crate: bool,
     pub is_blanket: bool,
     pub test: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Reexport {
+    /// The module of the `pub use` or `pub type`.
+    pub owner: NodeId,
+    /// The name it adds; `None` for a glob, a module or a crate.
+    pub alias: Option<CanonicalKey>,
+    /// The definition it names; `None` for a glob, a module or a crate.
+    pub target: Option<ItemId>,
+    pub kind: ReexportKind,
+    pub file: Option<FileId>,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportPath {
+    /// The module of the `use`.
+    pub from: NodeId,
+    pub target: ItemId,
+    /// The package whose crate the path starts at.
+    pub via: NodeId,
+    pub written: Vec<String>,
+    pub test: bool,
+    pub file: Option<FileId>,
+    pub line: u32,
+    pub column: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

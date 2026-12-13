@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::program::{
-    BlockingCall, ClockUse, ConfigField, DetachedTask, FieldReads, File, FileId, Gate, Item,
-    ItemId, ItemKind, LogSwallow, Program, Reference, SourceErasure, StubFn, SwallowedError,
-    TraitImpl, TraitInfo, Wrapper,
+    BlockingCall, ClockUse, ConfigField, DetachedTask, FieldReads, File, FileId, Gate, ImportPath,
+    Item, ItemId, ItemKind, LogSwallow, Program, Reexport, Reference, SourceErasure, StubFn,
+    SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
@@ -53,9 +53,11 @@ pub fn merge(
         merge_references_and_clocks(&crates, &file_ids, &key_to_id, &mut program);
     merge_anti_slop_facts(&crates, &file_ids, &key_to_id, &mut program);
     merge_config_and_layers(&crates, publishable, registry, &mut program);
+    merge_declarations(&crates, &file_ids, &key_to_id, &mut program);
 
     program.wrappers = resolve_wrappers(&key_to_id, &raw_forwarders, &raw_accessors);
     relax(&mut program, &accesses);
+    program.item_ids = key_to_id;
     program
         .clock_uses
         .sort_by(|a, b| (a.file, a.line, a.call).cmp(&(b.file, b.line, b.call)));
@@ -597,6 +599,7 @@ fn merge_references_and_clocks<'a>(
                 test,
                 offloaded: raw.offloaded,
                 foreign_macro: raw.foreign_macro,
+                unit: krate.target_kind,
             };
             references.push((reference, raw.result.unwrap_or(raw.access)));
         }
@@ -1220,6 +1223,65 @@ fn merge_config_and_layers(
                 let node = ensure_module(&mut program.tree, package, path);
                 program.layer_modules.insert(layer.clone(), node);
             }
+        }
+    }
+}
+
+/// Collects re-exports from production units, and import paths from every unit; an import
+/// that only a test unit or a test module compiles is a test import.
+fn merge_declarations(
+    crates: &[CrateFacts],
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    let file = |path: &Option<String>| path.as_deref().and_then(|p| file_ids.get(p).copied());
+    let mut seen_reexports: HashSet<(Option<FileId>, u32, u32)> = HashSet::new();
+    let mut seen_imports: HashSet<(Option<FileId>, u32, u32)> = HashSet::new();
+    for krate in crates {
+        let production = is_production_unit(krate);
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        for raw in krate.reexports.iter().filter(|_| production) {
+            if !seen_reexports.insert((file(&raw.file), raw.line, raw.column)) {
+                continue;
+            }
+            let owner = ensure_module(&mut program.tree, package, &raw.module);
+            program.reexports.push(Reexport {
+                owner,
+                alias: raw.alias.clone(),
+                target: raw
+                    .target
+                    .as_ref()
+                    .and_then(|key| key_to_id.get(key).copied()),
+                kind: raw.kind,
+                file: file(&raw.file),
+                line: raw.line,
+                column: raw.column,
+            });
+        }
+        for raw in &krate.import_paths {
+            let Some(&target) = key_to_id.get(&raw.target) else {
+                continue;
+            };
+            if !seen_imports.insert((file(&raw.file), raw.line, raw.column)) {
+                continue;
+            }
+            let from = ensure_module(&mut program.tree, package, &raw.module);
+            let via = program
+                .tree
+                .child(Tree::root(), NodeKind::Package, &raw.via);
+            program.import_paths.push(ImportPath {
+                from,
+                target,
+                via,
+                written: raw.written.clone(),
+                test: !production || program.tree.is_test(from),
+                file: file(&raw.file),
+                line: raw.line,
+                column: raw.column,
+            });
         }
     }
 }

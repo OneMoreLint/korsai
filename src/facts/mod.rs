@@ -8,10 +8,12 @@ mod tree;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 
+pub use crate::wire::TargetKind;
 pub use load::Located;
 pub use program::{
     BlockingCall, ClockUse, CrateAllow, DetachedTask, File, FileId, Item, ItemId, ItemKind,
-    LogSwallow, Program, Reference, SourceErasure, StubFn, SwallowedError, Wrapper,
+    LogSwallow, Program, Reexport, ReexportKind, Reference, SourceErasure, StubFn, SwallowedError,
+    Wrapper,
 };
 pub use tree::{NodeId, NodeKind, Tree};
 

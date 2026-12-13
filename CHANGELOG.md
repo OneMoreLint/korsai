@@ -8,6 +8,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
+- `shim-reexport` (`architecture`): a `pub use` or `pub type` alias of an item of another workspace crate that no called public function of the re-exporting crate names in its signature, or that code outside the crate imports beside another path to the same item. The `facades` option exempts packages that gather the API of their dependencies on purpose.
 - `generated` in `korsai.toml`: globs of generated files, read like `exclude_paths`. Every rule drops findings located in them, and `impl-away-from-type` also drops an `impl` written by hand for a type declared in one. Dropped findings are out of scope and are not counted as suppressed.
 
 ### Fixed

@@ -166,6 +166,9 @@ rules! {
     SynonymFunction => "synonym-function", Architecture, STATE,
         "Getters of one type that read the same field the same way under different names.",
         "keep one name: delete the other getters and change their callers to the one that stays";
+    ShimReexport => "shim-reexport", Architecture, STATE,
+        "`pub use` and `pub type` names for another workspace crate's item that no public signature of the crate needs, or that give callers a second path to the item.",
+        "delete the re-export and import the item from its own crate where it is used";
 }
 
 impl Lint {

@@ -690,8 +690,8 @@ pub struct RawLayerFn {
     pub file: Option<String>,
     pub line: u32,
     pub column: u32,
-    /// The workspace structs, enums, unions and aliases that its parameters and its return
-    /// type name, generic arguments included.
+    /// The workspace structs, enums, unions, aliases and traits that its signature names:
+    /// parameters, return type, generic arguments and bounds.
     #[serde(default)]
     pub sig_types: Vec<CanonicalKey>,
 }

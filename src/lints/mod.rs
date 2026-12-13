@@ -25,7 +25,7 @@ pub fn check(
 ) -> Vec<Diagnostic> {
     let graph = Graph::new(program);
     let liveness = unwired::Liveness::new(program);
-    let mut diagnostics = architecture::check(program, &graph, generated);
+    let mut diagnostics = architecture::check(program, &graph, options, generated);
     diagnostics.extend(clocks::check(program));
     diagnostics.extend(errors::check(program));
     diagnostics.extend(blocking::check(program));

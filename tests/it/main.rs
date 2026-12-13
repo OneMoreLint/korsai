@@ -2308,6 +2308,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "impl_away_pos",
         "accessor_pub_pos",
         "synonym_pos",
+        "shim_reexport_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2343,7 +2344,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 20, "{rules:?}");
+    assert_eq!(rules.len(), 21, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2435,6 +2436,23 @@ fn synonym_function_getters() {
                 "synonym-function fx::q::Q::label,name",
                 "synonym-function fx::q::Q::tag,tag_value",
             ],
+        ),
+    ]);
+}
+
+#[test]
+fn shim_reexport() {
+    check(&[
+        case(
+            "shim_reexport_pos",
+            None,
+            &["shim-reexport facade::Compression"],
+        ),
+        case("shim_reexport_neg", None, &[]),
+        case(
+            "shim_reexport_evade",
+            None,
+            &["shim-reexport facade::Codec"],
         ),
     ]);
 }

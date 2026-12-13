@@ -11,6 +11,7 @@ use std::path::Path;
 use rustc_attr_ir::LangItem;
 use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
+use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     self as hir, Body, ClosureKind, CoroutineDesugaring, CoroutineKind, Expr, ExprKind, ItemKind,
     PatKind, StmtKind, UnOp,
@@ -93,9 +94,15 @@ pub fn extract<'tcx>(
     facts.layer_types = types.into_values().collect();
 }
 
-/// The workspace ADTs that the parameters and the return type name, through generic arguments
-/// and the `Output` of an `async fn`'s future.
-fn sig_types(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, owner: LocalDefId) -> Vec<CanonicalKey> {
+/// The workspace types, aliases and traits that the signature names: the ADTs of the
+/// parameters and the return type, through generic arguments and the `Output` of an
+/// `async fn`'s future, and every type, alias or trait path written in the declaration and its
+/// bounds.
+fn sig_types<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    keys: &KeyBuilder<'_, 'tcx>,
+    owner: LocalDefId,
+) -> Vec<CanonicalKey> {
     let sig = tcx
         .fn_sig(owner)
         .instantiate_identity()
@@ -119,7 +126,36 @@ fn sig_types(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, owner: LocalDefId) -> V
             }
         }
     }
+    let node = tcx.hir_node_by_def_id(owner);
+    let mut written = WrittenPaths {
+        keys,
+        found: &mut found,
+    };
+    if let Some(decl) = node.fn_decl() {
+        intravisit::walk_fn_decl(&mut written, decl);
+    }
+    if let Some(generics) = node.generics() {
+        written.visit_generics(generics);
+    }
     found.into_iter().collect()
+}
+
+struct WrittenPaths<'a, 'b, 'tcx> {
+    keys: &'a KeyBuilder<'b, 'tcx>,
+    found: &'a mut BTreeSet<CanonicalKey>,
+}
+
+impl<'tcx> Visitor<'tcx> for WrittenPaths<'_, '_, 'tcx> {
+    fn visit_path(&mut self, path: &hir::Path<'tcx>, _id: hir::HirId) {
+        if let Res::Def(
+            DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias | DefKind::Trait,
+            did,
+        ) = path.res
+        {
+            self.found.extend(self.keys.key_for_def(did));
+        }
+        intravisit::walk_path(self, path);
+    }
 }
 
 fn opaque_outputs(tcx: TyCtxt<'_>, opaque: DefId) -> Vec<ty::Ty<'_>> {

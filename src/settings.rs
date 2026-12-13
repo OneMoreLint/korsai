@@ -49,6 +49,15 @@ impl Names {
 #[derive(Debug, Default)]
 pub struct RuleOptions {
     pub single_impl_trait: SingleImplTraitOptions,
+    pub shim_reexport: ShimReexportOptions,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShimReexportOptions {
+    /// Packages that gather the API of their dependencies on purpose; their re-exports are
+    /// not reported.
+    pub facades: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -165,6 +174,7 @@ fn rule_tables(
         }
         match lint {
             Lint::SingleImplTrait => options.single_impl_trait = typed(table).map_err(in_table)?,
+            Lint::ShimReexport => options.shim_reexport = typed(table).map_err(in_table)?,
             _ => typed::<NoOptions>(table).map(|_| ()).map_err(in_table)?,
         }
     }
