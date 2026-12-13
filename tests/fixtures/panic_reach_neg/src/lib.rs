@@ -332,3 +332,16 @@ pub fn finish(slot: &mut Option<Result<u8, ()>>) -> Option<u8> {
     }
     None
 }
+
+pub fn positive_rows(data: &[f32], rows: i32) -> Option<usize> {
+    let size = usize::try_from(rows).ok().filter(|&count| count > 0)?;
+    Some(data.chunks_exact(size).count())
+}
+
+pub fn nonzero_rows(data: &[f32], rows: u32) -> Result<usize, ()> {
+    let size = usize::try_from(rows)
+        .ok()
+        .filter(|count| *count != 0)
+        .ok_or(())?;
+    Ok(data.chunks(size).count())
+}

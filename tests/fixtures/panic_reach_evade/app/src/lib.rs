@@ -337,3 +337,34 @@ pub fn get_wide(value: Option<u16>) -> u16 {
 pub fn unwrap_in_must_args(value: Option<Option<u8>>) -> u8 {
     dep::must!(value.unwrap())
 }
+
+pub fn filter_below(data: &[f32], rows: u32) -> Option<usize> {
+    let size = usize::try_from(rows).ok().filter(|&count| count < 8)?;
+    Some(data.chunks_exact(size).count())
+}
+
+pub fn filter_or_default(data: &[f32], rows: u32) -> usize {
+    let size = usize::try_from(rows)
+        .ok()
+        .filter(|&count| count > 0)
+        .unwrap_or(0);
+    data.chunks_exact(size).count()
+}
+
+pub fn filter_other_value(data: &[f32], rows: u32, other: usize) -> Option<usize> {
+    let size = usize::try_from(rows).ok().filter(|_| other > 0)?;
+    Some(data.chunks_exact(size).count())
+}
+
+pub fn filter_either(data: &[f32], rows: u32, flag: bool) -> Option<usize> {
+    let size = usize::try_from(rows)
+        .ok()
+        .filter(|&count| count > 0 || flag)?;
+    Some(data.chunks_exact(size).count())
+}
+
+pub fn filter_then_mutated(data: &[f32], rows: u32) -> Option<usize> {
+    let mut size = usize::try_from(rows).ok().filter(|&count| count > 0)?;
+    size -= 1;
+    Some(data.chunks_exact(size).count())
+}

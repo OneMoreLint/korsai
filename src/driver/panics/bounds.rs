@@ -112,6 +112,9 @@ const HOLDS_VALUE: &[&str] = &[
     "core::result::Result::is_ok_and",
 ];
 
+/// `Option::filter`, which keeps a value only when the predicate holds for it.
+const FILTER: &[&str] = &["core::option::Option::filter"];
+
 /// A bound below the largest number of seconds that a `Duration` holds.
 const MAX_SECONDS: f64 = 1.8e19;
 
@@ -870,6 +873,12 @@ impl<'tcx> Bounds<'_, 'tcx> {
                     _ => false,
                 }
             }
+            ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
+                let ExprKind::Call(_, [inner]) = scrutinee.kind else {
+                    return false;
+                };
+                self.positive_filtered(inner)
+            }
             ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) if hops < 2 => {
                 let Res::Local(local) = path.res else {
                     return false;
@@ -877,6 +886,69 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 immutable_let_init(self.tcx, local)
                     .is_some_and(|init| self.non_zero(init, hops + 1))
             }
+            _ => false,
+        }
+    }
+
+    /// `expr` is an `Option` that `filter` kept only when its value is above zero, also
+    /// through `ok_or` and `ok_or_else`: `Some` holds a value that is not zero.
+    fn positive_filtered(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        let ExprKind::MethodCall(_, receiver, args, _) = expr.kind else {
+            return false;
+        };
+        let Some(def_id) = self.typeck.type_dependent_def_id(expr.hir_id) else {
+            return false;
+        };
+        if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
+            return self.positive_filtered(receiver);
+        }
+        let [predicate] = args else {
+            return false;
+        };
+        paths::lookup(self.tcx, def_id, FILTER, |path| path).is_some()
+            && self.positive_closure(predicate)
+    }
+
+    /// `predicate` is a closure that returns `true` only for an unsigned item above zero:
+    /// the item compared with a constant that it exceeds, or differs from when that is zero.
+    fn positive_closure(&self, predicate: &'tcx Expr<'tcx>) -> bool {
+        let ExprKind::Closure(closure) = predicate.kind else {
+            return false;
+        };
+        let body = self.tcx.hir_body(closure.body);
+        let [param] = body.params else {
+            return false;
+        };
+        let mut pattern = param.pat;
+        if let PatKind::Ref(inner, ..) = pattern.kind {
+            pattern = inner;
+        }
+        let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), item, _, None) = pattern.kind
+        else {
+            return false;
+        };
+        let is_item = |mut expr: &Expr<'_>| {
+            while let ExprKind::Unary(UnOp::Deref, inner) | ExprKind::DropTemps(inner) = expr.kind {
+                expr = inner;
+            }
+            matches!(expr.kind, ExprKind::Path(rustc_hir::QPath::Resolved(None, path))
+                if path.res == Res::Local(item))
+                && matches!(self.typeck.expr_ty(expr).peel_refs().kind(), ty::Uint(_))
+        };
+        let mut value = body.value;
+        while let ExprKind::DropTemps(inner) = value.kind {
+            value = inner;
+        }
+        let ExprKind::Binary(op, left, right) = value.kind else {
+            return false;
+        };
+        let constant = |expr| self.constant(expr);
+        match op.node {
+            BinOpKind::Gt => is_item(left) && constant(right).is_some(),
+            BinOpKind::Ge => is_item(left) && constant(right).is_some_and(|value| value >= 1),
+            BinOpKind::Ne => is_item(left) && constant(right) == Some(0),
+            BinOpKind::Lt => constant(left).is_some() && is_item(right),
+            BinOpKind::Le => constant(left).is_some_and(|value| value >= 1) && is_item(right),
             _ => false,
         }
     }

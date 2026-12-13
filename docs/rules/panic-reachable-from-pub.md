@@ -76,7 +76,13 @@ covered: a cut after its first byte can fall inside a character.
 A value is not zero for `chunks`, `chunks_exact`, `windows` and `step_by`
 when it is a constant that is not zero, `NonZero::get()`, `a.max(b)` or
 `max(a, b)` where one side is not zero, a widening of such a value (`as` to a
-type at least as wide, `usize::from`), or an immutable local bound to one.
+type at least as wide, `usize::from`), or an immutable local bound to one. A
+value that `?` takes out of `Option::filter` (also through `ok_or` and
+`ok_or_else`) is not zero when the predicate is a closure that compares its
+unsigned item with a constant and passes only for a positive item: `|&n| n > 0`,
+`|n| *n != 0`, `|&n| n >= 1`. A predicate that can pass zero (`n < 8`), that
+tests another value, or that joins the test with `||` does not count, and
+neither does `unwrap_or`.
 
 An index into a fixed-size array (`[T; N]`, behind any references) is not a
 panic when its value is known to be below `N`, and a range into one is not a
