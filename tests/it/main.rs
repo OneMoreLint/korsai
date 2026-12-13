@@ -2311,6 +2311,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "synonym_pos",
         "shim_reexport_pos",
         "pub_without_workspace_user_pos",
+        "test_only_api_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2346,7 +2347,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 22, "{rules:?}");
+    assert_eq!(rules.len(), 23, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2475,6 +2476,26 @@ fn pub_without_workspace_user() {
             "pub_without_workspace_user_evade",
             None,
             &["pub-without-workspace-user core_lib::inner::scale"],
+        ),
+    ]);
+}
+
+#[test]
+fn test_only_api() {
+    check(&[
+        case(
+            "test_only_api_pos",
+            None,
+            &[
+                "test-only-api core_lib::engine::Engine::replace_state",
+                "test-only-api core_lib::model::sample",
+            ],
+        ),
+        case("test_only_api_neg", None, &[]),
+        case(
+            "test_only_api_evade",
+            None,
+            &["unwired-code core_lib::engine::Engine::replace_state"],
         ),
     ]);
 }

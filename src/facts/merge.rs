@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::load::Dependencies;
 use super::program::{
     BlockingCall, ClockUse, ConfigField, DetachedTask, FieldReads, File, FileId, Gate, ImportPath,
     Item, ItemId, ItemKind, LogSwallow, Program, Reexport, Reference, SourceErasure, StubFn,
@@ -27,6 +28,7 @@ pub fn merge(
     publishable: &HashSet<String>,
     registry: &HashSet<String>,
     dev_only: &HashSet<String>,
+    dependencies: &Dependencies,
 ) -> Program {
     crates.sort_by(|a, b| {
         (a.target_kind, a.is_test_harness, &a.package, &a.target_src).cmp(&(
@@ -47,6 +49,10 @@ pub fn merge(
     for pkg in dev_only {
         let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
         program.dev_only_packages.insert(node);
+    }
+    for (pkg, features) in &dependencies.dev_only_features {
+        let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
+        program.dev_only_features.insert(node, features.clone());
     }
     let key_to_id = merge_items(&crates, &file_ids, &mut program);
     let (accesses, raw_forwarders, raw_accessors) =
@@ -455,6 +461,7 @@ fn merge_items(
                     field: item.field,
                     crate_allow: item.crate_allow.clone(),
                     visibility: item.visibility,
+                    cfg_features: item.cfg_features.clone(),
                     in_lib: krate.target_kind == TargetKind::Lib,
                 });
                 key_to_id.insert(item.key.clone(), id);

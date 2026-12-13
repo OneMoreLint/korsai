@@ -8,6 +8,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
+- `test-only-api` (`slop`): a library item gated by a feature that only `[dev-dependencies]` entries switch on, or a `#[cfg(test)]` item that is not private and that tests of another module use. `unwired-code` no longer reports an item that is not private and that such a feature gates.
 - `pub-without-workspace-user` (`architecture`): a `pub` function, type or constant of a library with `publish = false` that no other workspace crate and no binary, test or example target of its package uses. The fix is `pub(crate)`.
 - `shim-reexport` (`architecture`): a `pub use` or `pub type` alias of an item of another workspace crate that no called public function of the re-exporting crate names in its signature, or that code outside the crate imports beside another path to the same item. The `facades` option exempts packages that gather the API of their dependencies on purpose.
 - `generated` in `korsai.toml`: globs of generated files, read like `exclude_paths`. Every rule drops findings located in them, and `impl-away-from-type` also drops an `impl` written by hand for a type declared in one. Dropped findings are out of scope and are not counted as suppressed.

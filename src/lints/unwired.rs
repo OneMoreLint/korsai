@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::report::{HELD_IN_MIND, counted, item_display, item_location};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ItemId, ItemKind, Program};
+use crate::facts::{ItemId, ItemKind, Program, Visibility};
 
 const MAX_ANCESTOR_DEPTH: usize = 8;
 
@@ -208,6 +208,7 @@ fn is_judged(
             ItemKind::Function | ItemKind::Type | ItemKind::Constant
         )
         || item.trait_impl
+        || (item.visibility != Visibility::Private && program.dev_only_gate(id).is_some())
     {
         return false;
     }

@@ -11,7 +11,7 @@ use crate::diagnostic::Error;
 pub use crate::wire::TargetKind;
 pub use load::Located;
 pub use program::{
-    BlockingCall, ClockUse, CrateAllow, DetachedTask, File, FileId, Item, ItemId, ItemKind,
+    BlockingCall, ClockUse, CrateAllow, DetachedTask, File, FileId, Gate, Item, ItemId, ItemKind,
     LogSwallow, Program, Reexport, ReexportKind, Reference, SourceErasure, StubFn, SwallowedError,
     Visibility, Wrapper,
 };
@@ -29,6 +29,7 @@ pub fn analyze(located: Located, configuration: &Configuration) -> Result<Progra
         &loaded.publishable_packages,
         &loaded.registry_packages,
         &loaded.dev_only_packages,
+        &loaded.dependencies,
     ))
 }
 

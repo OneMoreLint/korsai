@@ -1,0 +1,11 @@
+[package]
+name = "fixtures"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+sample = []
+
+[dependencies]
+core-lib = { path = "../core" }

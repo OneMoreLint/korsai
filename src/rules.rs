@@ -127,6 +127,9 @@ rules! {
     TimeInTest => "time-in-test", Slop, TESTS,
         "Tests that rely on real wall-clock sleeps or elapsed-time measurements.",
         "use a paused or fake clock (`tokio::time::pause`, `#[tokio::test(start_paused = true)]`, an injected clock) instead of real sleeps and elapsed-time asserts";
+    TestOnlyApi => "test-only-api", Slop, TESTS,
+        "Library items that exist only for tests: gated by a feature that only dev-dependencies switch on, or `#[cfg(test)]` items that tests of other modules use.",
+        "test through the production API, or move the test support into a dev-only crate or a shared `#[cfg(test)]` module";
     SilentError => "silent-error", Slop, ERRORS,
         "Production code that silently discards `Result` errors.",
         "propagate the error with `?`, handle it, or log it; if dropping it is right, suppress the finding and say why";

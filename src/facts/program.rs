@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
 use crate::wire::{
@@ -19,6 +19,8 @@ pub struct Program {
     pub clock_uses: Vec<ClockUse>,
     pub publishable_packages: HashSet<NodeId>,
     pub dev_only_packages: HashSet<NodeId>,
+    /// Features of each package that only dev-dependency edges switch on.
+    pub dev_only_features: HashMap<NodeId, BTreeSet<String>>,
     pub swallowed_errors: Vec<SwallowedError>,
     pub blocking_calls: Vec<BlockingCall>,
     pub traits: Vec<TraitInfo>,
@@ -90,6 +92,8 @@ pub struct Item {
     /// The crate-root allow that silences this item.
     pub crate_allow: Option<CrateAllow>,
     pub visibility: Visibility,
+    /// The features a production build needs on to compile the item.
+    pub cfg_features: Vec<String>,
     /// Defined in the package's library target.
     pub in_lib: bool,
 }
@@ -306,6 +310,18 @@ impl Program {
 
     pub fn field(&self, id: ItemId) -> FieldFacts {
         self.item(id).field.unwrap_or_default()
+    }
+
+    /// The feature that gates an item and that only dev-dependency edges switch on.
+    pub fn dev_only_gate(&self, id: ItemId) -> Option<&str> {
+        let item = self.item(id);
+        let features = self
+            .dev_only_features
+            .get(&self.tree.package_of(item.owner)?)?;
+        item.cfg_features
+            .iter()
+            .find(|feature| features.contains(*feature))
+            .map(String::as_str)
     }
 }
 

@@ -9,6 +9,7 @@ mod report;
 mod stubs;
 mod swallow;
 mod tasks;
+mod test_api;
 mod traits;
 mod unwired;
 
@@ -37,6 +38,7 @@ pub fn check(
     diagnostics.extend(stubs::check(program, &liveness));
     diagnostics.extend(config_fields::check(program));
     diagnostics.extend(duplicates::check(program));
+    diagnostics.extend(test_api::check(program));
     diagnostics.sort_by(|a, b| {
         (&a.lint, &a.key, &a.location, &a.message).cmp(&(&b.lint, &b.key, &b.location, &b.message))
     });

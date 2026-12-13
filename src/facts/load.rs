@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,6 +37,8 @@ struct MetaPackage {
     #[serde(default)]
     dependencies: Vec<MetaDep>,
     targets: Vec<MetaTarget>,
+    #[serde(default)]
+    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +46,16 @@ struct MetaDep {
     name: String,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    rename: Option<String>,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default = "enabled")]
+    uses_default_features: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 pub(super) struct LoadedWorkspace {
@@ -53,6 +65,15 @@ pub(super) struct LoadedWorkspace {
     /// package has the `description` and `license` (or `license-file`) crates.io requires.
     pub(super) registry_packages: HashSet<String>,
     pub(super) dev_only_packages: HashSet<String>,
+    pub(super) dependencies: Dependencies,
+}
+
+/// Facts about the dependency edges between workspace packages, by crate name.
+#[derive(Debug, Default)]
+pub(super) struct Dependencies {
+    /// The features of a package that a dev-dependency edge switches on and no build without
+    /// dev-dependencies does.
+    pub(super) dev_only_features: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +140,7 @@ pub(super) fn load(
         registry_packages,
     } = collect_workspace_targets(&metadata, &workspace_root, &configuration.exclude)?;
     let dev_only_packages = collect_dev_only_packages(&metadata);
+    let dependencies = collect_dependencies(&metadata);
 
     let target_dir = workspace_root.join("target").join("korsai");
     let config_hash = fingerprint(configuration);
@@ -181,6 +203,7 @@ pub(super) fn load(
         publishable_packages,
         registry_packages,
         dev_only_packages,
+        dependencies,
     })
 }
 
@@ -447,4 +470,85 @@ fn target_kind(kinds: &[String]) -> TargetKind {
     } else {
         TargetKind::Other
     }
+}
+
+fn collect_dependencies(metadata: &Metadata) -> Dependencies {
+    let members: HashMap<&str, (&MetaPackage, String)> = metadata
+        .packages
+        .iter()
+        .filter(|pkg| metadata.workspace_members.contains(&pkg.id))
+        .map(|pkg| (pkg.name.as_str(), (pkg, package_crate_name(pkg))))
+        .collect();
+    let production = enabled_features(&members, EdgeKinds::Production);
+    let with_dev = enabled_features(&members, EdgeKinds::WithDev);
+    let mut dev_only_features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (crate_name, feature) in with_dev.difference(&production) {
+        dev_only_features
+            .entry((*crate_name).to_owned())
+            .or_default()
+            .insert((*feature).to_owned());
+    }
+    Dependencies { dev_only_features }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgeKinds {
+    Production,
+    WithDev,
+}
+
+/// The `(crate name, feature)` pairs of workspace packages that some build switches on: each
+/// package's own `default`, the features its workspace dependents ask for, and what those
+/// features imply. A feature asked for through an optional dependency counts as switched on.
+fn enabled_features<'a>(
+    members: &'a HashMap<&str, (&'a MetaPackage, String)>,
+    edges: EdgeKinds,
+) -> BTreeSet<(&'a str, &'a str)> {
+    let follows = |dep: &MetaDep| edges == EdgeKinds::WithDev || dep.kind.as_deref() != Some("dev");
+    let feature_of = |crate_name: &'a str, pkg: &'a MetaPackage, name: &str| {
+        pkg.features
+            .get_key_value(name)
+            .map(|(name, _)| (crate_name, name.as_str()))
+    };
+    let mut enabled: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut pending: Vec<(&str, &str)> = Vec::new();
+    for (pkg, crate_name) in members.values() {
+        pending.extend(feature_of(crate_name, pkg, "default"));
+        for dep in pkg.dependencies.iter().filter(|dep| follows(dep)) {
+            let Some((dep_pkg, dep_crate)) = members.get(dep.name.as_str()) else {
+                continue;
+            };
+            let defaults = dep.uses_default_features.then_some("default");
+            for name in dep.features.iter().map(String::as_str).chain(defaults) {
+                pending.extend(feature_of(dep_crate, dep_pkg, name));
+            }
+        }
+    }
+    while let Some((crate_name, feature)) = pending.pop() {
+        if !enabled.insert((crate_name, feature)) {
+            continue;
+        }
+        let Some((pkg, _)) = members
+            .values()
+            .find(|(_, name)| name.as_str() == crate_name)
+        else {
+            continue;
+        };
+        for implied in pkg.features.get(feature).into_iter().flatten() {
+            match implied.split_once('/') {
+                None => pending.extend(feature_of(crate_name, pkg, implied)),
+                Some((dep_name, dep_feature)) => {
+                    let dep_name = dep_name.trim_end_matches('?');
+                    for dep in pkg.dependencies.iter().filter(|dep| {
+                        follows(dep) && dep.rename.as_deref().unwrap_or(&dep.name) == dep_name
+                    }) {
+                        if let Some((dep_pkg, dep_crate)) = members.get(dep.name.as_str()) {
+                            pending.extend(feature_of(dep_crate, dep_pkg, dep_feature));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    enabled
 }
