@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
 ### Added
 
 - `synonym-function` (`architecture`): two or more inherent getters of one type that read the same field of `self` the same way (as a copy, or as a borrow) under different names, through `return`, a `let` binding, `.clone()` or `.as_str()` too. Functions that forward to the same function are not compared yet.
@@ -153,7 +155,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.4.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/OneMoreLint/korsai/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/OneMoreLint/korsai/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OneMoreLint/korsai/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OneMoreLint/korsai/compare/v0.1.0...v0.2.0
