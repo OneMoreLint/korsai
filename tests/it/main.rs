@@ -321,7 +321,7 @@ fn time_in_unit_test_helper() {
     let src = root.join("src");
     fs::write(
         src.join("lib.rs"),
-        "use std::time::{Duration, Instant};\n\npub fn prod_now() -> Instant {\n    Instant::now()\n}\n\n#[cfg(test)]\nmod tests {\n    use super::{Duration, Instant};\n\n    fn helper() -> Duration {\n        Instant::now().elapsed()\n    }\n\n    #[test]\n    fn checks() {\n        let _ = helper();\n    }\n\n    #[test]\n    fn deterministic_anchor_is_allowed() {\n        let base = Instant::now();\n        let _ = base + Duration::from_secs(1);\n    }\n}\n",
+        "use std::time::{Duration, Instant};\n\npub fn prod_now() -> Instant {\n    Instant::now()\n}\n\n#[cfg(test)]\nmod tests {\n    use super::{Duration, Instant};\n\n    fn helper() {\n        assert!(Instant::now().elapsed() < Duration::from_secs(5));\n    }\n\n    #[test]\n    fn checks() {\n        helper();\n    }\n\n    #[test]\n    fn deterministic_anchor_is_allowed() {\n        let base = Instant::now();\n        let _ = base + Duration::from_secs(1);\n    }\n}\n",
     )
     .unwrap();
     assert_eq!(
@@ -503,7 +503,7 @@ pub async fn offloaded_blocking() {
         let _ = sync_helper();
         let _ = std::fs::read("other.bin");
     });
-    let _ = handle.join();
+    drop(handle);
 }
 
 pub fn pure_sync_ok() -> io::Result<Vec<u8>> {
@@ -886,4 +886,174 @@ mod tests {
         keys(root),
         BTreeSet::from(["time-in-test clean::tests::sleep_with_system_time_still_reports".to_owned()])
     );
+}
+
+fn reports(root: PathBuf, lint: &str) -> Vec<korsai::Diagnostic> {
+    let configuration = Configuration {
+        root,
+        ..Configuration::default()
+    };
+    run(&configuration)
+        .unwrap()
+        .into_iter()
+        .filter(|diagnostic| diagnostic.lint.name() == lint)
+        .collect()
+}
+
+fn report<'a>(found: &'a [korsai::Diagnostic], key: &str) -> &'a korsai::Diagnostic {
+    found
+        .iter()
+        .find(|diagnostic| diagnostic.key == key)
+        .unwrap_or_else(|| panic!("no diagnostic for {key}"))
+}
+
+#[test]
+fn unwired_code_follows_reachability_and_reports_dead_groups() {
+    check(&[case(
+        "prec_unwired",
+        None,
+        &[
+            "unwired-code prec_unwired::Engine",
+            "unwired-code prec_unwired::Meter::reset",
+            "unwired-code prec_unwired::ping",
+            "unwired-code prec_unwired::tested_entry",
+        ],
+    )]);
+    let found = reports(workspace("prec_unwired", None), "unwired-code");
+    let engine = report(&found, "prec_unwired::Engine");
+    assert_eq!(
+        engine.message,
+        "4 items around `prec_unwired::Engine` are unreachable from production code"
+    );
+    assert_eq!(engine.notes.len(), 4);
+    let ping = report(&found, "prec_unwired::ping");
+    assert!(ping.notes.iter().any(|note| note.ends_with("`prec_unwired::pong`")));
+    let tested = report(&found, "prec_unwired::tested_entry");
+    assert_eq!(
+        tested.message,
+        "2 items around `prec_unwired::tested_entry` are only referenced from tests (1 test reference)"
+    );
+    assert!(found.iter().all(|diagnostic| diagnostic.location.is_some()));
+}
+
+#[test]
+fn blocking_in_async_tables_offloads_and_future_returning_roots() {
+    let found = reports(workspace("prec_async", None), "blocking-in-async");
+    let keys: BTreeSet<&str> = found.iter().map(|diagnostic| diagnostic.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "prec_async::async_closure_in_sync",
+            "prec_async::boxed_direct",
+            "prec_async::boxed_transitive",
+            "prec_async::file_io",
+            "prec_async::future_transitive",
+            "prec_async::main",
+            "prec_async::path_checks",
+            "prec_async::resolves",
+            "prec_async::syncs",
+            "prec_async::waits",
+        ])
+    );
+    assert!(
+        report(&found, "prec_async::boxed_direct")
+            .message
+            .starts_with("`prec_async::boxed_direct` runs on the async executor and calls")
+    );
+    assert!(
+        report(&found, "prec_async::file_io")
+            .message
+            .contains("`<std::fs::File as std::io::Read>::read_to_string`")
+    );
+    assert!(
+        report(&found, "prec_async::waits")
+            .message
+            .contains("`std::sync::mpsc::Receiver::recv`, `std::thread::JoinHandle::join`")
+    );
+    assert!(
+        report(&found, "prec_async::main")
+            .notes
+            .iter()
+            .any(|note| note.starts_with("startup code in `main`"))
+    );
+}
+
+#[test]
+fn silent_error_new_kinds_and_deliberate_choices() {
+    let found = reports(workspace("prec_errors", None), "silent-error");
+    let kinds: BTreeSet<(String, String)> = found
+        .iter()
+        .map(|diagnostic| (diagnostic.key.clone(), diagnostic.message.clone()))
+        .collect();
+    let expected = [
+        ("default_on_failure", "Err(_) => return Default::default()"),
+        ("dropped", "drop(<Result>)"),
+        ("empty_err_arm", "Err(_) => {}"),
+        ("if_let_without_else", "if let Ok(..) = <Result> without else"),
+        ("lookalike_flush", "let _ = <Result>"),
+        ("lookalike_send_error", "let _ = <Result>"),
+        ("lookalike_sender", "let _ = <Result>"),
+        ("success_on_failure", "Err(_) => return Ok(..)"),
+        ("unused_underscore_binding", "let _x = <Result> (never used)"),
+    ]
+    .map(|(name, kind)| {
+        let key = format!("prec_errors::{name}");
+        let message = format!("`{key}` silently discards errors: `{kind}`");
+        (key, message)
+    });
+    assert_eq!(kinds, BTreeSet::from(expected));
+}
+
+#[test]
+fn time_in_test_reports_sleeps_and_asserted_measurements_only() {
+    check(&[case(
+        "prec_clock",
+        None,
+        &[
+            "time-in-test prec_clock::asserts_on_a_measurement",
+            "time-in-test prec_clock::asserts_on_a_stored_measurement",
+            "time-in-test prec_clock::paused_but_the_thread_sleeps",
+            "time-in-test prec_clock::sleeps",
+        ],
+    )]);
+}
+
+#[test]
+fn wide_directory_skips_workspace_package_and_bin_directories() {
+    let root = workspace("clean", None);
+    let members = (0..16)
+        .map(|at| format!("\"crates/c{at:02}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    fs::remove_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!("[workspace]\nmembers = [{members}, \"tool\"]\nresolver = \"2\"\n"),
+    )
+    .unwrap();
+    for at in 0..16 {
+        let package = root.join(format!("crates/c{at:02}"));
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            format!("[package]\nname = \"c{at:02}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(package.join("src/lib.rs"), "pub fn f() -> u32 { 1 }\n").unwrap();
+    }
+    let bins = root.join("tool/src/bin");
+    fs::create_dir_all(&bins).unwrap();
+    fs::write(
+        root.join("tool/Cargo.toml"),
+        "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    )
+    .unwrap();
+    for at in 0..16 {
+        fs::write(bins.join(format!("b{at:02}.rs")), "fn main() {}\n").unwrap();
+    }
+    let wide: BTreeSet<String> = keys(root)
+        .into_iter()
+        .filter(|key| key.starts_with("wide-directory"))
+        .collect();
+    assert_eq!(wide, BTreeSet::new());
 }

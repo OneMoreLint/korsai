@@ -6,6 +6,17 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `silent-error`: report `let _x = <Result>` when `_x` is never used, `drop(<Result>)`, `Err(_) => return Ok(..)` / `return Default::default()` (success on failure), and `if let Ok(..) = <Result>` without `else` when the error is an I/O, parse, network or database error, each under its own kind.
+- `blocking-in-async`: report `Path::{exists,try_exists,is_file,is_dir,metadata,symlink_metadata,read_dir,read_link,canonicalize}`, `fs::{OpenOptions::open,read_link,hard_link,set_permissions,exists}`, `Child::{wait,wait_with_output}`, `mpsc::Receiver::{recv,recv_timeout}`, `JoinHandle::join`, `Barrier::wait`, `Condvar::wait*`, `ToSocketAddrs::to_socket_addrs`, `futures::executor::block_on`, `tokio::runtime::{Runtime,Handle}::block_on`, `reqwest::blocking`, `ureq` and `rusqlite` calls, and `std::io::{Read,Write,BufRead,Seek}` methods on a `std::fs::File`; treat `async || {}` closures as async, and start the transitive search from functions that return a future built from an `async` block (`-> impl Future`, `-> Pin<Box<dyn Future>>`, `#[async_trait]`).
+
+### Changed
+
+- `unwired-code`: decide liveness by reachability from production roots (binary `main`s, entry/FFI items, exported API of publishable libraries, dev-only packages, trait impls of live types) instead of "has one production reference", so dead clusters that only call each other are reported and a used method no longer keeps its type's unused methods alive; each dead group is reported once with its members listed in the notes.
+- `time-in-test`: report only real sleeps and timestamps whose elapsed-time measurement is asserted on; plain `now()` calls are no longer reported.
+- `blocking-in-async`: name non-`async` subjects accurately ("`x` runs on the async executor", "async code in `x`") and mark blocking in `main` as startup code.
+
 ### Fixed
 
 - `field-leak`: respect Rust's module-scoped privacy for strictly private fields accessed by sibling peers inside the declaring module, treat read-only `&self -> &T` accessors without interior mutability as benign inspection, and classify pure scalar observer methods (`len`, `is_empty`, `capacity`, `contains`, `contains_key`, `is_some`, `is_none`, `is_ok`, `is_err`, `count`) as read-only.
@@ -16,6 +27,11 @@ All notable changes to `korsai` are documented here. The format follows
 - `time-in-test`: allow single `SystemTime::now().duration_since(UNIX_EPOCH)` unique-ID / temp-dir nonces when no sleep or elapsed-time assertion is present.
 - `unwired-code`: skip test-only warnings on transitive `[dev-dependencies]`-only test-support / fixture workspace crates unless suppressed with bare `#[allow(dead_code)]`.
 - Automatically override unstable `codegen-backend` (e.g. Cranelift in Bevy workspaces) with `CARGO_PROFILE_DEV_CODEGEN_BACKEND=llvm` during `cargo check` so workspaces using custom dev codegen backends analyze out of the box.
+- `unwired-code`: never report items generated outside the workspace (`include!(concat!(env!("OUT_DIR"), ...))`), which had no location, and credit uses made inside an `impl` nested in a function body to the enclosing function.
+- `blocking-in-async`: treat `tokio::task::block_in_place`, `actix_web::web::block`, and `blocking::unblock` / `smol::unblock` as offloading.
+- `silent-error`: judge `Err` arms on the source (a logging macro compiled out by a feature, or an explaining comment, is not silence); skip discards explained by a comment on the same or previous line, cleanup errors dropped before `return Err(..)` or inside error-handler closures, `#[cold]` and error-returning functions, `try_*` control-flow errors (`TryLockError`, `TryReserveError`, `TryRecvError`), and borrowed rest-of-input errors (`&OsStr`); match the ignored error types, channel senders and `flush()` against their real std/Tokio/crossbeam/futures definitions instead of any type with the same name.
+- `time-in-test`: a `tokio::time::pause()` outside any item no longer silences every clock in the crate, a pause inside a helper the test calls is recognized, pausing no longer hides `std::thread::sleep`, and `start_paused = true` is read from the attribute's tokens.
+- `wide-directory`: skip `src/bin/` and directories whose members are different workspace packages (`crates/` in a monorepo).
 - Add `preserve_rpath` to the generated Homebrew formula so macOS installs do not fail Mach-O dylib ID relocation on bundled `rustc` libraries.
 
 ## [0.1.0] - 2026-12-13

@@ -1,0 +1,6 @@
+[package]
+name = "prec_errors"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
