@@ -17,6 +17,8 @@ pub struct Program {
     pub traits: Vec<TraitInfo>,
     pub trait_impls: Vec<TraitImpl>,
     pub derive_used: HashSet<ItemId>,
+    pub log_swallows: Vec<LogSwallow>,
+    pub source_erasures: Vec<SourceErasure>,
 }
 
 /// A bare crate-root `#![allow(dead_code)]` (no reason, not through `cfg_attr`).
@@ -195,6 +197,36 @@ pub enum Wrapper {
         stored: Vec<ItemId>,
         to_read: bool,
     },
+}
+
+/// An error handled only by logging it (`log-and-swallow`); fields as in `RawLogSwallow`.
+#[derive(Debug, Clone)]
+pub struct LogSwallow {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub holder: Option<ItemId>,
+    pub shape: String,
+    pub error: String,
+    pub call: Option<String>,
+    pub logger: String,
+    pub outcome: String,
+    pub returns: String,
+}
+
+/// An error converted without its `source()` chain (`error-source-erasure`); fields as in
+/// `RawSourceErasure`.
+#[derive(Debug, Clone)]
+pub struct SourceErasure {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub holder: Option<ItemId>,
+    pub error: String,
+    pub call: Option<String>,
+    pub target: String,
+    pub via: String,
+    pub holds: String,
 }
 
 impl Program {

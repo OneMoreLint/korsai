@@ -157,6 +157,10 @@ pub struct CrateFacts {
     pub trait_impls: Vec<RawTraitImpl>,
     #[serde(default)]
     pub derive_used: Vec<CanonicalKey>,
+    #[serde(default)]
+    pub log_swallows: Vec<RawLogSwallow>,
+    #[serde(default)]
+    pub source_erasures: Vec<RawSourceErasure>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,6 +305,51 @@ pub struct RawTraitImpl {
     pub self_is_local_adt: bool,
     pub is_blanket: bool,
     pub test: bool,
+}
+
+/// An error handled only by logging it, after which the code goes on as if the call had
+/// succeeded (`log-and-swallow`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawLogSwallow {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// `match arm`, `if let Err`, `unwrap_or_else(|e| ..)`, ...
+    pub shape: String,
+    /// The error type, by path (`std::io::Error`).
+    pub error: String,
+    /// The function or method the error came from (`std::fs::read_to_string`), or the local
+    /// holding it in backticks; `None` when neither is known.
+    pub call: Option<String>,
+    /// The logging macro (`log::warn!`, `tracing::error!`, `eprintln!`).
+    pub logger: String,
+    /// What happens after logging: `continues`, `returns `Ok(())``, `continues with `None``.
+    pub outcome: String,
+    /// Why `?` was available: `it returns `Result``.
+    pub returns: String,
+    pub in_test: bool,
+}
+
+/// An error converted in a way that drops its `source()` chain (`error-source-erasure`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawSourceErasure {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// The error type converted, by path.
+    pub error: String,
+    pub call: Option<String>,
+    /// The error type it is converted into.
+    pub target: String,
+    /// How the error is erased: `` `to_string()` ``, `` `format!` ``, `` `anyhow::anyhow!` ``, `` `|_|` ``.
+    pub via: String,
+    /// Evidence that `target` could have kept the error as its source.
+    pub holds: String,
+    pub in_test: bool,
 }
 
 pub const CLOCK_CALLS: &[&str] = &[

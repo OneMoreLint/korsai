@@ -20,6 +20,7 @@ mod extract;
 mod files;
 mod keys;
 mod types;
+mod swallow;
 
 use std::fs;
 use std::path::{Path, PathBuf};

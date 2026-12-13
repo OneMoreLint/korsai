@@ -7,6 +7,7 @@ mod layout;
 mod leaks;
 mod report;
 mod shallow;
+mod swallow;
 mod tangles;
 mod traits;
 mod unwired;
@@ -28,6 +29,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(traits::check(program));
     diagnostics.extend(unwired::check(program));
     diagnostics.extend(crate_allow::check(program));
+    diagnostics.extend(swallow::check(program));
     diagnostics.sort_by(|a, b| {
         a.lint
             .cmp(&b.lint)

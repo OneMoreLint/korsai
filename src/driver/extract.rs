@@ -133,6 +133,7 @@ pub fn extract(
     facts.swallowed_errors = walker.swallowed_errors;
     facts.blocking_calls = walker.blocking_calls;
     facts.derive_used = derive_used.into_iter().collect();
+    super::swallow::extract(tcx, &keys, ws_root, &mut facts);
     facts
 }
 

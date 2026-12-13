@@ -204,7 +204,7 @@ fn async_output_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
     None
 }
 
-fn is_string_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+pub fn is_string_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     match ty.kind() {
         ty::Ref(_, inner, _) => matches!(inner.kind(), ty::Str),
         ty::Adt(adt, args) => {
@@ -375,7 +375,7 @@ fn detect_stmt<'tcx>(
     }
 }
 
-fn detect_expr<'tcx>(
+pub fn detect_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
@@ -448,7 +448,7 @@ fn is_deliberate(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, hir_id: HirId, spa
 /// `let _ = self.print(); // Swallow broken pipe errors`, or such a comment on the line above.
 /// Only a comment that states the intent counts: code that comments every line
 /// (`// Try to read config`) says nothing about the discarded error.
-fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
+pub fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
     let source_map = tcx.sess.source_map();
     let (Ok(first), Ok(last)) = (source_map.lookup_line(span.lo()), source_map.lookup_line(span.hi()))
     else {
@@ -506,7 +506,7 @@ const INTENT: [&str; 25] = [
 /// at a word boundary: `ignored`, `intentionally` and `deliberately` match). A
 /// `korsai: allow(..)` suppression is left to the suppression pass, which requires a reason
 /// and counts what it hides.
-fn states_intent(comment: &str) -> bool {
+pub fn states_intent(comment: &str) -> bool {
     let comment = comment.to_lowercase();
     if comment.contains("korsai:") {
         return false;
@@ -522,7 +522,7 @@ fn states_intent(comment: &str) -> bool {
 }
 
 /// Splits source into its code and its comments (`//` to the end of the line, `/* .. */`).
-fn split_comments(text: &str) -> (String, String) {
+pub fn split_comments(text: &str) -> (String, String) {
     let (mut code, mut comments) = (String::new(), String::new());
     let mut rest = text;
     while !rest.is_empty() {
@@ -603,7 +603,7 @@ fn returns_err_after(block: &Block<'_>, child: HirId) -> bool {
 
 /// `#[cold]` error paths and functions that return an error value are building the error the
 /// caller will see; a fallback inside them is part of that construction.
-fn builds_errors(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
+pub fn builds_errors(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
     if !matches!(tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn) {
         return false;
     }
@@ -624,7 +624,7 @@ fn builds_errors(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
 }
 
 /// A type implementing `std::error::Error` (or `anyhow::Error` / `eyre::Report`).
-fn is_error_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+pub fn is_error_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     let ty::Adt(adt, _) = ty.kind() else {
         return false;
     };
@@ -680,7 +680,7 @@ fn is_io_or_parse_error<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     IO_OR_PARSE_ERRORS.contains(&(krate, name))
 }
 
-fn in_module(tcx: TyCtxt<'_>, def_id: DefId, module: &str) -> bool {
+pub fn in_module(tcx: TyCtxt<'_>, def_id: DefId, module: &str) -> bool {
     let mut cursor = tcx.opt_parent(def_id);
     while let Some(parent) = cursor {
         if matches!(tcx.def_kind(parent), DefKind::Mod)
@@ -803,7 +803,7 @@ fn peel_await_and_drop<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
     }
 }
 
-fn is_benign_discarded_expr<'tcx>(
+pub fn is_benign_discarded_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
