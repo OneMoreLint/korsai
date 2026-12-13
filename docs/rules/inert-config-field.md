@@ -1,6 +1,8 @@
 # `inert-config-field`
 
-Profile: `slop` (on by default) · Severity: error.
+**Profile:** slop · **Severity:** error · **Category:** Dead & hollow layers
+
+On by default.
 
 ## What it catches
 
@@ -51,6 +53,21 @@ from an HTTP API or a JSON protocol (`reqwest::Response::json`,
 not configuration. Its unread fields document the format, so the rule leaves
 them alone.
 
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+error[inert-config-field]: config field `Cli::dry_run` is accepted through clap but read only by derived impls
+  --> src/cli.rs:11:9
+   |
+11 |     pub dry_run: bool,
+   |         ^^^^^^^
+   = evidence: production code parses `Cli`, but nothing outside derived impls (`Parser`, `Debug`, `Clone`, ...) reads `Cli::dry_run`
+   = fix: read `Cli::dry_run` where the setting should take effect, or delete the field and its documentation
+   = legit if: `Cli::dry_run` is accepted only so that older command lines keep working; then add `// korsai-ignore[inert-config-field]: <reason>`
+```
+
 ## Why it matters
 
 The knob is accepted, documented and validated, and then does nothing. Users
@@ -66,28 +83,19 @@ Use the setting where it should take effect, or delete the field and its
 documentation. Deleting a field that old config files still set needs
 `#[serde(default)]` on its replacement, or `#[serde(deny_unknown_fields)]` off.
 
-## How to suppress
+## When the finding is wrong
 
-Give the field `#[allow(dead_code, reason = "...")]` (or `#[expect(dead_code,
-reason = "...")]`). Or put a comment with a reason on the reported line or on
-the line above it (the reason is required; without one the suppression is
-ignored and the finding says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(inert-config-field) — <why this is fine here>
+// korsai-ignore[inert-config-field]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[inert-config-field]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(inert-config-field) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(inert-config-field) — <why this is fine in this file>
-```
+`#[allow(dead_code, reason = "...")]` (or `#[expect(dead_code, reason = "...")]`) on the field also keeps it out of the rule.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.inert-config-field] enabled = false`. To adopt korsai on existing
-code, record current findings with `korsai check --write-baseline
-korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.inert-config-field] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Not reported
 

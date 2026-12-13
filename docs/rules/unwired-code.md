@@ -1,6 +1,8 @@
 # `unwired-code`
 
-Profile: `slop` (on by default) · Severity: error.
+**Profile:** slop · **Severity:** error · **Category:** Dead & hollow layers
+
+On by default.
 
 ## What it catches
 
@@ -9,6 +11,21 @@ Production functions, types and constants that no production code uses:
 - items referenced only from tests,
 - items kept alive by a bare `#[allow(dead_code)]`,
 - unused `pub` items in binaries and `publish = false` crates.
+
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`
+  --> src/main.rs:13:4
+   |
+13 | fn reported() -> u32 {
+   |    ^^^^^^^^
+   = evidence: the `#[allow(dead_code)]` gives no `reason`, so it reads as hiding dead code
+   = fix: delete `mixed::reported`, or call it from production code and drop the allow
+   = legit if: `mixed::reported` is used where korsai cannot see, such as by symbol name, through FFI, or by a build configuration not checked here; then add `#[allow(dead_code, reason = "<reason>")]`
+```
 
 ## Why it matters
 
@@ -23,27 +40,19 @@ tests. When an item is deliberately kept unused (a feature-gated platform
 helper, an FFI entry point), say why with `#[allow(dead_code, reason = "..")]`
 or a korsai suppression.
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(unwired-code) — <why this is fine here>
+// korsai-ignore[unwired-code]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[unwired-code]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(unwired-code) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(unwired-code) — <why this is fine in this file>
-```
+`#[allow(dead_code, reason = "...")]` on the item also keeps it out of the rule, as the finding's `legit if:` line says; a bare `#[allow(dead_code)]` does not.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.unwired-code] enabled = false`. To adopt korsai on existing code, record
-current findings with `korsai check --write-baseline korsai-baseline.json` and
-run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.unwired-code] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

@@ -1,12 +1,32 @@
 # `module-cycle`
 
-Profile: `architecture` (opt-in) · Severity: error. Run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+**Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
+
+Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
 
 ## What it catches
 
 Sibling modules of one package that depend on each other in a circle
 through behavior or values (calls, constants, constructors). Pure type
 mentions in signatures do not count.
+
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+warning[module-cycle]: 2 modules in `net` use each other in a circle
+  --> src/kinds.rs:10:21
+   |
+10 |         (backlog <= BACKLOG_MOST).then_some(Stream {
+   |                     ^^^^^^^^^^^^
+   = evidence: members: kinds, socket
+   = evidence: src/kinds.rs:10:21: `kinds` uses `socket` by 1 item: BACKLOG_MOST
+   = evidence: src/socket.rs:6:5: `socket` uses `kinds` by 1 item: Stream::new
+   = evidence: circle: kinds -> socket, socket -> kinds
+   = fix: cut the circle where it is thinnest: `kinds` uses `socket` only through `BACKLOG_MOST`, so move that into a module both can use, or merge the modules
+   = legit if: the modules are one unit split into files for size, and neither is used on its own; then add `// korsai-ignore[module-cycle]: <reason>`
+```
 
 ## Why it matters
 
@@ -19,27 +39,17 @@ cycles accumulate silently.
 Move the items both modules need into a lower module, merge the modules, or
 invert one dependency (pass a value or callback in instead of reaching out).
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(module-cycle) — <why this is fine here>
+// korsai-ignore[module-cycle]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[module-cycle]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(module-cycle) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(module-cycle) — <why this is fine in this file>
-```
-
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.module-cycle] enabled = false`. To adopt korsai on existing code, record
-current findings with `korsai check --write-baseline korsai-baseline.json` and
-run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.module-cycle] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

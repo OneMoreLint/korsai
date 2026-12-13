@@ -1,11 +1,28 @@
 # `long-file`
 
-Profile: `architecture` (opt-in) · Severity: error. Run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+**Profile:** architecture · **Severity:** warning · **Category:** Layout
+
+Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
 
 ## What it catches
 
 Non-generated production files with more than 2,000 lines, not counting doc
 comments, inline `#[cfg(test)]` modules or generated files.
+
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+warning[long-file]: `src/m00.rs` is long: it has 2001 lines, more than 2000
+  --> src/m00.rs:1:1
+   |
+ 1 | pub fn f() {}
+   | ^^^
+   = evidence: 2001 lines, not counting doc comments and `#[cfg(test)]` modules
+   = fix: split `src/m00.rs` along its responsibilities into submodules
+   = legit if: the file is one cohesive unit, such as a table or a state machine that reads best in one place; then add `// korsai-ignore-file[long-file]: <reason>` at its top
+```
 
 ## Why it matters
 
@@ -16,27 +33,19 @@ review, and agents working on them load more context than the change needs.
 
 Split the file along its responsibilities into submodules.
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(long-file) — <why this is fine here>
+// korsai-ignore[long-file]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[long-file]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(long-file) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(long-file) — <why this is fine in this file>
-```
+The finding sits at the top of the file, so `// korsai-ignore-file[long-file]: <why>` anywhere in the file is the usual way.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.long-file] enabled = false`. To adopt korsai on existing code, record
-current findings with `korsai check --write-baseline korsai-baseline.json` and
-run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.long-file] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

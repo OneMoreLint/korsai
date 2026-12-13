@@ -1,6 +1,8 @@
 # `error-source-erasure`
 
-Profile: `slop` (on by default) · Severity: error.
+**Profile:** slop · **Severity:** error · **Category:** Error discipline
+
+On by default.
 
 ## What it catches
 
@@ -41,6 +43,22 @@ The error is reported when:
   (alloy's `TransportErrorKind::custom_str(&format!("{e}"))` beside
   `TransportErrorKind::custom(e)`).
 
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+error[error-source-erasure]: `erasure_map_err::read_to_string_lossy` turns the `std::io::Error` from `std::fs::read_to_string` into text with `to_string()`, dropping its `source()` chain
+  --> src/lib.rs:62:5
+   |
+62 |     fs::read_to_string(path).map_err(|e| AppError::Parse(e.to_string()))
+   |     ^^^^^^^^^^^^^^^^^^
+   = evidence: `map_err` only uses the error through `to_string()` to build the `AppError`
+   = evidence: `AppError::Io` holds a `std::io::Error`, so `AppError` can carry a source
+   = fix: in `map_err`, keep the `std::io::Error` from `std::fs::read_to_string` as the source of the `AppError`: `AppError::Io` holds a `std::io::Error`, so `AppError` can carry a source
+   = legit if: the error crosses a boundary where its cause must not leak, such as a message sent to a client; then add `// korsai-ignore[error-source-erasure]: <reason>`
+```
+
 ## Why it matters
 
 `source()` is how callers and error reporters (`{:#}`, `anyhow`'s `Caused by:`,
@@ -60,16 +78,19 @@ can downcast it, match on its kind, or see its own causes. Coding agents write
 - With a foreign type that has one: its constructor that takes the error
   (`TransportErrorKind::custom(e)`).
 
-## How to suppress
+## When the finding is wrong
+
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(error-source-erasure) — <why only the text may survive>
+// korsai-ignore[error-source-erasure]: <why the code stays>
 ```
 
-on the reported line or the line above. A comment stating the intent (`//
-intentionally drop the error: ...`) on the line above or inside the closure or
-branch also keeps the rule quiet. See [`silent-error`](silent-error.md#how-to-suppress)
-for `korsai.toml` and baselines.
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[error-source-erasure]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(error-source-erasure) — <reason>` still works, with a note naming the new form.
+
+A comment that states the intent (`// intentionally drop the error: ...`) on the line above, or inside the closure or branch, also keeps the rule quiet.
+
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.error-source-erasure] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Precision
 

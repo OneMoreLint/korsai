@@ -1,6 +1,8 @@
 # `blocking-in-async`
 
-Profile: `slop` (on by default) · Severity: error.
+**Profile:** slop · **Severity:** error · **Category:** Async safety
+
+On by default.
 
 ## What it catches
 
@@ -13,6 +15,21 @@ synchronous calls across crates.
 pub async fn load(path: &Path) -> io::Result<String> {
     std::fs::read_to_string(path) // blocks the executor thread
 }
+```
+
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+error[blocking-in-async]: `prec_async::boxed_direct` runs on the async executor and calls blocking operations directly: `std::fs::read_to_string`
+  --> src/main.rs:14:27
+   |
+14 |     Box::pin(async move { std::fs::read_to_string(&p).map(|s| s.len()).unwrap_or(0) })
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^
+   = evidence: src/main.rs:14:27: `std::fs::read_to_string`
+   = fix: in `prec_async::boxed_direct`, use the async versions (`std::fs::read_to_string` → `tokio::fs::read_to_string`) or move the blocking calls into `tokio::task::spawn_blocking`
+   = legit if: the calls cannot block for long, such as reading a small local file, or this code runs on a thread set aside for blocking work; then add `// korsai-ignore[blocking-in-async]: <reason>`
 ```
 
 ## Why it matters
@@ -29,27 +46,17 @@ paths without noticing.
 - Or move the blocking work off the executor with
   `tokio::task::spawn_blocking` (or `std::thread::spawn` for long-lived work).
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(blocking-in-async) — <why this is fine here>
+// korsai-ignore[blocking-in-async]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[blocking-in-async]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(blocking-in-async) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(blocking-in-async) — <why this is fine in this file>
-```
-
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.blocking-in-async] enabled = false`. To adopt korsai on existing code, record
-current findings with `korsai check --write-baseline korsai-baseline.json` and
-run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.blocking-in-async] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

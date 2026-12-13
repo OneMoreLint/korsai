@@ -1,6 +1,8 @@
 # `stringly-error`
 
-Profile: `slop` (on by default) · Severity: error.
+**Profile:** slop · **Severity:** error · **Category:** Error discipline
+
+On by default.
 
 ## What it catches
 
@@ -9,6 +11,21 @@ Public functions and `async fn`s that return `Result<_, String>`,
 
 ```rust
 pub fn parse_port(text: &str) -> Result<u16, String> { .. }
+```
+
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+error[stringly-error]: `col_locations::stringly` returns a stringly-typed error (`Result<_, String>` or `&str`)
+  --> src/lib.rs:21:8
+   |
+21 | pub fn stringly() -> Result<u32, String> {
+   |        ^^^^^^^^
+   = evidence: `col_locations::stringly` is public, so callers outside its module get the failure only as text
+   = fix: give `col_locations::stringly` an error enum with a variant per failure that implements `std::error::Error`, or return `anyhow::Error` when callers only report it
+   = legit if: every caller only shows the message to a person and never tells failures apart; then add `// korsai-ignore[stringly-error]: <reason>`
 ```
 
 ## Why it matters
@@ -24,27 +41,17 @@ Return a typed error: an `enum` implementing `std::error::Error` (by hand or
 with `thiserror`), or `Box<dyn Error + Send + Sync>` / `anyhow::Error` at
 application boundaries.
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(stringly-error) — <why this is fine here>
+// korsai-ignore[stringly-error]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[stringly-error]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(stringly-error) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(stringly-error) — <why this is fine in this file>
-```
-
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.stringly-error] enabled = false`. To adopt korsai on existing code, record
-current findings with `korsai check --write-baseline korsai-baseline.json` and
-run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.stringly-error] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

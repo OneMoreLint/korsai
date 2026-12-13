@@ -1,6 +1,8 @@
 # `time-in-test`
 
-Profile: `slop` (on by default) · Severity: error.
+**Profile:** slop · **Severity:** error · **Category:** Tests
+
+On by default.
 
 ## What it catches
 
@@ -13,6 +15,23 @@ async fn retries() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(start.elapsed() < Duration::from_secs(2));
 }
+```
+
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+error[time-in-test]: `clock::waits` uses the real clock: `std::thread::sleep`, `std::time::Instant::now`
+  --> tests/waits.rs:6:17
+   |
+ 6 |     let start = Instant::now();
+   |                 ^^^^^^^^^^^^
+   = evidence: tests/waits.rs:6:17: `std::time::Instant::now`
+   = evidence: tests/waits.rs:7:5: `std::thread::sleep`
+   = evidence: tests/waits.rs:8:5: `std::thread::sleep`
+   = fix: in `clock::waits`, wait for the event the test needs (a channel, `tokio::sync::Notify`) instead of sleeping, or pause Tokio's clock with `#[tokio::test(start_paused = true)]`; give the code under test a clock the test controls instead of reading the system clock
+   = legit if: the test measures real time on purpose, such as a timeout guard, and its margin is wide enough that a slow machine cannot fail it; then add `// korsai-ignore[time-in-test]: <reason>`
 ```
 
 ## Why it matters
@@ -29,27 +48,17 @@ expect.
 - Wait on the event itself (a channel, a `Notify`, a barrier) instead of
   sleeping.
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(time-in-test) — <why this is fine here>
+// korsai-ignore[time-in-test]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[time-in-test]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(time-in-test) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(time-in-test) — <why this is fine in this file>
-```
-
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.time-in-test] enabled = false`. To adopt korsai on existing code, record
-current findings with `korsai check --write-baseline korsai-baseline.json` and
-run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.time-in-test] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

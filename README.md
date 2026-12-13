@@ -22,19 +22,24 @@ Coding agents routinely write Rust that passes `cargo check`, Clippy, and unit t
 `korsai` catches that whole-workspace slop **deterministically** using a two-phase **`rustc_driver`** architecture — exact compiler types, full macro/trait resolution, zero LLM-as-a-judge, byte-identical output on every run.
 
 ```text
-error[blocking-in-async]: async `claw_rag_service::search::query_index` transitively calls blocking operations: `std::fs::create_dir_all`
-  --> crates/claw-rag-service/src/search.rs:11:14
-  = note: call chain: claw_rag_service::search::query_index -> claw_rag_service::db::open_db
-  = note: crates/claw-rag-service/src/db.rs:34:5: `std::fs::create_dir_all`
+error[blocking-in-async]: `prec_async::boxed_transitive` runs on the async executor and transitively calls blocking operations: `std::fs::read`
+  --> src/main.rs:21:4
+   |
+21 | fn boxed_transitive(p: String) -> Pin<Box<dyn Future<Output = usize> + Send>> {
+   |    ^^^^^^^^^^^^^^^^
+   = evidence: call chain: prec_async::boxed_transitive -> prec_async::read_config
+   = evidence: src/main.rs:18:5: `std::fs::read`
+   = fix: call `prec_async::read_config` through `tokio::task::spawn_blocking` from `prec_async::boxed_transitive`; or make `prec_async::read_config` async and, in it, use the async versions (`std::fs::read` → `tokio::fs::read`) or move the blocking calls into `tokio::task::spawn_blocking`
+   = legit if: the calls cannot block for long, such as reading a small local file, or this code runs on a thread set aside for blocking work; then add `// korsai-ignore[blocking-in-async]: <reason>`
 
-error[single-impl-trait]: trait `runtime::plugin_lifecycle::PluginLifecycle` has no production implementations
-  --> crates/runtime/src/plugin_lifecycle.rs:238:11
-  = note: remove the unused trait or wire an implementation
-
-error[unwired-code]: `runtime::session_settings::SettingApplicator::apply_global` is only referenced from tests (11 test references)
-  --> crates/runtime/src/session_settings.rs:282:12
-
-korsai: 3 errors
+error[fake-implementation]: `stub_fake::send_email` ignores `to`, `subject`, `body` and always returns `Ok(())`
+  --> src/main.rs:55:8
+   |
+55 | pub fn send_email(to: &str, subject: &str, body: &str) -> Result<(), AppError> {
+   |        ^^^^^^^^^^
+   = evidence: its comment calls it a placeholder: "In a real implementation, this would talk to the SMTP relay."
+   = fix: implement `stub_fake::send_email` so that it uses `to`, `subject` and `body`; until then, make the placeholder fail loudly with `todo!()` or an error
+   = legit if: returning `Ok(())` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder
 ```
 
 ---
@@ -149,24 +154,70 @@ Command-line flags win: `--only` replaces every other selection, `--profile` rep
 
 ### 4. Suppress a finding, with a reason
 
-Every finding shows how to silence it. Put the comment on the reported line or on the line above it (attributes and other comments in between are fine):
+When the `legit if:` line of a finding applies, keep the code and say why in a comment:
 
 ```rust
-// korsai: allow(silent-error) — best-effort cleanup; the temp dir may be gone already
+// korsai-ignore[silent-error]: best-effort cleanup; the temp dir may be gone already
 let _ = fs::remove_dir_all(&scratch);
+
+let port = env_port().unwrap_or(8080); // korsai-ignore[silent-error]: a bad PORT falls back on purpose
 ```
 
-`--` or `:` also work as the separator. The reason is required: a suppression without one is ignored, and the finding says why. `//! korsai: allow(<rule>) — <reason>` in a file's header covers the whole file. Suppressed findings are counted in the summary (`korsai: ok (3 suppressed)`), and suppressions that no longer match a finding are listed as notes.
+The comment covers the next line of code (past blank lines, other comments and attribute lines, down to the item), or its own line when it follows code. `// korsai-ignore-file[<rule>]: <reason>` covers the whole file, and one comment can name several rules: `korsai-ignore[silent-error, blocking-in-async]`. The reason is required. korsai ignores a comment without one, with an unknown rule or with no rule, and prints a note. It also notes a comment that silences nothing while its rule runs, so stale suppressions do not pile up. Notes never change the exit code. Suppressed findings are counted in the summary (`korsai: no findings (3 suppressed)`).
+
+The older `// korsai: allow(<rule>) — <reason>`, and `//! korsai: allow(<rule>) — <reason>` in a file's header, still work; each use adds a note naming the new form.
 
 ### 5. Adopt gradually with a baseline
 
-`--write-baseline <file>` records the current findings and exits `0`; commit the file. `--baseline <file>` then hides those findings and fails only on new ones (`korsai: 1 error (12 baselined)`). Fingerprints hash the rule and the names involved, not line numbers, so moving code does not invalidate the baseline; fixing a finding simply removes it. Rewrite the baseline when you pay debt down.
+`--write-baseline <file>` records the current findings and exits `0`; commit the file. `--baseline <file>` then hides those findings and fails only on new ones (`1 finding in 1 file (12 baselined)`). Fingerprints hash the rule and the names involved, not line numbers, so moving code does not invalidate the baseline; fixing a finding simply removes it. Rewrite the baseline when you pay debt down.
 
 ### Output formats
 
-- **text** (default): findings grouped by file and sorted by line and column (`file:line:column`, 1-based, at the item's name, the call or the match arm), each with `= note:` evidence, `= help:` fix guidance, the `= allow:` comment to suppress it, and a `= docs:` link.
-- **json**: `{"version": 1, "count", "suppressed", "baselined", "notes", "diagnostics": [...]}`. Each diagnostic has `rule` (and the older alias `lint`), `severity`, `profile`, `key`, `fingerprint`, `message`, `location` (`file`, `line`, `column`; 1-based, `column` counts characters), `notes`, `help`, `suppress` and `docs`. Diagnostics are ordered by rule, key, file, line, column and message. Output is byte-identical across runs.
-- **sarif**: SARIF 2.1.0 for GitHub code scanning (`github/codeql-action/upload-sarif`), with rule metadata, `helpUri` links, `partialFingerprints`, and `startLine`/`startColumn` regions.
+`--format text` (the default) prints each finding with its source line and carets under what it is about, then `= evidence:`, `= fix:` and `= legit if:` lines, sorted by file, line and column. Notes follow, then a summary: `2 findings in 1 file (1 suppressed, 3 baselined)`, or `korsai: no findings`. Findings of `slop` rules are errors and the others warnings; any finding exits with `1`.
+
+### JSON output
+
+`--format json` prints one object, the same contract as tsuka and kotachi. `schema_version` changes only when a field changes meaning or goes away.
+
+```json
+{
+  "schema_version": 2,
+  "tool": { "name": "korsai", "version": "0.3.0" },
+  "count": 1,
+  "suppressed": 0,
+  "baselined": 0,
+  "findings": [
+    {
+      "rule": "stringly-error",
+      "severity": "error",
+      "profile": "slop",
+      "category": "Error discipline",
+      "fingerprint": "13f5ce6849e5deeb",
+      "message": "`col_locations::stringly` returns a stringly-typed error (`Result<_, String>` or `&str`)",
+      "location": { "file": "src/lib.rs", "line": 21, "column": 8, "end_line": 21, "end_column": 16 },
+      "evidence": ["`col_locations::stringly` is public, so callers outside its module get the failure only as text"],
+      "fix": "give `col_locations::stringly` an error enum with a variant per failure that implements `std::error::Error`, or return `anyhow::Error` when callers only report it",
+      "legit_if": "every caller only shows the message to a person and never tells failures apart; then add `// korsai-ignore[stringly-error]: <reason>`",
+      "suppress": "// korsai-ignore[stringly-error]: <reason>",
+      "docs_url": "https://github.com/OneMoreLint/korsai/blob/main/docs/rules/stringly-error.md"
+    }
+  ],
+  "notes": []
+}
+```
+
+Lines and columns are 1-based. Columns count characters (Unicode code points), and `end_column` is the column after what the finding is about. `location` is `null` for a finding without one, such as a wide directory with no module file. `suppress` is the comment that silences the finding. A note has a `message` and a `location`. Findings are ordered by rule, then by what they are about, and the output is byte-identical across runs.
+
+### GitHub code scanning
+
+```yaml
+- run: korsai check --format sarif > korsai.sarif || true
+- uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: korsai.sarif
+```
+
+SARIF 2.1.0 results carry the level of their rule's profile, start and end positions (`columnKind` is `unicodeCodePoints`), and a message with the evidence, fix and legit-if. Each result carries the finding's fingerprint as `partialFingerprints["korsai/v1"]`, so code scanning keeps tracking an alert when the lines around it move. Findings without a location point at the workspace `Cargo.toml`.
 
 ---
 
@@ -203,7 +254,7 @@ Good Rust workspaces have deep crates, tight encapsulation, explicit error handl
 
 All 12 rules were tuned and validated across **12 real-world Rust repositories** (7 hand-crafted reference codebases alongside 5 large AI-generated codebases). Each rule has a page under [`docs/rules/`](docs/rules/) with what it catches, how to fix it, how to suppress it, and its known limitations.
 
-Rules come in two profiles:
+Rules come in two profiles. Findings of `slop` rules are errors, findings of `architecture` rules warnings; both fail the run.
 
 - **`slop`** (default): `silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`, `error-source-erasure`, `detached-fallible-task`, `fake-implementation`, `inert-config-field`. Precise checks for the mistakes coding agents make.
 - **`architecture`** (opt-in with `--profile architecture` or `--profile all`): `tangle`, `module-cycle`, `pass-through-layer`, `field-leak`, `wide-directory`, `long-file`, `log-and-swallow`. Design opinions that also fire on idiomatic code: on five gold-standard crates (`bstr`, `serde_json`, `regex-automata`, `clap_builder`, `jiff`; test targets left out, `jiff` with `-F serde`) they report 38 findings, almost all on deliberate designs such as `regex-automata`'s module cycles and `jiff`'s tangle. The `slop` profile reports 5 findings on the same crates: two stale `#[allow(dead_code)]` helpers in `clap_builder` ("Will be used later"), one debatable `let _ = it.try_advance(..).transpose()?` in `regex-automata` that turns a search error into the end of iteration, and two false positives on `regex-automata`'s `let _ = patset.try_insert(..)`, whose capacity error is ignored on purpose.
@@ -234,7 +285,7 @@ Rules come in two profiles:
 - **Publishable libraries:** Reachable public APIs (`effective_visibilities.is_reachable`) in publishable library crates are exempt from closed-world checks (`unwired-code`, `single-impl-trait`).
 - **Generated & macro code:** Files marked `@generated` / `do not edit`, external bang-macro items (`peg::parser!`, `thread_local!`), `#[derive(...)]` impls, and `macro_rules!`-expanded items are handled safely — references from `#[derive(Parser)]`, `#[derive(Deserialize)]`, `peg::parser!`, and `thread_local!` still count as live production uses for `unwired-code`.
 - **`unwired-code`:** Respects `#[allow(dead_code, reason = "...")]`, `#[cfg(...)]`-gated items, leading `_`-prefixed compile-time assertions, FFI/entry points (`main`, `extern "C"`, `#[no_mangle]`, `#[wasm_bindgen]`, proc macros), and trait impls of reachable types (a live type keeps its fields, variants and trait impls, but not its unused inherent methods). Items generated outside the workspace (`include!(concat!(env!("OUT_DIR"), ...))`) are never reported.
-- **`silent-error`:** Ignores `Drop` impls, tests, `saturating_*` methods, `#[cold]` functions and functions returning an error value (error construction), `Infallible`, `fmt::Error`, `TryFromIntError`, `StripPrefixError`, `VarError`, `AccessError` (`LocalKey::try_with`), `try_*` control flow (`TryLockError`, `TryReserveError`, `TryRecvError`), channel `SendError`/`TrySendError` (std, Tokio, crossbeam, futures, async-channel, flume), `binary_search`/`compare_exchange` primitive `Err`, a borrowed rest-of-input `Err` (`&OsStr`, `&[u8]`, `&Path`), `available_parallelism()`, `canonicalize()`, `metadata()`, std/Tokio/futures `flush()`, `stdout`/`stderr` writes, and `serde_json::to_string*(&Value)`. `Err` arms are judged on the source, so a logging macro compiled out by a feature still counts as handling. **Escape hatch:** a comment stating the intent on the same line or the line above (`let _ = self.print(); // Swallow broken pipe errors`), or inside the `Err` arm, marks the discard as deliberate. It must say so: words like `ignore`, `intentional`, `deliberate`, `on purpose`, `best effort`, `swallow`, `don't care`, `ok if`/`fine if`, `can fail`/`may fail`, `harmless`, `nothing to do`, `no-op`, `broken pipe`, or `already logged/reported/handled`; a comment that narrates the code (`// Try to read config`) does not count, and a `korsai: allow(..)` comment is handled as an inline suppression; so does dropping a cleanup error right before `return Err(..)` or inside `.inspect_err`/`.map_err`/`.or_else`/`.unwrap_or_else`. A discard that logs the error first (`.map_err(|e| warn!(..)).unwrap_or_default()`, `.inspect_err(log).ok();`, `.unwrap_or_else(|_| { warn!(..); x })`) is `log-and-swallow`'s, not this rule's.
+- **`silent-error`:** Ignores `Drop` impls, tests, `saturating_*` methods, `#[cold]` functions and functions returning an error value (error construction), `Infallible`, `fmt::Error`, `TryFromIntError`, `StripPrefixError`, `VarError`, `AccessError` (`LocalKey::try_with`), `try_*` control flow (`TryLockError`, `TryReserveError`, `TryRecvError`), channel `SendError`/`TrySendError` (std, Tokio, crossbeam, futures, async-channel, flume), `binary_search`/`compare_exchange` primitive `Err`, a borrowed rest-of-input `Err` (`&OsStr`, `&[u8]`, `&Path`), `available_parallelism()`, `canonicalize()`, `metadata()`, std/Tokio/futures `flush()`, `stdout`/`stderr` writes, and `serde_json::to_string*(&Value)`. `Err` arms are judged on the source, so a logging macro compiled out by a feature still counts as handling. **Escape hatch:** a comment stating the intent on the same line or the line above (`let _ = self.print(); // Swallow broken pipe errors`), or inside the `Err` arm, marks the discard as deliberate. It must say so: words like `ignore`, `intentional`, `deliberate`, `on purpose`, `best effort`, `swallow`, `don't care`, `ok if`/`fine if`, `can fail`/`may fail`, `harmless`, `nothing to do`, `no-op`, `broken pipe`, or `already logged/reported/handled`; a comment that narrates the code (`// Try to read config`) does not count, and a `korsai-ignore[..]` comment is handled as an inline suppression; so does dropping a cleanup error right before `return Err(..)` or inside `.inspect_err`/`.map_err`/`.or_else`/`.unwrap_or_else`. A discard that logs the error first (`.map_err(|e| warn!(..)).unwrap_or_default()`, `.inspect_err(log).ok();`, `.unwrap_or_else(|_| { warn!(..); x })`) is `log-and-swallow`'s, not this rule's.
 - **`blocking-in-async`:** Respects offloading via `tokio::task::spawn_blocking`, `tokio::task::block_in_place`, `Handle::spawn_blocking`, `async_std::task::spawn_blocking`, `actix_web::web::block`, `blocking::unblock` / `smol::unblock`, `std::thread::spawn`, and `rayon::spawn` (including transitive calls inside offloaded closures). `std::sync::Mutex::lock` is not reported. Blocking in `#[tokio::main] async fn main` is still reported, with a "startup code in `main`" note.
 - **`field-leak`:** Ignores `#[derive(clap::Parser/Args/Subcommand)]` CLI DTOs, consuming builders (`mut self -> Self`), scalar/fieldless enums, `Option<Scalar>`, derived impls, and standard `get_mut()`/`into_inner()` adapters.
 - **`inert-config-field`:** Ignores types exported by libraries that can be published (`publish` names a registry, or crates.io's required `description` and `license` are set), `#[serde(skip)]`/`#[arg(skip)]` and `flatten` fields, fields with `#[allow(dead_code, reason = "...")]`, types that production code serializes but never deserializes (a round trip is judged), and types never loaded in production. Reads only from tests do not count; the finding points to them.
@@ -250,17 +301,17 @@ Rules come in two profiles:
 
 ## Using with coding agents
 
-Drop this into your `AGENTS.md` or `CLAUDE.md` so agents check the whole workspace right after `cargo test`:
+`korsai` sits in an agent's verification loop next to `cargo test`. Agents that parse output should use `--format json`: every finding carries `evidence`, `fix`, `legit_if` and a `docs_url`, so the agent can fix the structure instead of guessing.
+
+Drop this into your `AGENTS.md` or `CLAUDE.md`:
 
 ```markdown
-After Rust changes, run `korsai check --format json` and fix every finding.
-Each finding has `help` (how to fix it) and `docs` (the rule's page).
-Do not suppress a finding unless it is a deliberate exception; then add
-`// korsai: allow(<rule>) — <reason>` on the reported line with a real reason.
+After Rust changes, run `korsai check --format json` and fix every finding as its `fix` says.
+If its `legit_if` holds, keep the code and add `// korsai-ignore[<rule>]: <reason>` above it; never suppress without a reason.
 ```
 
-- **JSON in the loop.** `--format json` gives one object per finding with the file, line, rule, fix guidance and a stable `fingerprint`, so an agent can fix, rerun and compare without parsing text. Exit code `1` means there is work left.
-- **Suppressions need a reason.** An agent cannot silence a finding with a bare comment: a suppression without a reason is ignored and the finding stays, with a note explaining why. Reviewers can grep `korsai: allow` to audit every exception and its justification.
+- **JSON in the loop.** Each finding has its file, line, rule, a fix that names the code involved and a stable `fingerprint`, so an agent can fix, rerun and compare without parsing text. Exit code `1` means there is work left.
+- **Suppressions need a reason.** An agent cannot silence a finding with a bare comment: a suppression without a reason is ignored with a note, and the finding stays. Reviewers can grep `korsai-ignore` to audit every exception and its justification.
 - **Baselines for existing code.** Commit a baseline (`--write-baseline`) so agents are held to "no new findings" from day one, without first fixing the backlog.
 
 ---

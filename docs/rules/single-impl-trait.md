@@ -1,12 +1,29 @@
 # `single-impl-trait`
 
-Profile: `slop` (on by default) · Severity: error.
+**Profile:** slop · **Severity:** error · **Category:** Dead & hollow layers
+
+On by default.
 
 ## What it catches
 
 Internal traits (in binaries, `publish = false` crates, or not reachable from
 a publishable crate's API) with no production implementation, or with exactly
 one production implementation and no test double.
+
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+error[single-impl-trait]: trait `shop::adapters::Directory` has only 1 implementation and no test doubles
+   --> src/adapters.rs:113:11
+    |
+113 | pub trait Directory {
+    |           ^^^^^^^^^
+    = evidence: one production type implements `shop::adapters::Directory`, and no test implements it
+    = fix: use the implementing type directly, move the methods of `shop::adapters::Directory` into its inherent `impl`, and delete the trait
+    = legit if: a second implementation is planned soon, or the trait marks a boundary that other crates or a test double will fill; then add `// korsai-ignore[single-impl-trait]: <reason>`
+```
 
 ## Why it matters
 
@@ -22,27 +39,17 @@ code to read, dynamic dispatch or generics for nothing. Agents add
 - If the trait is an intentional extension point, suppress the finding and say
   so.
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(single-impl-trait) — <why this is fine here>
+// korsai-ignore[single-impl-trait]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[single-impl-trait]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(single-impl-trait) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(single-impl-trait) — <why this is fine in this file>
-```
-
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.single-impl-trait] enabled = false`. To adopt korsai on existing code, record
-current findings with `korsai check --write-baseline korsai-baseline.json` and
-run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.single-impl-trait] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

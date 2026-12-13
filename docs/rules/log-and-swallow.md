@@ -1,6 +1,8 @@
 # `log-and-swallow`
 
-Profile: `architecture` (opt-in with `--profile architecture` or `--profile all`) · Severity: error.
+**Profile:** architecture · **Severity:** warning · **Category:** Error discipline
+
+Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
 
 ## What it catches
 
@@ -44,6 +46,22 @@ the notes say which macro was the only handling and how the code went on.
 Logging macros are recognized by their definition (the `log` and `tracing`
 crates, std's diagnostic items), not by name.
 
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+warning[log-and-swallow]: `swallow_log::load_config` logs the `std::io::Error` from `std::fs::read_to_string` and returns `Ok(Config::default())`
+  --> src/lib.rs:45:16
+   |
+45 |     let text = match fs::read_to_string(path) {
+   |                ^^^^^
+   = evidence: the `Err` arm only calls `log::warn!`, then returns `Ok(Config::default())`
+   = evidence: it returns `Result`, so `?` could have passed the error on
+   = fix: in `swallow_log::load_config`, return the `std::io::Error` from `std::fs::read_to_string` with `?` (add context with `.context(..)` or a variant of your error type) instead of logging it, or handle it
+   = legit if: going on after the failure is the intended behavior and callers do not need to know; then say why in a comment in the `Err` arm
+```
+
 ## Why it matters
 
 A log line is not error handling. The caller sees success, retries nothing and
@@ -60,23 +78,19 @@ running when they do not know what the caller wants.
   the branch or on the line above (`// best effort: ...`), or in the function's
   doc comment (`/// A failed read keeps the last price.`).
 
-## How to suppress
+## When the finding is wrong
+
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(log-and-swallow) — <why going on is right here>
+// korsai-ignore[log-and-swallow]: <why the code stays>
 ```
 
-on the reported line or the line above, or `//! korsai: allow(log-and-swallow) —
-<reason>` in the file's header. See [`silent-error`](silent-error.md#how-to-suppress)
-for `korsai.toml` and baselines.
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[log-and-swallow]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(log-and-swallow) — <reason>` still works, with a note naming the new form.
 
-Any comment in the handling branch, or a plain `//` comment on the line above
-the branch, the `Err` arm or the statement holding it (inside the function),
-counts as the reason. So does a doc comment of the function that speaks of
-failure (`fail`, `error`, `panic`, `unread`, `not read`, `unavailable`,
-`missing`, `without`, `fallback`, `falls back`, `best effort`, `ignore`,
-`warn`), outside its `# Errors` / `# Panics` sections, which document what is
-propagated.
+Any comment in the handling branch, or a plain `//` comment on the line above the branch, the `Err` arm or the statement holding it (inside the function), counts as the reason. So does a doc comment of the function that speaks of failure (`fail`, `error`, `panic`, `unread`, `not read`, `unavailable`, `missing`, `without`, `fallback`, `falls back`, `best effort`, `ignore`, `warn`), outside its `# Errors` / `# Panics` sections, which document what is propagated.
+
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.log-and-swallow] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Why it is not in the default profile
 

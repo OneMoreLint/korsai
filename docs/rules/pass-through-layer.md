@@ -1,6 +1,8 @@
 # `pass-through-layer`
 
-Profile: `architecture` (opt-in) · Severity: error. Run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+**Profile:** architecture · **Severity:** warning · **Category:** Dead & hollow layers
+
+Opt-in: run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
 
 Replaces `shallow-module` (see [Replaced rule](#replaced-rule)).
 
@@ -44,6 +46,22 @@ impl's type, and free functions by their module. The forwarding targets are grou
 their trait (for calls through `dyn Trait` or a generic bound) or by their
 module.
 
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+warning[pass-through-layer]: `shop::api` is a pass-through layer over `shop::service::UserService`
+  --> src/api.rs:1:1
+   |
+ 1 | use crate::repo::User;
+   | ^^^
+   = evidence: 3 of its 3 public functions only forward to `shop::service::UserService`, passing their arguments unchanged
+   = evidence: forwards `handle_delete` → `UserService::delete_user`, `handle_get` → `UserService::get_user`, `handle_list` → `UserService::list_users`
+   = fix: have callers use `shop::service::UserService` directly and delete the forwarding functions of `shop::api`, or give `shop::api` real work such as validation, caching or error mapping
+   = legit if: `shop::api` is a boundary callers must go through, such as the stable API over an internal `shop::service::UserService`; then add `// korsai-ignore[pass-through-layer]: <reason>`
+```
+
 ## Why it matters
 
 The "handler → service → repository → DAO" stack that coding agents like to
@@ -57,27 +75,17 @@ Let callers use the layer underneath directly and delete the pass-through.
 Or give the layer real work: validation, authorization, caching, transactions,
 error mapping or combining several calls.
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(pass-through-layer) — <why this is fine here>
+// korsai-ignore[pass-through-layer]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[pass-through-layer]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(pass-through-layer) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(pass-through-layer) — <why this is fine in this file>
-```
-
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.pass-through-layer] enabled = false`. To adopt korsai on existing
-code, record current findings with `korsai check --write-baseline
-korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.pass-through-layer] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Not reported
 
@@ -107,6 +115,6 @@ korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 of their functions, and it fired mostly on well-designed crates. Configuration
 that still names it fails with an error that points to `pass-through-layer`
 (`--only`, `--ignore`, `korsai.toml`'s `only`, `ignore` and `[rules.*]`). A
-`// korsai: allow(shallow-module)` comment is reported as naming an unknown
-rule. The new rule judges something else, so korsai does not map old
+`// korsai-ignore[shallow-module]` or `// korsai: allow(shallow-module)` comment
+is ignored with a note that it names an unknown rule. The new rule judges something else, so korsai does not map old
 suppressions to it: review them, then delete them or rewrite them.

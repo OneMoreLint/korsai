@@ -240,3 +240,39 @@ pub fn parse_profile(name: &str) -> Result<Vec<Profile>, Error> {
         ))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn every_rule_has_a_docs_page_with_its_profile_example_and_suppression() {
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/rules");
+        for rule in RULES {
+            let path = docs.join(format!("{}.md", rule.name));
+            let page = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let severity = rule.profile.severity().name();
+            let header = format!(
+                "**Profile:** {} · **Severity:** {severity} · **Category:** {}",
+                rule.profile.name(),
+                rule.category
+            );
+            assert!(page.contains(&header), "{}: no `{header}`", rule.name);
+            assert!(
+                page.contains(&format!("\n{severity}[{}]: ", rule.name)),
+                "{}: no example finding",
+                rule.name
+            );
+            assert!(
+                page.contains("## When the finding is wrong")
+                    && page.contains(&format!("korsai-ignore[{}]", rule.name)),
+                "{}: no suppression section",
+                rule.name
+            );
+        }
+    }
+}

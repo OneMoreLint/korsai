@@ -1,6 +1,8 @@
 # `silent-error`
 
-Profile: `slop` (on by default) · Severity: error.
+**Profile:** slop · **Severity:** error · **Category:** Error discipline
+
+On by default.
 
 ## What it catches
 
@@ -15,6 +17,21 @@ Production code that throws away an error without looking at it:
 pub fn save(config: &Config) {
     let _ = fs::write("config.toml", config.to_string()); // the write may fail unnoticed
 }
+```
+
+## Example
+
+From a run on the rule's test fixture:
+
+```text
+error[silent-error]: `col_locations::arm_dropped` silently discards errors: `Err(_) => return Default::default()`
+  --> src/lib.rs:28:9
+   |
+28 |         Err(_) => return Default::default(),
+   |         ^^^
+   = evidence: src/lib.rs:28:9: `Err(_) => return Default::default()`
+   = fix: in `col_locations::arm_dropped`, replace `Err(_) => return Default::default()` with `?` or real handling; where dropping an error is right, say why in a comment on that line
+   = legit if: every error dropped here cannot happen or does not matter, such as best-effort cleanup; then add `// korsai-ignore[silent-error]: <reason>`
 ```
 
 ## Why it matters
@@ -32,27 +49,19 @@ and the failure path is gone.
 - If ignoring it really is right (best-effort cleanup, a closed channel at
   shutdown), suppress the finding and write down why.
 
-## How to suppress
+## When the finding is wrong
 
-Put a comment with a reason on the reported line or on the line above it (the
-reason is required; without one the suppression is ignored and the finding
-says so):
+Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
 
 ```rust
-// korsai: allow(silent-error) — <why this is fine here>
+// korsai-ignore[silent-error]: <why the code stays>
 ```
 
-`--` or `:` also work as the separator. For a whole file, put an inner doc
-comment in the file's header:
+The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[silent-error]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(silent-error) — <reason>` still works, with a note naming the new form.
 
-```rust
-//! korsai: allow(silent-error) — <why this is fine in this file>
-```
+A comment that states the intent on the same line or the line above also marks a discard as deliberate (`let _ = self.print(); // Swallow broken pipe errors`), and so does one inside the `Err` arm. It has to say so: the README lists the words that count.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
-set `[rules.silent-error] enabled = false`. To adopt korsai on existing code, record
-current findings with `korsai check --write-baseline korsai-baseline.json` and
-run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.silent-error] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 
