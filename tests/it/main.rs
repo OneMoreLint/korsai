@@ -2226,6 +2226,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "ux_mixed",
         "impl_away_pos",
         "accessor_pub_pos",
+        "synonym_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2249,7 +2250,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 19, "{rules:?}");
+    assert_eq!(rules.len(), 20, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2318,6 +2319,29 @@ fn accessor_beside_pub_field() {
                 "accessor-beside-pub-field fx::q::Q::items",
                 "accessor-beside-pub-field fx::q::Q::name",
                 "accessor-beside-pub-field fx::q::Q::set_bits",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn synonym_function_getters() {
+    check(&[
+        case(
+            "synonym_pos",
+            None,
+            &[
+                "synonym-function fx::q::Q::bits,direct_bits",
+                "synonym-function fx::q::Q::label,name,title",
+            ],
+        ),
+        case("synonym_neg", None, &[]),
+        case(
+            "synonym_evade",
+            None,
+            &[
+                "synonym-function fx::q::Q::label,name",
+                "synonym-function fx::q::Q::tag,tag_value",
             ],
         ),
     ]);

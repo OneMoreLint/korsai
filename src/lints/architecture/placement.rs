@@ -1,21 +1,13 @@
 use std::collections::{BTreeSet, HashMap};
 
-use crate::facts::{Item, ItemId, ItemKind, Program, Wrapper};
-use crate::lints::report::{clickable, item_display, item_location, legit, listed};
+use crate::facts::{ItemId, ItemKind, Program, Wrapper};
+use crate::lints::report::{clickable, handwritten, item_display, item_location, legit, listed};
 use crate::lints::{Diagnostic, Lint};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = impls_away(program);
     diagnostics.extend(accessors_beside_pub_fields(program));
     diagnostics
-}
-
-fn judged(program: &Program, item: &Item) -> bool {
-    !item.is_test()
-        && !item.from_macro
-        && item
-            .file
-            .is_some_and(|file| !program.file(file).generated && !program.file(file).test)
 }
 
 fn impls_away(program: &Program) -> Vec<Diagnostic> {
@@ -28,7 +20,7 @@ fn impls_away(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
-        if item.kind != ItemKind::Impl || !judged(program, item) {
+        if item.kind != ItemKind::Impl || !handwritten(program, item) {
             continue;
         }
         let Some(self_type) = item
@@ -135,7 +127,7 @@ fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
             continue;
         };
         let accessor = program.item(accessor_id);
-        if !judged(program, accessor) {
+        if !handwritten(program, accessor) {
             continue;
         }
         let open: BTreeSet<ItemId> = lent

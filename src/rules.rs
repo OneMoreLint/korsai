@@ -163,6 +163,9 @@ rules! {
     AccessorBesidePubField => "accessor-beside-pub-field", Architecture, STATE,
         "Getters and setters of a field that is visible at least as far as the accessor.",
         "keep one access path: make the field private and keep the accessor, or delete the accessor and let callers use the field";
+    SynonymFunction => "synonym-function", Architecture, STATE,
+        "Getters of one type that read the same field the same way under different names.",
+        "keep one name: delete the other getters and change their callers to the one that stays";
 }
 
 impl Lint {

@@ -3,6 +3,7 @@ mod blocking;
 mod clocks;
 mod config_fields;
 mod crate_allow;
+mod duplicates;
 mod errors;
 mod report;
 mod stubs;
@@ -31,6 +32,7 @@ pub fn check(program: &Program, options: &RuleOptions) -> Vec<Diagnostic> {
     diagnostics.extend(tasks::check(program));
     diagnostics.extend(stubs::check(program, &liveness));
     diagnostics.extend(config_fields::check(program));
+    diagnostics.extend(duplicates::check(program));
     diagnostics.sort_by(|a, b| {
         (&a.lint, &a.key, &a.location, &a.message).cmp(&(&b.lint, &b.key, &b.location, &b.message))
     });

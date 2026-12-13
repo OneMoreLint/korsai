@@ -2,7 +2,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{Lint, Location};
-use crate::facts::{FileId, ItemId, NodeId, Program, Reference};
+use crate::facts::{FileId, Item, ItemId, NodeId, Program, Reference};
 use crate::graph::{Graph, ThingId};
 use crate::wire::CanonicalKey;
 
@@ -163,6 +163,15 @@ fn shortest_circle<T>(ties: &[((String, String), T)]) -> Vec<usize> {
 /// A `legit_if` text: when the code is fine as it is, then the suppression comment that says so.
 pub fn legit(lint: Lint, condition: &str) -> String {
     format!("{condition}; then add `{}`", lint.rule().suppression())
+}
+
+/// Production code written by hand: not a test, not from a macro, not in a generated file.
+pub fn handwritten(program: &Program, item: &Item) -> bool {
+    !item.is_test()
+        && !item.from_macro
+        && item
+            .file
+            .is_some_and(|file| !program.file(file).generated && !program.file(file).test)
 }
 
 /// `module::name` of an item.

@@ -21,7 +21,8 @@ Rule selection:
                  detached-fallible-task, fake-implementation, inert-config-field
   architecture:  tangle, module-cycle, pass-through-layer, field-leak,
                  wide-directory, long-file, log-and-swallow,
-                 impl-away-from-type, accessor-beside-pub-field
+                 impl-away-from-type, accessor-beside-pub-field,
+                 synonym-function
 
   korsai.toml at the workspace root sets the same choices; flags override it.
 
