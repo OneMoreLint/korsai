@@ -6,6 +6,22 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Rule profiles: `slop` (`silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`) and `architecture` (`tangle`, `module-cycle`, `shallow-module`, `field-leak`, `wide-directory`, `long-file`), chosen with `--profile slop|architecture|all` (repeatable or comma-separated), plus `--only <rules>`.
+- `korsai.toml` at the workspace root with `profile`, `only`, `ignore`, `exclude_paths` (globs) and per-rule `[rules.<name>] enabled`; command-line flags override it, and unknown keys, rules or profiles are errors.
+- Inline suppressions with a required reason: `// korsai: allow(<rule>) — <reason>` on the reported line or the line above, and `//! korsai: allow(<rule>) — <reason>` in a file's header. Suppressions without a reason are ignored with a note; unused suppressions and unknown rule names are reported as notes. The summary counts suppressed findings (`korsai: ok (3 suppressed)`).
+- Baselines: `--write-baseline <file>` records line-independent fingerprints of the current findings, and `--baseline <file>` reports only findings that are not in it.
+- `--format text|json|sarif` (`--json` stays as an alias). SARIF 2.1.0 output works with GitHub code scanning.
+- Per-rule documentation in `docs/rules/`, linked from every finding.
+
+### Changed
+
+- The command line runs the `slop` profile by default; the architecture rules are opt-in because they fired 44 times on idiomatic designs across `bstr`, `serde_json`, `regex-automata`, `clap_builder` and `jiff`. The library API (`Configuration::default()`) still runs every rule.
+- Text output groups findings by file and line and adds `= help:`, `= allow:` and `= docs:` lines; the summary says `1 error` instead of `1 errors`.
+- JSON output adds a schema `version`, `suppressed`, `baselined` and `notes` at the top level, and `rule`, `severity`, `profile`, `fingerprint`, `location.column` (`null` for now), `help`, `suppress` and `docs` to each diagnostic. Existing fields are unchanged.
+- An unknown first argument that is not an existing path (`korsai chekc`) is reported as an unknown command or path, and unknown rule names list the known rules.
+
 ### Fixed
 
 - `field-leak`: respect Rust's module-scoped privacy for strictly private fields accessed by sibling peers inside the declaring module, treat read-only `&self -> &T` accessors without interior mutability as benign inspection, and classify pure scalar observer methods (`len`, `is_empty`, `capacity`, `contains`, `contains_key`, `is_some`, `is_none`, `is_ok`, `is_err`, `count`) as read-only.

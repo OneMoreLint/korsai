@@ -78,7 +78,7 @@ If you move the binary or run on a machine without the build-time sysroot, run `
 Point `korsai` at any Cargo workspace (defaults to `.`):
 
 ```bash
-# Lint the current workspace
+# Lint the current workspace with the default `slop` profile
 korsai check
 
 # Or run as a Cargo subcommand
@@ -87,18 +87,74 @@ cargo korsai
 # Lint a specific workspace
 korsai check path/to/workspace
 
-# Skip specific rules
-korsai check . --ignore silent-error,long-file
+# Add the opt-in architecture rules, or run everything
+korsai check --profile architecture
+korsai check --profile all
+
+# Run exactly some rules, or skip some
+korsai check --only silent-error,unwired-code
+korsai check --ignore silent-error
 
 # Enable features or pick a target triple
 korsai check . --all-features
 korsai check . -F serde,tokio --target x86_64-unknown-linux-gnu
 
-# Machine-readable JSON output
-korsai check . --json
+# Machine-readable output (`--json` is an alias for `--format json`)
+korsai check --format json
+korsai check --format sarif > korsai.sarif
+
+# Adopt on existing code: record today's findings, then fail only on new ones
+korsai check --write-baseline korsai-baseline.json
+korsai check --baseline korsai-baseline.json
 ```
 
 `korsai` exits with **`0`** when clean, **`1`** when findings are reported, and **`2`** on build or CLI errors — ready for CI and coding-agent verification loops out of the box.
+
+### 3. Configure with `korsai.toml`
+
+Put `korsai.toml` next to the workspace's root `Cargo.toml`. Every key is optional; unknown keys, rules and profiles are errors.
+
+```toml
+# Profiles to run: "slop" (the default), "architecture" or "all".
+profile = ["slop", "architecture"]
+
+# Or run exactly these rules instead of a profile (not together with `profile`).
+# only = ["silent-error", "unwired-code"]
+
+# Rules to skip.
+ignore = ["long-file"]
+
+# Drop findings located under these paths (globs relative to the workspace
+# root; `*` and `?` match within a path segment, `**` across segments).
+exclude_paths = ["crates/legacy", "src/generated/**"]
+
+# Turn single rules on or off on top of the profile.
+[rules.tangle]
+enabled = false
+```
+
+Command-line flags win: `--only` replaces every other selection, `--profile` replaces the file's `profile`/`only`, and `--ignore` adds to `ignore`. The file's `ignore` and `[rules.*]` settings apply on top of a `--profile`.
+
+### 4. Suppress a finding, with a reason
+
+Every finding shows how to silence it. Put the comment on the reported line or on the line above it (attributes and other comments in between are fine):
+
+```rust
+// korsai: allow(silent-error) — best-effort cleanup; the temp dir may be gone already
+let _ = fs::remove_dir_all(&scratch);
+```
+
+`--` or `:` also work as the separator. The reason is required: a suppression without one is ignored, and the finding says why. `//! korsai: allow(<rule>) — <reason>` in a file's header covers the whole file. Suppressed findings are counted in the summary (`korsai: ok (3 suppressed)`), and suppressions that no longer match a finding are listed as notes.
+
+### 5. Adopt gradually with a baseline
+
+`--write-baseline <file>` records the current findings and exits `0`; commit the file. `--baseline <file>` then hides those findings and fails only on new ones (`korsai: 1 error (12 baselined)`). Fingerprints hash the rule and the names involved, not line numbers, so moving code does not invalidate the baseline; fixing a finding simply removes it. Rewrite the baseline when you pay debt down.
+
+### Output formats
+
+- **text** (default): findings grouped by file and sorted by line, each with `= note:` evidence, `= help:` fix guidance, the `= allow:` comment to suppress it, and a `= docs:` link.
+- **json**: `{"version": 1, "count", "suppressed", "baselined", "notes", "diagnostics": [...]}`. Each diagnostic has `rule` (and the older alias `lint`), `severity`, `profile`, `key`, `fingerprint`, `message`, `location` (`file`, `line`, `column`; `column` is `null` until the driver reports columns), `notes`, `help`, `suppress` and `docs`. Diagnostics are ordered by rule, then key. Output is byte-identical across runs.
+- **sarif**: SARIF 2.1.0 for GitHub code scanning (`github/codeql-action/upload-sarif`), with rule metadata, `helpUri` links and `partialFingerprints`.
 
 ---
 
@@ -133,22 +189,27 @@ Good Rust workspaces have deep crates, tight encapsulation, explicit error handl
 
 ## Rules
 
-All 12 rules were tuned and validated across **12 real-world Rust repositories** (7 hand-crafted reference codebases alongside 5 large AI-generated codebases).
+All 12 rules were tuned and validated across **12 real-world Rust repositories** (7 hand-crafted reference codebases alongside 5 large AI-generated codebases). Each rule has a page under [`docs/rules/`](docs/rules/) with what it catches, how to fix it, how to suppress it, and its known limitations.
 
-| Category | Rule | What it catches |
+Rules come in two profiles:
+
+- **`slop`** (default): `silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`. Precise checks for the mistakes coding agents make.
+- **`architecture`** (opt-in with `--profile architecture` or `--profile all`): `tangle`, `module-cycle`, `shallow-module`, `field-leak`, `wide-directory`, `long-file`. Design opinions that also fire on idiomatic code: on five gold-standard crates (`bstr`, `serde_json`, `regex-automata`, `clap_builder`, `jiff`) they reported 44 findings on deliberate designs, such as a 139-item tangle across 41 modules in `jiff` and `serde_json`'s `Value` ↔ `Map` ↔ `de`/`ser` cycle. The `slop` profile reports 22 findings on the same crates.
+
+| Category | Rule (profile) | What it catches |
 |---|---|---|
-| **Error discipline** | `silent-error` | Production code that silently discards `Result` values (`let _ = <Result>`, `.ok();`, `.unwrap_or[_default]()`, `.unwrap_or_else(\|_\| ...)`, `Err(_) => {}`). |
-| | `stringly-error` | Public functions and `async fn`s (including through type aliases) returning `Result<_, String>`, `Result<_, &str>`, or `Result<_, Cow<str>>`. |
-| **Async safety** | `blocking-in-async` | Blocking stdlib calls (`std::fs::*`, `std::thread::sleep`, `Command::output/status`, `TcpStream::connect`, etc.) called directly or **transitively** (cross-crate BFS up to depth 4) from `async fn` / `async {}` without `spawn_blocking` / `thread::spawn`. |
-| **Dead & hollow layers** | `unwired-code` | Production functions, types, and constants with zero production callers (test-only code, bare `#[allow(dead_code)]`, or unwired `pub` items in binaries and `publish = false` crates). |
-| | `single-impl-trait` | Internal or non-publishable traits with 0 production implementations, or 1 production implementation and 0 test doubles. |
-| | `shallow-module` | Modules that re-expose a large fraction of their internals instead of hiding complexity behind a narrow interface. |
-| **Architecture & state** | `module-cycle` | Circular dependencies between sibling modules within a package. |
-| | `tangle` | Strongly connected cycles of tightly coupled types/functions spanning modules or exceeding complexity bounds. |
-| | `field-leak` | Struct internals mutated or leaked outside their owning type (directly or through mutating accessors). |
-| **Layout** | `wide-directory` | Directories with more than 15 source files/subdirectories (excluding pure test/bench files). |
-| | `long-file` | Non-generated production files exceeding 2,000 non-doc, non-test lines. |
-| **Tests** | `time-in-test` | Tests relying on real wall-clock sleeps or elapsed-time measurements without fake/paused clocks (`tokio::time::pause` / `start_paused = true`). |
+| **Error discipline** | [`silent-error`](docs/rules/silent-error.md) (slop) | Production code that silently discards `Result` values (`let _ = <Result>`, `.ok();`, `.unwrap_or[_default]()`, `.unwrap_or_else(\|_\| ...)`, `Err(_) => {}`). |
+| | [`stringly-error`](docs/rules/stringly-error.md) (slop) | Public functions and `async fn`s (including through type aliases) returning `Result<_, String>`, `Result<_, &str>`, or `Result<_, Cow<str>>`. |
+| **Async safety** | [`blocking-in-async`](docs/rules/blocking-in-async.md) (slop) | Blocking stdlib calls (`std::fs::*`, `std::thread::sleep`, `Command::output/status`, `TcpStream::connect`, etc.) called directly or **transitively** (cross-crate BFS up to depth 4) from `async fn` / `async {}` without `spawn_blocking` / `thread::spawn`. |
+| **Dead & hollow layers** | [`unwired-code`](docs/rules/unwired-code.md) (slop) | Production functions, types, and constants with zero production callers (test-only code, bare `#[allow(dead_code)]`, or unwired `pub` items in binaries and `publish = false` crates). |
+| | [`single-impl-trait`](docs/rules/single-impl-trait.md) (slop) | Internal or non-publishable traits with 0 production implementations, or 1 production implementation and 0 test doubles. |
+| | [`shallow-module`](docs/rules/shallow-module.md) (architecture) | Modules that re-expose a large fraction of their internals instead of hiding complexity behind a narrow interface. |
+| **Architecture & state** | [`module-cycle`](docs/rules/module-cycle.md) (architecture) | Circular dependencies between sibling modules within a package. |
+| | [`tangle`](docs/rules/tangle.md) (architecture) | Strongly connected cycles of tightly coupled types/functions spanning modules or exceeding complexity bounds. |
+| | [`field-leak`](docs/rules/field-leak.md) (architecture) | Struct internals mutated or leaked outside their owning type (directly or through mutating accessors). |
+| **Layout** | [`wide-directory`](docs/rules/wide-directory.md) (architecture) | Directories with more than 15 source files/subdirectories (excluding pure test/bench files). |
+| | [`long-file`](docs/rules/long-file.md) (architecture) | Non-generated production files exceeding 2,000 non-doc, non-test lines. |
+| **Tests** | [`time-in-test`](docs/rules/time-in-test.md) (slop) | Tests relying on real wall-clock sleeps or elapsed-time measurements without fake/paused clocks (`tokio::time::pause` / `start_paused = true`). |
 
 <details>
 <summary><strong>When rules stay silent (built-in noise guards)</strong></summary>
@@ -168,11 +229,18 @@ All 12 rules were tuned and validated across **12 real-world Rust repositories**
 
 ## Using with coding agents
 
-Drop this line into your `AGENTS.md` or `CLAUDE.md` so agents verify whole-workspace architecture right after `cargo test`:
+Drop this into your `AGENTS.md` or `CLAUDE.md` so agents check the whole workspace right after `cargo test`:
 
 ```markdown
-After Rust changes, run `korsai check` and fix all architectural and anti-slop findings.
+After Rust changes, run `korsai check --format json` and fix every finding.
+Each finding has `help` (how to fix it) and `docs` (the rule's page).
+Do not suppress a finding unless it is a deliberate exception; then add
+`// korsai: allow(<rule>) — <reason>` on the reported line with a real reason.
 ```
+
+- **JSON in the loop.** `--format json` gives one object per finding with the file, line, rule, fix guidance and a stable `fingerprint`, so an agent can fix, rerun and compare without parsing text. Exit code `1` means there is work left.
+- **Suppressions need a reason.** An agent cannot silence a finding with a bare comment: a suppression without a reason is ignored and the finding stays, with a note explaining why. Reviewers can grep `korsai: allow` to audit every exception and its justification.
+- **Baselines for existing code.** Commit a baseline (`--write-baseline`) so agents are held to "no new findings" from day one, without first fixing the backlog.
 
 ---
 
