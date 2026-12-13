@@ -15,6 +15,7 @@ All notable changes to `korsai` are documented here. The format follows
 - `shim-reexport` skips a `pub type` alias that applies generic or const arguments (it names a new type shape, not a rename), and an item that is `#[doc(hidden)]` or has a name or an enclosing module name that starts with `__` (macro support). A bare path alias and a `pub use` are still reported. The facts format changed (`WIRE_VERSION` 19).
 - `test-only-api` reports a `#[cfg(test)]` item only when the crate exports it. An item that is `pub` in a private module, or `pub(crate)` (a method or field of a type of the crate, or a free fixture), is white-box access for the unit tests of the crate and is no longer reported.
 - `dependency-for-one-item` reports an edge only when no other workspace crate uses the item, so the item has no shared home to keep. It also leaves out an item that reaches every other item that the dependency exports, through its members and the items that their bodies name within the dependency: the entry point of the dependency, such as a plugin that wires the systems of its crate, or the only item that the dependency exports.
+- `pub-without-workspace-user` no longer reports a `pub` item that the crate root does not reach, such as a `pub fn` in a private module that nothing re-exports. Outside the crate nobody can name it anyway, and rustc's `dead_code` already sees it.
 
 ## [0.6.0] - 2026-12-13
 

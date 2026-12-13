@@ -41,6 +41,10 @@ another workspace crate counts as a use. A type that a function used outside the
 library takes or returns counts as used too, and so does the type of a `pub`
 field of a type used outside the library.
 
+Only items that the crate root reaches are checked. A `pub fn` in a private module
+that nothing re-exports is left out: nobody outside the crate can name it, and
+rustc's `dead_code` already sees it.
+
 rustc's `unreachable_pub` sees one crate. This rule sees the whole workspace:
 an item can be reachable from the crate root and still have no user outside
 its crate.
