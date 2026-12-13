@@ -3,14 +3,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::load::Dependencies;
 use super::program::{
     BlockingCall, BodyHash, BoolArg, Callee, ClockUse, ConfigField, DetachedTask, ErrorTextMatch,
-    FieldReads, File, FileId, Forwarder, Gate, ImportPath, Item, ItemId, ItemKind, LogSwallow,
-    PanicSite, Program, Reexport, Reference, SourceErasure, StubFn, SwallowedError, TraitImpl,
-    TraitInfo, TupleIndex, Wrapper,
+    FieldReads, File, FileId, Forwarder, Gate, GenericParam, ImportPath, Instantiation, Item,
+    ItemId, ItemKind, LogSwallow, PanicSite, ParamDecl, Program, Reexport, Reference,
+    SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo, TupleIndex, TyArg, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
     CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawForwarder, RawLayerFn, Role,
-    TargetKind, WireAccess, WireLayer, intern_clock_call,
+    TargetKind, WireAccess, WireLayer, WireParam, WireTyArg, intern_clock_call,
 };
 
 type RefDedupKey = (
@@ -74,6 +74,7 @@ pub fn merge(
     program.forwarders = resolve_forwarders(&key_to_id, &raw_forwarders);
     program.wrappers = resolve_wrappers(&key_to_id, &program.forwarders, &raw_accessors);
     relax(&mut program, &accesses);
+    merge_instantiations(&crates, &file_ids, &key_to_id, &mut program);
     program.item_ids = key_to_id;
     program
         .clock_uses
@@ -203,6 +204,20 @@ fn unsegment_calls(krate: &mut CrateFacts, package: &str, segment: &str) {
     for raw in &mut krate.panic_sites {
         path(&mut raw.module);
         raw.holder.iter_mut().for_each(key);
+    }
+    let param = |param: &mut WireParam| key(&mut param.owner);
+    for raw in &mut krate.generic_params {
+        param(&mut raw.param);
+    }
+    for raw in &mut krate.instantiations {
+        param(&mut raw.param);
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+        match &mut raw.arg {
+            WireTyArg::Type { key: arg, .. } => arg.iter_mut().for_each(key),
+            WireTyArg::Param(source) => param(source),
+            WireTyArg::Opaque => {}
+        }
     }
 }
 
@@ -1624,4 +1639,90 @@ fn merge_declarations(
             });
         }
     }
+}
+
+/// The type parameters of workspace items and the arguments production code gives them.
+fn merge_instantiations(
+    crates: &[CrateFacts],
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    let id = |key: &CanonicalKey| key_to_id.get(key).copied();
+    let param = |raw: &WireParam| {
+        id(&raw.owner).map(|owner| GenericParam {
+            owner,
+            index: raw.index,
+        })
+    };
+    let mut seen: HashSet<(GenericParam, TyArg, Option<ItemId>)> = HashSet::new();
+    for krate in crates.iter().filter(|krate| is_production_unit(krate)) {
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        for raw in &krate.generic_params {
+            if let Some(param) = param(&raw.param) {
+                program.generic_params.entry(param).or_insert(ParamDecl {
+                    name: raw.name.clone(),
+                    file: raw
+                        .file
+                        .as_ref()
+                        .and_then(|file| file_ids.get(file).copied()),
+                    line: raw.line,
+                    column: raw.column,
+                });
+            }
+        }
+        if program.dev_only_packages.contains(&package) {
+            continue;
+        }
+        for raw in krate.instantiations.iter().filter(|raw| !raw.test) {
+            let Some(target) = param(&raw.param) else {
+                continue;
+            };
+            let arg = match &raw.arg {
+                WireTyArg::Type {
+                    text,
+                    hash,
+                    key,
+                    kind,
+                } => TyArg::Type {
+                    text: text.clone(),
+                    hash: *hash,
+                    key: key.as_ref().and_then(id),
+                    kind: *kind,
+                },
+                WireTyArg::Param(source) => match param(source) {
+                    Some(source) => TyArg::Param(source),
+                    None => TyArg::Opaque,
+                },
+                WireTyArg::Opaque => TyArg::Opaque,
+            };
+            let Some((file, holder)) = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            ) else {
+                continue;
+            };
+            if seen.insert((target, arg.clone(), holder)) {
+                program.instantiations.push(Instantiation {
+                    param: target,
+                    arg,
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                });
+            }
+        }
+    }
+    program.instantiations.sort_by(|a, b| {
+        (a.param, a.file, a.line, a.column, &a.arg)
+            .cmp(&(b.param, b.file, b.line, b.column, &b.arg))
+    });
+    program.instance_sets = super::instances::instance_sets(program);
 }

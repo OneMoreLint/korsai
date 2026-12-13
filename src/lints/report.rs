@@ -142,7 +142,7 @@ pub fn circle_report(
     }
 }
 
-fn shortest_circle<T>(ties: &[((String, String), T)]) -> Vec<usize> {
+fn shortest_circle(ties: &[((String, String), &Tie)]) -> Vec<usize> {
     let Some(((start, end), _)) = ties.first() else {
         return Vec::new();
     };

@@ -3,6 +3,7 @@
 mod calls;
 mod cycles;
 mod deps;
+mod generics;
 mod layout;
 mod leaks;
 mod passthrough;
@@ -32,5 +33,6 @@ pub fn check(
     diagnostics.extend(visibility::check(program));
     diagnostics.extend(deps::check(program));
     diagnostics.extend(calls::check(program));
+    diagnostics.extend(generics::check(program));
     diagnostics
 }

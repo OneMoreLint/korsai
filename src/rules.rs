@@ -212,6 +212,9 @@ rules! {
     PanicReachableFromPub => "panic-reachable-from-pub", Architecture, ERRORS,
         "Panics (`unwrap`, `expect`, indexing, `panic!`, `assert!`, panicking std calls) that a function a library exports reaches through workspace calls.",
         "return the failure as an `Option` or a `Result` up to the public function, or take a type whose values cannot fail the check";
+    SingleInstantiationGeneric => "single-instantiation-generic", Architecture, HOLLOW,
+        "Type parameters that production code fills with one concrete type only, directly or through other generics; `PhantomData`, marker types, and `()` or `!` for a type's parameter do not count.",
+        "replace the parameter with the one type and delete it, or add the second type that needs it";
 }
 
 impl Lint {

@@ -1,9 +1,10 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
-    BoolArgVia, RawCrateAllow as CrateAllow, ReexportKind, WireFieldFacts as FieldFacts,
-    WireItemKind as ItemKind, WirePanicKind as PanicKind, WireVis as Visibility,
+    BoolArgVia, RawCrateAllow as CrateAllow, ReexportKind, WireArgKind as ArgKind,
+    WireFieldFacts as FieldFacts, WireItemKind as ItemKind, WirePanicKind as PanicKind,
+    WireVis as Visibility,
 };
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
@@ -67,6 +68,14 @@ pub struct Program {
     pub body_hashes: Vec<BodyHash>,
     /// Functions whose body only calls another function, one per function, by item.
     pub forwarders: Vec<Forwarder>,
+    /// The type parameters of workspace functions and types.
+    pub generic_params: BTreeMap<GenericParam, ParamDecl>,
+    /// The types production code gives type parameters of workspace items, one per parameter,
+    /// argument and holder.
+    pub instantiations: Vec<Instantiation>,
+    /// The types production code gives each type parameter, directly or through other
+    /// generics.
+    pub instance_sets: HashMap<GenericParam, InstanceSet>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -403,7 +412,98 @@ pub struct TupleIndex {
     pub index: u32,
 }
 
+/// A type parameter: the item that declares it and its index in that item's generics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GenericParam {
+    pub owner: ItemId,
+    pub index: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParamDecl {
+    pub name: String,
+    pub file: Option<FileId>,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// An argument of a type parameter; fields as in `WireTyArg`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TyArg {
+    Type {
+        text: String,
+        hash: u64,
+        key: Option<ItemId>,
+        kind: ArgKind,
+    },
+    Param(GenericParam),
+    Opaque,
+}
+
+#[derive(Debug, Clone)]
+pub struct Instantiation {
+    pub param: GenericParam,
+    pub arg: TyArg,
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// The concrete types production code gives one type parameter. Each map keeps at most
+/// [`InstanceSet::KEPT`] types, by hash: enough to tell one type from several.
+#[derive(Debug, Clone, Default)]
+pub struct InstanceSet {
+    pub counted: BTreeMap<u64, InstanceArg>,
+    /// `PhantomData`, marker types (fieldless workspace types that are the argument of no
+    /// other parameter), and `()` and `!` for a parameter of a type. For a parameter of a
+    /// function, `()` is most often a real result, such as the value of a closure.
+    pub fillers: BTreeMap<u64, InstanceArg>,
+    /// Some argument is not known: a type that code cannot name, or a parameter that a
+    /// trait call or code outside the workspace fills.
+    pub open: bool,
+}
+
+impl InstanceSet {
+    pub const KEPT: usize = 2;
+}
+
+/// A concrete argument and where it comes from.
+#[derive(Debug, Clone)]
+pub struct InstanceArg {
+    pub text: String,
+    /// The first production place that gives it, for an argument given directly.
+    pub site: Option<(FileId, u32, u32)>,
+    /// The parameter it comes through, for an argument passed on by another generic.
+    pub via: Option<GenericParam>,
+}
+
 impl Program {
+    /// A type parameter of an item that a call through a trait fills: a trait, a trait
+    /// method, an impl of a trait or one of its methods. Korsai records the trait's
+    /// arguments at such a call, not the implementation's.
+    pub fn filled_by_dispatch(&self, owner: ItemId) -> bool {
+        let is_trait = |id: ItemId| self.traits.iter().any(|info| info.item == id);
+        self.item(owner).is_some_and(|item| {
+            item.trait_impl || is_trait(owner) || item.parent.is_some_and(is_trait)
+        })
+    }
+
+    /// An item that code outside the workspace can name: exported by a package a registry
+    /// would accept. For an impl, its type.
+    pub fn used_outside(&self, id: ItemId) -> bool {
+        let Some(item) = self.item(id) else {
+            return false;
+        };
+        if item.kind == ItemKind::Impl {
+            return item.parent.is_some_and(|parent| self.used_outside(parent));
+        }
+        item.exported
+            && self
+                .tree
+                .package_of(item.owner)
+                .is_some_and(|package| self.publishable_packages.contains(&package))
+    }
+
     pub fn item(&self, id: ItemId) -> Option<&Item> {
         self.items.get(id.index())
     }

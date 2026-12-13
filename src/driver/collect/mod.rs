@@ -4,6 +4,7 @@ pub mod blocking;
 pub mod callsites;
 pub mod clocks;
 pub mod error_text;
+pub mod instances;
 pub mod items;
 pub mod panics;
 pub mod refs;

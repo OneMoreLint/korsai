@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 15;
+pub const WIRE_VERSION: u32 = 16;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -277,6 +277,10 @@ pub struct CrateFacts {
     pub panic_sites: Vec<RawPanicSite>,
     #[serde(default)]
     pub dispatches: Vec<RawDispatch>,
+    #[serde(default)]
+    pub generic_params: Vec<RawGenericParam>,
+    #[serde(default)]
+    pub instantiations: Vec<RawInstantiation>,
 }
 
 /// A positional field read (`.0`) of the tuple that a workspace function declares as its
@@ -469,6 +473,72 @@ pub enum WirePanicKind {
 pub struct RawDispatch {
     pub holder: CanonicalKey,
     pub callee: CanonicalKey,
+}
+
+/// A type parameter of a workspace function or type, where it is declared.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawGenericParam {
+    pub param: WireParam,
+    /// `T`, or `impl Trait` for an argument-position `impl Trait`.
+    pub name: String,
+    pub file: Option<String>,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+}
+
+/// A type parameter: the workspace item that declares it and its index in the generics of
+/// that item, the parameters of its parent (an impl, a trait) first. A trait's `Self` has
+/// index 0 and the trait as its owner.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct WireParam {
+    pub owner: CanonicalKey,
+    pub index: u32,
+}
+
+/// A type that code gives a type parameter of a workspace item: as an argument of a call,
+/// a method call or a path, in the type of an expression, a signature, a field, an alias or
+/// an impl header. Found once per parameter, argument and holder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawInstantiation {
+    pub param: WireParam,
+    pub arg: WireTyArg,
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub test: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WireTyArg {
+    /// A type without generic parameters in it.
+    Type {
+        /// The type as rustc prints it with full paths and without lifetimes.
+        text: String,
+        /// Equal for the same type in every unit.
+        hash: u64,
+        /// The workspace struct, enum or union it is, references peeled.
+        key: Option<CanonicalKey>,
+        kind: WireArgKind,
+    },
+    /// A type parameter of the code that gives the argument, passed on.
+    Param(WireParam),
+    /// A type that code cannot name or that depends on a type parameter: a closure, a
+    /// function item, `impl Trait`, a projection, `Vec<T>`, or a parameter of an item
+    /// without a key.
+    Opaque,
+}
+
+/// What a concrete argument is, for the arguments that do not count as a real use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WireArgKind {
+    Named,
+    Unit,
+    Never,
+    PhantomData,
 }
 
 /// A function whose body only calls another function, passing its own parameters on.

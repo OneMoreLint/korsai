@@ -2345,6 +2345,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "dup_body_pos",
         "forwarding_wrapper_pos",
         "panic_reach_pos",
+        "single_instantiation_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2380,7 +2381,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 28, "{rules:?}");
+    assert_eq!(rules.len(), 29, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2777,6 +2778,33 @@ fn panic_reachable_from_pub() {
                 "panic-reachable-from-pub app::halves",
                 "panic-reachable-from-pub app::in_vendored_args",
                 "panic-reachable-from-pub app::parse_one",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn single_instantiation_generic() {
+    check(&[
+        case(
+            "single_instantiation_pos",
+            None,
+            &[
+                "single-instantiation-generic fx::Holder<T>",
+                "single-instantiation-generic fx::ListShape<N>",
+                "single-instantiation-generic fx::relay<V>",
+                "single-instantiation-generic fx::wrap<T>",
+            ],
+        ),
+        case("single_instantiation_neg", None, &[]),
+        case(
+            "single_instantiation_evade",
+            None,
+            &[
+                "single-instantiation-generic fx::Cache<K>",
+                "single-instantiation-generic fx::Slot<T>",
+                "single-instantiation-generic fx::Store<T>",
+                "single-instantiation-generic fx::keep<T>",
             ],
         ),
     ]);

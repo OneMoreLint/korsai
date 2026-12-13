@@ -8,6 +8,7 @@ use crate::collect::blocking::BlockingCalls;
 use crate::collect::callsites::CallSites;
 use crate::collect::clocks::Clocks;
 use crate::collect::error_text::ErrorTextMatches;
+use crate::collect::instances::Instances;
 use crate::collect::items::Definitions;
 use crate::collect::panics::Panics;
 use crate::collect::refs::{MacroUses, References};
@@ -61,6 +62,7 @@ pub fn extract(
     let production = target.role == Role::Normal && !is_test_harness;
     if production {
         walker.add(MacroUses::default());
+        walker.add(Instances::default());
     }
     if target.role == Role::Test || (target.role == Role::Normal && is_test_harness) {
         walker.add(Clocks::default());

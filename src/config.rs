@@ -28,7 +28,7 @@ Rule selection:
                  synonym-function, shim-reexport, pub-without-workspace-user,
                  dependency-for-one-item, bool-literal-argument,
                  tuple-return-indexed, forwarding-wrapper,
-                 panic-reachable-from-pub
+                 panic-reachable-from-pub, single-instantiation-generic
 
   korsai.toml at the workspace root sets the same choices; flags override it.
 
