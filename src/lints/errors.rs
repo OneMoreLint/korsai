@@ -1,12 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::report::{Site, item_display, item_location, legit, subject, summarize_sites};
-use super::{Diagnostic, Lint};
-use crate::facts::{FileId, ItemId, Program, SwallowedError};
+use super::report::{
+    HELD_IN_MIND, Site, counted, item_display, item_location, legit, listed, subject,
+    summarize_sites,
+};
+use super::{Diagnostic, Lint, Location};
+use crate::facts::{ErrorTextMatch, FileId, ItemId, Program, SwallowedError};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = check_silent_errors(program);
     diagnostics.extend(check_stringly_errors(program));
+    diagnostics.extend(check_matched_texts(program));
     diagnostics
 }
 
@@ -108,4 +112,97 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
         });
     }
     diagnostics
+}
+
+fn check_matched_texts(program: &Program) -> Vec<Diagnostic> {
+    let mut grouped: BTreeMap<ItemId, Vec<&ErrorTextMatch>> = BTreeMap::new();
+    for found in &program.error_text_matches {
+        let file = program.file(found.file);
+        if file.generated || file.test {
+            continue;
+        }
+        grouped.entry(found.producer).or_default().push(found);
+    }
+    grouped
+        .into_iter()
+        .map(|(producer, sites)| report_matched(program, producer, sites))
+        .collect()
+}
+
+fn report_matched(
+    program: &Program,
+    producer: ItemId,
+    mut sites: Vec<&ErrorTextMatch>,
+) -> Diagnostic {
+    sites.sort_by(|a, b| {
+        (&program.file(a.file).path, a.line, a.column).cmp(&(
+            &program.file(b.file).path,
+            b.line,
+            b.column,
+        ))
+    });
+    let name = item_display(program, producer);
+    let error = sites.first().map_or("", |site| site.error.as_str());
+    let mut evidence: Vec<String> = sites
+        .iter()
+        .take(HELD_IN_MIND)
+        .enumerate()
+        .map(|(index, site)| {
+            let read = format!(
+                "`{}` reads the text of the `{}` that `{name}` returns",
+                site.code, site.error
+            );
+            if index == 0 {
+                read
+            } else {
+                let path = &program.file(site.file).path;
+                format!("{path}:{}:{}: {read}", site.line, site.column)
+            }
+        })
+        .collect();
+    if sites.len() > HELD_IN_MIND {
+        evidence.push(format!(
+            "and {}",
+            counted(sites.len() - HELD_IN_MIND, "more site")
+        ));
+    }
+    let checks: BTreeSet<&str> = sites.iter().map(|site| site.method.as_str()).collect();
+    let checks: Vec<String> = checks.iter().map(|check| format!("`{check}`")).collect();
+    let location = sites.first().map(|site| Location {
+        file: program.file(site.file).path.clone(),
+        line: site.line,
+        column: site.column,
+        end: Some(site.end),
+    });
+    let fix = if is_text_type(error) {
+        format!(
+            "give `{name}` an error enum with a variant for each failure that callers check, and match on the variants instead of the text"
+        )
+    } else {
+        format!(
+            "match on the variants of `{error}` instead of its text; add a variant to `{error}` for a failure that has none"
+        )
+    };
+    Diagnostic {
+        lint: Lint::StringlyMatchedError,
+        message: format!(
+            "callers tell the errors of `{name}` apart by their text with {}",
+            listed(&checks)
+        ),
+        location,
+        evidence,
+        fix,
+        legit_if: legit(
+            Lint::StringlyMatchedError,
+            "the text comes from outside the program and has no structure to match, such as the message of a remote peer",
+        ),
+        key: name,
+    }
+}
+
+fn is_text_type(error: &str) -> bool {
+    matches!(
+        error.trim_start_matches('&').trim_start_matches("'static "),
+        "str" | "std::string::String" | "alloc::string::String"
+    )
 }

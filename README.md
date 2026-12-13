@@ -17,7 +17,7 @@
 <p align="center">
   <a href="#install--usage">Install &amp; Usage</a> &nbsp;·&nbsp;
   <a href="#why-korsai">Why korsai?</a> &nbsp;·&nbsp;
-  <a href="#rules">Rules (24)</a> &nbsp;·&nbsp;
+  <a href="#rules">Rules (26)</a> &nbsp;·&nbsp;
   <a href="#using-with-coding-agents">Coding Agents</a> &nbsp;·&nbsp;
   <a href="#benchmarks--corpus-validation">Benchmarks</a> &nbsp;·&nbsp;
   <a href="#development">Development</a>
@@ -276,7 +276,7 @@ Good Rust workspaces have deep crates, tight encapsulation, explicit error handl
 ### Architecture (two-phase `rustc_driver`)
 
 1. **Phase 1 — Per-crate extraction (`korsai-driver`)**: Invoked via `RUSTC_WORKSPACE_WRAPPER` during `cargo check --workspace --all-targets --keep-going --target-dir target/korsai`. External crates.io dependencies compile normally and stay cached; workspace crates emit resolved semantic facts from `TyCtxt` / HIR to `target/korsai/facts/`.
-2. **Phase 2 — Whole-workspace analysis (`korsai`)**: Merges all crate facts (including production vs `--test` diffs) into a unified workspace graph and runs all 25 rules across crate boundaries.
+2. **Phase 2 — Whole-workspace analysis (`korsai`)**: Merges all crate facts (including production vs `--test` diffs) into a unified workspace graph and runs all 26 rules across crate boundaries.
 
 ---
 
@@ -286,13 +286,14 @@ All 12 rules were tuned and validated across **12 real-world Rust repositories**
 
 Rules come in two profiles, and both run by default. Findings of `slop` rules are errors, findings of `architecture` rules warnings; both fail the run. `--profile slop` runs only the precise rules.
 
-- **`slop`**: `silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`, `error-source-erasure`, `detached-fallible-task`, `fake-implementation`, `inert-config-field`, `test-only-api`. Precise checks for the mistakes coding agents make.
+- **`slop`**: `silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`, `error-source-erasure`, `detached-fallible-task`, `fake-implementation`, `inert-config-field`, `test-only-api`, `stringly-matched-error`. Precise checks for the mistakes coding agents make.
 - **`architecture`**: `tangle`, `module-cycle`, `pass-through-layer`, `field-leak`, `wide-directory`, `long-file`, `log-and-swallow`, `impl-away-from-type`, `accessor-beside-pub-field`, `synonym-function`, `shim-reexport`, `pub-without-workspace-user`, `dependency-for-one-item`, `bool-literal-argument`. Design opinions that also fire on idiomatic code: on five gold-standard crates (`bstr`, `serde_json`, `regex-automata`, `clap_builder`, `jiff`; test targets left out, `jiff` with `-F serde`) they report 38 findings, almost all on deliberate designs such as `regex-automata`'s module cycles and `jiff`'s tangle. The `slop` profile reports 5 findings on the same crates: two stale `#[allow(dead_code)]` helpers in `clap_builder` ("Will be used later"), one debatable `let _ = it.try_advance(..).transpose()?` in `regex-automata` that turns a search error into the end of iteration, and two false positives on `regex-automata`'s `let _ = patset.try_insert(..)`, whose capacity error is ignored on purpose.
 
 | Category | Rule (profile) | What it catches |
 |---|---|---|
 | **Error discipline** | [`silent-error`](docs/rules/silent-error.md) (slop) | Production code that silently discards `Result` values (`let _ = <Result>`, `let _x = <Result>` never used, `drop(<Result>)`, `.ok();`, `.unwrap_or[_default]()`, `.unwrap_or_else(\|_\| ...)`, `Err(_) => {}`, `Err(_) => return Ok(..)` / `return Default::default()`, and `if let Ok(..) = <io/parse/network call>` without `else`). |
 | | [`stringly-error`](docs/rules/stringly-error.md) (slop) | Public functions and `async fn`s (including through type aliases) returning `Result<_, String>`, `Result<_, &str>`, or `Result<_, Cow<str>>`. |
+| | [`stringly-matched-error`](docs/rules/stringly-matched-error.md) (slop) | Production callers that tell the errors of a workspace function apart by their text: `contains`, `starts_with` or `ends_with` on the `Err` value or its `to_string()`, `==` / `!=` against a string literal, or a `match` with string literal arms. |
 | | [`error-source-erasure`](docs/rules/error-source-erasure.md) (slop) | `.map_err(\|e\| ..)` closures, `Err(e)` arms and `if let Err(e)` branches that only use the error as text (`e.to_string()`, `format!("{e}")`, `anyhow!("{e}")`, `bail!("{e}")`, `anyhow::Error::msg`) to build an error type that could have kept it as its source (`anyhow::Error`, `std::io::Error`, `Box<dyn Error>`, a workspace error type with a field holding an error, or a type with a constructor taking the error itself). |
 | | [`log-and-swallow`](docs/rules/log-and-swallow.md) (architecture) | Errors handled only by `warn!`/`error!`/`eprintln!` (`log`, `tracing`, std) after which a function returning `Result` goes on as if its main effect had succeeded (returns `Ok(..)`, or falls through or continues with a constant when no other fallible work follows). |
 | **Async safety** | [`blocking-in-async`](docs/rules/blocking-in-async.md) (slop) | Blocking calls (`std::fs::*`, `Path::exists`/`is_file`/`metadata`, `std::io::Read`/`Write` on a `File`, `std::thread::sleep`, `JoinHandle::join`, `mpsc::Receiver::recv`, `Condvar::wait`, `Command::output/status`, `Child::wait`, `TcpStream::connect`, `to_socket_addrs`, `block_on`, `reqwest::blocking`, `ureq`, `rusqlite`, etc.) called directly or **transitively** (cross-crate BFS up to depth 4) from `async fn`, `async {}` / `async \|\| {}`, or functions returning a future built from an `async` block (`-> impl Future`, `-> Pin<Box<dyn Future>>`, `#[async_trait]`), without `spawn_blocking` / `block_in_place` / `thread::spawn`. |

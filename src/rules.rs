@@ -139,6 +139,9 @@ rules! {
     StringlyError => "stringly-error", Slop, ERRORS,
         "Public functions returning `Result<_, String>`, `&str` or `Cow<str>` errors.",
         "return a typed error (an enum implementing `std::error::Error`) so callers can match on the failure";
+    StringlyMatchedError => "stringly-matched-error", Slop, ERRORS,
+        "Callers that tell the errors of a workspace function apart by their text: `contains`, `starts_with`, `ends_with`, `==` or a `match` on string literals.",
+        "give the function an error enum with a variant for each failure that callers check, and match on the variants instead of the text";
     SingleImplTrait => "single-impl-trait", Slop, HOLLOW,
         "Internal traits with no production implementation, or one and no test double.",
         "delete the unused trait, or use the concrete type until a second implementation or a test double exists";

@@ -25,6 +25,7 @@ pub struct Program {
     pub dev_only_features: HashMap<NodeId, BTreeSet<String>>,
     pub swallowed_errors: Vec<SwallowedError>,
     pub blocking_calls: Vec<BlockingCall>,
+    pub error_text_matches: Vec<ErrorTextMatch>,
     pub traits: Vec<TraitInfo>,
     pub trait_impls: Vec<TraitImpl>,
     pub derive_used: HashSet<ItemId>,
@@ -160,6 +161,23 @@ pub struct SwallowedError {
     /// The discard as written, on one line (`let _pending = fallible()`).
     pub code: String,
     /// The discarded error type, by path.
+    pub error: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ErrorTextMatch {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
+    /// The function whose `Err` the text comes from.
+    pub producer: ItemId,
+    /// `contains`, `starts_with`, `ends_with`, `==`, `!=` or `match`.
+    pub method: String,
+    /// The inspection as written, on one line.
+    pub code: String,
+    /// The error type, by path.
     pub error: String,
 }
 

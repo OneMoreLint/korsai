@@ -2452,6 +2452,33 @@ fn synonym_function_getters() {
 }
 
 #[test]
+fn stringly_matched_error() {
+    check(&[
+        case(
+            "stringly_matched_pos",
+            None,
+            &[
+                "stringly-matched-error fx::store::find",
+                "stringly-matched-error fx::store::lookup",
+                "stringly-matched-error fx::store::open",
+                "stringly-matched-error fx::store::probe",
+                "stringly-matched-error fx::store::resolve",
+            ],
+        ),
+        case("stringly_matched_neg", None, &[]),
+        case(
+            "stringly_matched_evade",
+            None,
+            &[
+                "stringly-matched-error fx::store::fetch",
+                "stringly-matched-error fx::store::lookup",
+                "stringly-matched-error fx::store::open",
+            ],
+        ),
+    ]);
+}
+
+#[test]
 fn shim_reexport() {
     check(&[
         case(

@@ -10,7 +10,7 @@ Guidance for coding agents working in `korsai` (`OneMoreLint/korsai`).
    - Uses `#![feature(rustc_private)]` and runs via `RUSTC_WORKSPACE_WRAPPER` during `cargo check --workspace --all-targets --keep-going --target-dir target/korsai`.
    - Extracts resolved `TyCtxt` / HIR facts into JSON files (`src/wire.rs`) under `target/korsai/facts/`.
 2. **Phase 2 — Whole-workspace analysis (`src/facts/`, `src/lints/`, binary `korsai`)**:
-   - Loads and merges all crate facts (including production vs `--test` diffs) into `Program` (`src/facts/program.rs`) and runs all 25 rules in `src/lints/`.
+   - Loads and merges all crate facts (including production vs `--test` diffs) into `Program` (`src/facts/program.rs`) and runs all 26 rules in `src/lints/`.
    - Target workspaces never need nightly Rust; `korsai` uses its own pinned toolchain and isolated `target/korsai` cache.
 
 ## Toolchain & Distribution Invariants

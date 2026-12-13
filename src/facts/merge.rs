@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::load::Dependencies;
 use super::program::{
-    BlockingCall, BoolArg, ClockUse, ConfigField, DetachedTask, FieldReads, File, FileId, Gate,
-    ImportPath, Item, ItemId, ItemKind, LogSwallow, Program, Reexport, Reference, SourceErasure,
-    StubFn, SwallowedError, TraitImpl, TraitInfo, Wrapper,
+    BlockingCall, BoolArg, ClockUse, ConfigField, DetachedTask, ErrorTextMatch, FieldReads, File,
+    FileId, Gate, ImportPath, Item, ItemId, ItemKind, LogSwallow, Program, Reexport, Reference,
+    SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
@@ -290,6 +290,10 @@ fn unsegment_sites(krate: &mut CrateFacts, package: &str, segment: &str) {
     for raw in &mut krate.bool_args {
         site(&mut raw.module, &mut raw.holder);
         key(&mut raw.callee);
+    }
+    for raw in &mut krate.error_text_matches {
+        site(&mut raw.module, &mut raw.holder);
+        key(&mut raw.producer);
     }
 }
 
@@ -761,6 +765,7 @@ fn merge_errors_and_blocking(
 ) {
     let mut seen_errors: HashSet<(FileId, u32, Option<ItemId>, String)> = HashSet::new();
     let mut seen_blocking: HashSet<(FileId, u32, Option<ItemId>, String, bool)> = HashSet::new();
+    let mut seen_text_matches: HashSet<(FileId, u32, u32, ItemId)> = HashSet::new();
 
     for krate in crates {
         if !is_production_unit(krate) {
@@ -820,6 +825,37 @@ fn merge_errors_and_blocking(
                     holder,
                     call: raw.call.clone(),
                     in_async: raw.in_async,
+                });
+            }
+        }
+        for raw in &krate.error_text_matches {
+            let Some(&producer) = key_to_id.get(&raw.producer) else {
+                continue;
+            };
+            let Some((file_id, _)) = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            ) else {
+                continue;
+            };
+            if program.item(producer).is_test() {
+                continue;
+            }
+            if seen_text_matches.insert((file_id, raw.line, raw.column, producer)) {
+                program.error_text_matches.push(ErrorTextMatch {
+                    file: file_id,
+                    line: raw.line,
+                    column: raw.column,
+                    end: raw.end,
+                    producer,
+                    method: raw.method.clone(),
+                    code: raw.code.clone(),
+                    error: raw.error.clone(),
                 });
             }
         }

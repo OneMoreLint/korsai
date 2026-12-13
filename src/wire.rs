@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 8;
+pub const WIRE_VERSION: u32 = 9;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -237,6 +237,8 @@ pub struct CrateFacts {
     pub swallowed_errors: Vec<RawSwallowedError>,
     #[serde(default)]
     pub blocking_calls: Vec<RawBlockingCall>,
+    #[serde(default)]
+    pub error_text_matches: Vec<RawErrorTextMatch>,
     #[serde(default)]
     pub traits: Vec<RawTraitInfo>,
     #[serde(default)]
@@ -451,6 +453,27 @@ pub struct RawSwallowedError {
     /// The discarded error type, by path (`std::io::Error`).
     pub error: String,
     pub in_test: bool,
+}
+
+/// Code that tells the errors of a workspace function apart by their text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawErrorTextMatch {
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// The function whose `Err` the text comes from.
+    pub producer: CanonicalKey,
+    /// How the text is inspected: `contains`, `starts_with`, `ends_with`, `==`, `!=` or `match`.
+    pub method: String,
+    /// The inspection as written, on one line (`e.to_string().contains("busy")`).
+    pub code: String,
+    /// The error type, by path.
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -7,6 +7,7 @@ use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan};
 use crate::collect::blocking::BlockingCalls;
 use crate::collect::callsites::CallSites;
 use crate::collect::clocks::Clocks;
+use crate::collect::error_text::ErrorTextMatches;
 use crate::collect::items::Definitions;
 use crate::collect::refs::{MacroUses, References};
 use crate::collect::swallowed::SwallowedErrors;
@@ -50,6 +51,7 @@ pub fn extract(
     // Collectors finish in this order; `Clocks` reads the items and references.
     walker.add(Definitions::new(&scan, test_target));
     walker.add(SwallowedErrors::default());
+    walker.add(ErrorTextMatches::default());
     walker.add(BlockingCalls::default());
     walker.add(References::default());
     walker.add(WrapperFns::default());
