@@ -50,6 +50,14 @@ pub fn merge(
         let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
         program.dev_only_packages.insert(node);
     }
+    for (pkg, deps) in &dependencies.workspace_deps {
+        let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
+        let deps = deps
+            .iter()
+            .map(|dep| program.tree.child(Tree::root(), NodeKind::Package, dep))
+            .collect();
+        program.workspace_deps.insert(node, deps);
+    }
     for (pkg, features) in &dependencies.dev_only_features {
         let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
         program.dev_only_features.insert(node, features.clone());
@@ -1258,8 +1266,13 @@ fn merge_declarations(
                 continue;
             }
             let owner = ensure_module(&mut program.tree, package, &raw.module);
+            let target_package =
+                program
+                    .tree
+                    .child(Tree::root(), NodeKind::Package, &raw.target_package);
             program.reexports.push(Reexport {
                 owner,
+                target_package,
                 alias: raw.alias.clone(),
                 target: raw
                     .target

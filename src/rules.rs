@@ -175,6 +175,9 @@ rules! {
     PubWithoutWorkspaceUser => "pub-without-workspace-user", Architecture, STATE,
         "`pub` items of a library with `publish = false` that no other workspace crate and no other target of the package uses.",
         "change `pub` to `pub(crate)`";
+    DependencyForOneItem => "dependency-for-one-item", Architecture, STATE,
+        "A normal dependency on another workspace crate of which production code uses one item.",
+        "move the item next to its user and remove the dependency";
 }
 
 impl Lint {

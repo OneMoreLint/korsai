@@ -71,6 +71,8 @@ pub(super) struct LoadedWorkspace {
 /// Facts about the dependency edges between workspace packages, by crate name.
 #[derive(Debug, Default)]
 pub(super) struct Dependencies {
+    /// The workspace packages each package depends on as a normal dependency.
+    pub(super) workspace_deps: BTreeMap<String, BTreeSet<String>>,
     /// The features of a package that a dev-dependency edge switches on and no build without
     /// dev-dependencies does.
     pub(super) dev_only_features: BTreeMap<String, BTreeSet<String>>,
@@ -479,6 +481,19 @@ fn collect_dependencies(metadata: &Metadata) -> Dependencies {
         .filter(|pkg| metadata.workspace_members.contains(&pkg.id))
         .map(|pkg| (pkg.name.as_str(), (pkg, package_crate_name(pkg))))
         .collect();
+    let mut workspace_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (pkg, crate_name) in members.values() {
+        let deps = pkg
+            .dependencies
+            .iter()
+            .filter(|dep| dep.kind.is_none())
+            .filter_map(|dep| members.get(dep.name.as_str()))
+            .map(|(_, dep_crate)| dep_crate.clone());
+        workspace_deps
+            .entry(crate_name.clone())
+            .or_default()
+            .extend(deps);
+    }
     let production = enabled_features(&members, EdgeKinds::Production);
     let with_dev = enabled_features(&members, EdgeKinds::WithDev);
     let mut dev_only_features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -488,7 +503,10 @@ fn collect_dependencies(metadata: &Metadata) -> Dependencies {
             .or_default()
             .insert((*feature).to_owned());
     }
-    Dependencies { dev_only_features }
+    Dependencies {
+        workspace_deps,
+        dev_only_features,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

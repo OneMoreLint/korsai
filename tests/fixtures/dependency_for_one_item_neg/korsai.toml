@@ -1,0 +1,2 @@
+[rules.shim-reexport]
+facades = ["facade"]

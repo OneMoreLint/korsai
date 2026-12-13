@@ -1,6 +1,7 @@
 //! Rules of the `architecture` profile: design opinions about the shape of the code.
 
 mod cycles;
+mod deps;
 mod layout;
 mod leaks;
 mod passthrough;
@@ -28,5 +29,6 @@ pub fn check(
     diagnostics.extend(placement::check(program, generated));
     diagnostics.extend(reexports::check(program, &options.shim_reexport));
     diagnostics.extend(visibility::check(program));
+    diagnostics.extend(deps::check(program));
     diagnostics
 }

@@ -19,6 +19,8 @@ pub struct Program {
     pub clock_uses: Vec<ClockUse>,
     pub publishable_packages: HashSet<NodeId>,
     pub dev_only_packages: HashSet<NodeId>,
+    /// The workspace packages each package depends on as a normal dependency.
+    pub workspace_deps: HashMap<NodeId, BTreeSet<NodeId>>,
     /// Features of each package that only dev-dependency edges switch on.
     pub dev_only_features: HashMap<NodeId, BTreeSet<String>>,
     pub swallowed_errors: Vec<SwallowedError>,
@@ -200,6 +202,8 @@ pub struct Reexport {
     pub alias: Option<CanonicalKey>,
     /// The definition it names; `None` for a glob, a module or a crate.
     pub target: Option<ItemId>,
+    /// The package that defines what it names.
+    pub target_package: NodeId,
     pub kind: ReexportKind,
     pub file: Option<FileId>,
     pub line: u32,

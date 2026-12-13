@@ -1,3 +1,5 @@
+pub const DEFAULT_LEVEL: u8 = 1;
+
 pub struct Compression {
     level: u8,
 }

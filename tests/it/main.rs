@@ -217,7 +217,11 @@ fn module_cycle() {
         case(
             "requested_features",
             None,
-            &["module-cycle a::p,a::q", "module-cycle a::x,a::y"],
+            &[
+                "dependency-for-one-item b -> a",
+                "module-cycle a::p,a::q",
+                "module-cycle a::x,a::y",
+            ],
         ),
         case("two_crates", None, &[]),
         case("two_crates", Some("foreign_impl"), &[]),
@@ -1544,7 +1548,10 @@ fn stale_or_missing_facts_are_regenerated() {
 
 #[test]
 fn one_target_compiled_twice_uses_the_normal_and_target_build() {
-    let expected = BTreeSet::from(["unwired-code table::runtime_only_unused".to_owned()]);
+    let expected = BTreeSet::from([
+        "dependency-for-one-item app -> table".to_owned(),
+        "unwired-code table::runtime_only_unused".to_owned(),
+    ]);
     let root = workspace("build_variants", None);
     assert_eq!(keys(root.clone()), expected);
     let cross = Configuration {
@@ -2312,6 +2319,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "shim_reexport_pos",
         "pub_without_workspace_user_pos",
         "test_only_api_pos",
+        "dependency_for_one_item_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2347,7 +2355,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 23, "{rules:?}");
+    assert_eq!(rules.len(), 24, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2449,13 +2457,20 @@ fn shim_reexport() {
         case(
             "shim_reexport_pos",
             None,
-            &["shim-reexport facade::Compression"],
+            &[
+                "dependency-for-one-item facade -> core_lib",
+                "shim-reexport facade::Compression",
+            ],
         ),
         case("shim_reexport_neg", None, &[]),
         case(
             "shim_reexport_evade",
             None,
-            &["shim-reexport facade::Codec"],
+            &[
+                "dependency-for-one-item app -> facade",
+                "dependency-for-one-item facade -> core_lib",
+                "shim-reexport facade::Codec",
+            ],
         ),
     ]);
 }
@@ -2496,6 +2511,23 @@ fn test_only_api() {
             "test_only_api_evade",
             None,
             &["unwired-code core_lib::engine::Engine::replace_state"],
+        ),
+    ]);
+}
+
+#[test]
+fn dependency_for_one_item() {
+    check(&[
+        case(
+            "dependency_for_one_item_pos",
+            None,
+            &["dependency-for-one-item app -> util"],
+        ),
+        case("dependency_for_one_item_neg", None, &[]),
+        case(
+            "dependency_for_one_item_evade",
+            None,
+            &["dependency-for-one-item app -> util"],
         ),
     ]);
 }
