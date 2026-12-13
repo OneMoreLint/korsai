@@ -1467,7 +1467,7 @@ impl<'tcx> Fallible<'_, 'tcx> {
     }
 }
 
-/// Comment text with words in it, other than a `korsai:` directive.
+/// Comment text with words in it, other than a suppression.
 fn says_something(comment: &str) -> bool {
     !errors::is_suppression(comment) && comment.chars().any(char::is_alphanumeric)
 }

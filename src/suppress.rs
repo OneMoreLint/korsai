@@ -277,6 +277,9 @@ pub fn apply(
             return Vec::new();
         };
         directives(file, &text)
+            .into_iter()
+            .map(|directive| (directive, false))
+            .collect()
     };
     let mut sources: BTreeMap<String, Vec<(Directive, bool)>> = BTreeMap::new();
     let mut kept = Vec::new();
@@ -286,12 +289,9 @@ pub fn apply(
             kept.push(diagnostic);
             continue;
         };
-        let source = sources.entry(location.file.clone()).or_insert_with(|| {
-            read(&location.file)
-                .into_iter()
-                .map(|directive| (directive, false))
-                .collect()
-        });
+        let source = sources
+            .entry(location.file.clone())
+            .or_insert_with(|| read(&location.file));
         let covering = source.iter_mut().find(|(directive, _)| {
             directive.problem().is_none()
                 && directive.covers(location.line)
@@ -311,12 +311,7 @@ pub fn apply(
 
     let mut notes = Vec::new();
     for file in files {
-        let source = sources.entry(file.clone()).or_insert_with(|| {
-            read(file)
-                .into_iter()
-                .map(|directive| (directive, false))
-                .collect()
-        });
+        let source = sources.entry(file.clone()).or_insert_with(|| read(file));
         for (directive, used) in source.iter() {
             let mut note = |message: String| {
                 notes.push(Note {

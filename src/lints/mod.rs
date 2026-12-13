@@ -14,6 +14,7 @@ mod unwired;
 pub use crate::diagnostic::{Diagnostic, Lint, Location};
 use crate::facts::Program;
 use crate::graph::Graph;
+pub use report::counted;
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let graph = Graph::new(program);

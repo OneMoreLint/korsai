@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::Report;
 use crate::baseline::fingerprint;
 use crate::diagnostic::{Diagnostic, Location};
+use crate::lints::counted;
 use crate::rules::RULES;
 
 /// Version of the JSON output's shape; bumped when a field changes meaning or goes away.
@@ -42,7 +43,7 @@ pub fn text(report: &Report) -> String {
         let _ = writeln!(
             out,
             "{}[{}]: {}",
-            rule.profile.severity().name(),
+            rule.profile.severity(),
             rule.name,
             diagnostic.message
         );
@@ -108,14 +109,6 @@ fn summary(report: &Report) -> String {
     }
 }
 
-fn counted(count: usize, noun: &str) -> String {
-    if count == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
-}
-
 #[derive(Serialize)]
 struct Json<'a> {
     schema_version: u32,
@@ -174,7 +167,7 @@ pub fn json(report: &Report) -> String {
             let rule = diagnostic.lint.rule();
             JsonFinding {
                 rule: rule.name,
-                severity: rule.profile.severity().name(),
+                severity: rule.profile.severity(),
                 profile: rule.profile.name(),
                 category: rule.category,
                 fingerprint: fingerprint(diagnostic),
@@ -221,7 +214,7 @@ pub fn sarif(report: &Report) -> String {
     let rules: Vec<Value> = RULES
         .iter()
         .map(|rule| {
-            let level = rule.profile.severity().name();
+            let level = rule.profile.severity();
             json!({
                 "id": rule.name,
                 "name": rule.name,
@@ -254,7 +247,7 @@ pub fn sarif(report: &Report) -> String {
             json!({
                 "ruleId": rule.name,
                 "ruleIndex": diagnostic.lint as usize,
-                "level": rule.profile.severity().name(),
+                "level": rule.profile.severity(),
                 "message": { "text": text },
                 "locations": [{
                     "physicalLocation": {

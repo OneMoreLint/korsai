@@ -26,11 +26,11 @@ impl Profile {
 
     /// Findings of the `slop` rules are errors; the others are warnings.
     #[must_use]
-    pub fn severity(self) -> Severity {
+    pub fn severity(self) -> &'static str {
         if self == Profile::Slop {
-            Severity::Error
+            "error"
         } else {
-            Severity::Warning
+            "warning"
         }
     }
 
@@ -44,22 +44,6 @@ impl Profile {
             .into_iter()
             .find(|profile| profile.name() == name)
             .map(|profile| vec![profile])
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Severity {
-    Error,
-    Warning,
-}
-
-impl Severity {
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-        }
     }
 }
 
@@ -255,7 +239,7 @@ mod tests {
             let path = docs.join(format!("{}.md", rule.name));
             let page = fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            let severity = rule.profile.severity().name();
+            let severity = rule.profile.severity();
             let header = format!(
                 "**Profile:** {} · **Severity:** {severity} · **Category:** {}",
                 rule.profile.name(),
