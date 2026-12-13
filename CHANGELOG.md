@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `tuple-return-indexed` follows the tuple through `?` and `.await`: `f()?.0`, `f().await.0`, `f().await?.0` and a local bound to `f()?` or `f().await?` that is later indexed. The declared return type decides: a tuple, `Result<(A, B), E>` or `Option<(A, B)>` for `?`, an `async fn` or `impl Future<Output = (A, B)>` for `.await`. A generic type filled with a tuple and a tuple struct are still not reported.
+
 ### Added
 
 - `tuple-return-indexed` (`architecture`): a workspace function that declares a tuple of two or more values as its return type, where production calls from any workspace crate read a field of the result by position, on the call (`f().0`) or on an immutable local bound to it (`let x = f(); x.1`). Calls that destructure the tuple, a generic return filled with a tuple and the fields of a tuple struct are not reported. One finding covers one function and lists the reads. The facts format changed (`WIRE_VERSION` 11).

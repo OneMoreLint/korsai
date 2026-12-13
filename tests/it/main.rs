@@ -2636,6 +2636,19 @@ fn tuple_return_indexed() {
                 "tuple-return-indexed fx::span::split",
             ],
         ),
+        case(
+            "tuple_index_wrapped",
+            None,
+            &[
+                "tuple-return-indexed fx::span::bound",
+                "tuple-return-indexed fx::span::fetch",
+                "tuple-return-indexed fx::span::find",
+                "tuple-return-indexed fx::span::later",
+                "tuple-return-indexed fx::span::load",
+                "tuple-return-indexed fx::span::open",
+                "tuple-return-indexed fx::span::parse",
+            ],
+        ),
         case("tuple_index_neg", None, &[]),
         case(
             "tuple_index_evade",

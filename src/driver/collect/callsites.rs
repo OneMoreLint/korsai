@@ -6,13 +6,15 @@ use rustc_ast::LitKind;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::{
-    self as hir, BindingMode, Expr, ExprKind, HirId, LetStmt, Node, PatKind, QPath, StmtKind,
+    self as hir, BindingMode, Expr, ExprKind, HirId, LetStmt, MatchSource, Node, PatKind, QPath,
+    StmtKind,
 };
 use rustc_middle::ty::{self, TyCtxt};
-use rustc_span::Ident;
+use rustc_span::{Ident, sym};
 
 use korsai::wire::{BoolArgVia, CanonicalKey, CrateFacts, RawBoolArg, RawTupleIndex};
 
+use crate::errors::async_output_ty;
 use crate::walk::{Call, Collector, Cx};
 
 /// Calls of workspace functions, by what their arguments are.
@@ -59,9 +61,7 @@ impl<'tcx> Collector<'tcx> for CallSites {
         let Some(callee) = cx.keys.key_for_def(call.def_id) else {
             return;
         };
-        if returns_tuple(cx.tcx, call.def_id) {
-            self.tuple_result(cx, call, &callee);
-        }
+        self.tuple_result(cx, call, &callee);
         let tcx = cx.tcx;
         let inputs = tcx
             .fn_sig(call.def_id)
@@ -126,13 +126,27 @@ impl<'tcx> Collector<'tcx> for CallSites {
 }
 
 impl CallSites {
-    /// Follows the tuple that `call` returns into a positional field read, or into an immutable
-    /// local that later reads may index.
-    fn tuple_result(&mut self, cx: &mut Cx<'_, '_>, call: &Call<'_>, callee: &CanonicalKey) {
-        match cx.tcx.parent_hir_node(call.expr.hir_id) {
+    /// Follows the tuple that `call` returns, through `?` and `.await`, into a positional field
+    /// read, or into an immutable local that later reads may index.
+    fn tuple_result<'tcx>(
+        &mut self,
+        cx: &mut Cx<'_, 'tcx>,
+        call: &Call<'tcx>,
+        callee: &CanonicalKey,
+    ) {
+        let mut layers = Vec::new();
+        let mut current = call.expr;
+        while let Some((outer, layer)) = unwrap_layer(cx.tcx, current) {
+            layers.push(layer);
+            current = outer;
+        }
+        if !declares_tuple(cx.tcx, call.def_id, &layers) {
+            return;
+        }
+        match cx.tcx.parent_hir_node(current.hir_id) {
             Node::Expr(parent) => {
                 if let ExprKind::Field(base, ident) = parent.kind
-                    && base.hir_id == call.expr.hir_id
+                    && base.hir_id == current.hir_id
                 {
                     self.tuple_index(cx, parent, ident, callee.clone());
                 }
@@ -141,7 +155,7 @@ impl CallSites {
                 pat,
                 init: Some(init),
                 ..
-            }) if init.hir_id == call.expr.hir_id => {
+            }) if init.hir_id == current.hir_id => {
                 if let PatKind::Binding(BindingMode::NONE, hir_id, _, None) = pat.kind {
                     self.tuple_locals.insert(hir_id, callee.clone());
                 }
@@ -219,14 +233,64 @@ fn literal_const(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     })
 }
 
-/// Whether the declared return type of `def_id` is a tuple of two or more values. The declared
-/// type decides: a generic return that a call fills with a tuple is not the function's tuple.
-fn returns_tuple(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-    let output = tcx
+/// What a desugared postfix operator takes off the type of its operand.
+#[derive(Clone, Copy)]
+enum Layer {
+    Try,
+    Await,
+}
+
+/// The `?` or `.await` expression whose operand is `expr`, with its operator.
+fn unwrap_layer<'tcx>(tcx: TyCtxt<'tcx>, expr: &Expr<'tcx>) -> Option<(&'tcx Expr<'tcx>, Layer)> {
+    let Node::Expr(operator) = tcx.parent_hir_node(expr.hir_id) else {
+        return None;
+    };
+    if !matches!(operator.kind, ExprKind::Call(_, [arg]) if arg.hir_id == expr.hir_id) {
+        return None;
+    }
+    let Node::Expr(outer) = tcx.parent_hir_node(operator.hir_id) else {
+        return None;
+    };
+    let ExprKind::Match(scrutinee, _, source) = outer.kind else {
+        return None;
+    };
+    if scrutinee.hir_id != operator.hir_id {
+        return None;
+    }
+    match source {
+        MatchSource::TryDesugar(_) => Some((outer, Layer::Try)),
+        MatchSource::AwaitDesugar => Some((outer, Layer::Await)),
+        _ => None,
+    }
+}
+
+/// Whether the declared return type of `def_id`, with `layers` taken off from the inside out,
+/// is a tuple of two or more values. The declared type decides: a generic return that a call
+/// fills with a tuple is not the function's tuple.
+fn declares_tuple(tcx: TyCtxt<'_>, def_id: DefId, layers: &[Layer]) -> bool {
+    let mut ty = tcx
         .fn_sig(def_id)
         .instantiate_identity()
         .skip_normalization()
         .skip_binder()
         .output();
-    matches!(output.kind(), ty::Tuple(fields) if fields.len() >= 2)
+    for layer in layers {
+        let next = match layer {
+            Layer::Await => async_output_ty(tcx, ty),
+            Layer::Try => match ty.kind() {
+                ty::Adt(adt, args)
+                    if tcx.is_diagnostic_item(sym::Result, adt.did())
+                        || tcx.is_diagnostic_item(sym::Option, adt.did()) =>
+                {
+                    args.types().next()
+                }
+                _ => None,
+            },
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        ty = next;
+    }
+    matches!(ty.kind(), ty::Tuple(fields) if fields.len() >= 2)
 }
