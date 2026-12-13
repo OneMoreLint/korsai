@@ -30,15 +30,13 @@ Guidance for coding agents working in `korsai` (`OneMoreLint/korsai`).
 
 ## Verification
 
-Run all three checks before finishing any code change:
+Run the checks (clippy pedantic, the tests, and korsai built from this checkout checking itself) before finishing any code change:
 
 ```bash
-cargo clippy --all-targets --locked -- -D warnings -W clippy::pedantic
-cargo test --locked
-cargo build --release --locked --bins && ./target/release/korsai check .
+just check
 ```
 
-`korsai` dogfoods itself — `./target/release/korsai check .` must print `korsai: ok`.
+`korsai` dogfoods itself — `./target/release/korsai check .` and `./target/release/korsai check . --profile all` must both print `korsai: ok`.
 
 If you change `build.rs`, sysroot/driver resolution, `install.sh`, or `scripts/package-bundle.sh`, also package a bundle into a temporary directory and verify it runs via a symlink with a stripped environment (`env -i PATH="/usr/bin:/bin" HOME="$(mktemp -d)"`).
 
