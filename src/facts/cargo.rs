@@ -9,6 +9,10 @@ use serde::Deserialize;
 use crate::config::Configuration;
 use crate::wire::{CrateFacts, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name};
 
+/// rustc errors printed for a failed `cargo check`; a workspace missing a
+/// dependency can produce thousands.
+const SHOWN_ERRORS: usize = 20;
+
 pub(super) const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
 
 /// Every `cargo check` korsai runs. Cargo decides which units are fresh: the
@@ -237,7 +241,7 @@ impl Build {
                 let (Some(target), Some(profile)) = (message.target, message.profile) else {
                     return;
                 };
-                progress.unit(&target.name);
+                progress.unit(package_name(&message.package_id).unwrap_or(&target.name));
                 self.artifacts.push(Artifact {
                     package_id: message.package_id,
                     target,
@@ -296,12 +300,23 @@ impl Build {
         let mut text =
             String::from("cargo check failed, so korsai cannot analyze the workspace:\n");
         let mut seen = HashSet::new();
+        let mut hidden = 0usize;
         for error in errors {
-            if seen.insert(error.rendered.as_str()) {
-                text.push('\n');
-                text.push_str(error.rendered.trim_end());
-                text.push('\n');
+            if !seen.insert(error.rendered.as_str()) {
+                continue;
             }
+            if seen.len() > SHOWN_ERRORS {
+                hidden += 1;
+                continue;
+            }
+            text.push('\n');
+            text.push_str(error.rendered.trim_end());
+            text.push('\n');
+        }
+        if hidden > 0 {
+            text.push_str("\n... and ");
+            text.push_str(&hidden.to_string());
+            text.push_str(" more errors\n");
         }
         let cargo = cargo_errors(&self.stderr);
         if !cargo.is_empty() {
@@ -479,14 +494,15 @@ impl Facts {
             return;
         };
         for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if !name.ends_with(".json") || name == "plan.json" || self.files.contains(name) {
+            let is_json = path.extension().is_some_and(|ext| ext == "json");
+            if !is_json || name == "plan.json" || self.files.contains(name) {
                 continue;
             }
-            if let Err(error) = fs::remove_file(entry.path()) {
+            if let Err(error) = fs::remove_file(&path) {
                 eprintln!("korsai: failed to remove stale facts `{name}`: {error}");
             }
         }
@@ -594,6 +610,16 @@ fn is_status_line(line: &str) -> bool {
         && verb.starts_with(|c: char| c.is_ascii_uppercase())
         && verb.chars().all(|c| c.is_ascii_alphabetic())
         && tail.starts_with(' ')
+}
+
+/// The package name in a Cargo package id: `registry+https://…#tokio@1.54.2`
+/// or `path+file:///…/app#0.1.0`.
+fn package_name(package_id: &str) -> Option<&str> {
+    let (source, version) = package_id.rsplit_once('#')?;
+    match version.split_once('@') {
+        Some((name, _)) => Some(name),
+        None => source.rsplit('/').next().filter(|name| !name.is_empty()),
+    }
 }
 
 /// A progress line on stderr while Cargo works, only when stderr is a terminal.

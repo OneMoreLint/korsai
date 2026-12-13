@@ -930,7 +930,7 @@ fn build_failure_is_an_error_even_with_facts_of_an_earlier_run() {
         configured_keys(&configuration),
         BTreeSet::from(["unwired-code clean::dead".to_owned()])
     );
-    assert!(!facts_files(&root).is_empty());
+    assert_ne!(facts_files(&root), Vec::<PathBuf>::new());
 
     fs::write(&lib, "pub fn helper() -> u32 {\n    \"one\"\n}\n").unwrap();
     let error = failure(&configuration);

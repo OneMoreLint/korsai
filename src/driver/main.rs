@@ -109,9 +109,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if plan_and_target.is_some() && !has_cap_lints_arg(&rustc_args) {
+    if !is_probe(&rustc_args)
+        && std::env::var_os("KORSAI_PLAN").is_some()
+        && !has_cap_lints_arg(&rustc_args)
+    {
         // `#![deny(warnings)]`, `-D warnings` or a lint new in korsai's nightly
         // must not stop the analysis of code that compiles with the user's rustc.
+        // Cargo already caps the lints of registry dependencies; this covers
+        // workspace members, also excluded ones, and other path dependencies.
         rustc_args.push("--cap-lints=warn".to_owned());
     }
 
