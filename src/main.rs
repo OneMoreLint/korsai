@@ -32,16 +32,20 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        korsai::Request::Run => match korsai::run(&configuration) {
-            Ok(diagnostics) => {
-                let rendered = korsai::render(&configuration, &diagnostics);
+        korsai::Request::Run => match korsai::check(&configuration) {
+            Ok(report) => {
+                if let Some(path) = &configuration.write_baseline {
+                    let noun = if report.baselined == 1 { "finding" } else { "findings" };
+                    eprintln!("korsai: recorded {} {noun} in {}", report.baselined, path.display());
+                }
+                let rendered = korsai::render(&configuration, &report);
                 if let Err(error) = std::io::stdout().write_all(rendered.as_bytes())
                     && error.kind() != std::io::ErrorKind::BrokenPipe
                 {
                     eprintln!("korsai: failed to write output: {error}");
                     return ExitCode::from(2);
                 }
-                if diagnostics.is_empty() {
+                if report.diagnostics.is_empty() {
                     ExitCode::SUCCESS
                 } else {
                     ExitCode::from(1)

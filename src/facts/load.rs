@@ -51,7 +51,26 @@ struct MetaTarget {
     src_path: String,
 }
 
-pub fn load(configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
+/// A workspace as Cargo sees it, found before anything is compiled.
+pub struct Located {
+    sysroot: PathBuf,
+    cargo_bin: PathBuf,
+    rustc_bin: PathBuf,
+    driver_bin: PathBuf,
+    metadata: Metadata,
+    workspace_root: PathBuf,
+}
+
+impl Located {
+    /// The canonical directory of the workspace's root `Cargo.toml`, as
+    /// `cargo metadata` reports it; facts paths are relative to it.
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+}
+
+/// Resolves the toolchain and the driver and asks Cargo for the workspace.
+pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
     if cfg!(windows) {
         // `fs::canonicalize` yields `\\?\` verbatim paths there that never
         // match rustc's source paths, so every crate would silently get empty facts.
@@ -67,6 +86,25 @@ pub fn load(configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
 
     let metadata = query_metadata(&cargo_bin, &rustc_bin, &root)?;
     let workspace_root = canonical(Path::new(&metadata.workspace_root))?;
+    Ok(Located {
+        sysroot,
+        cargo_bin,
+        rustc_bin,
+        driver_bin,
+        metadata,
+        workspace_root,
+    })
+}
+
+pub fn load(located: Located, configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
+    let Located {
+        sysroot,
+        cargo_bin,
+        rustc_bin,
+        driver_bin,
+        metadata,
+        workspace_root,
+    } = located;
     let (packages, publishable_packages, targets) =
         collect_workspace_targets(&metadata, &workspace_root, &configuration.exclude)?;
     let dev_only_packages = collect_dev_only_packages(&metadata);

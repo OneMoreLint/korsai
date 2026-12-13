@@ -1,0 +1,171 @@
+//! The one table of korsai rules: each entry declares the `Lint` variant and
+//! its metadata. Adding a rule is one entry here plus its check in `lints`.
+
+use crate::diagnostic::Error;
+
+pub const DOCS_BASE: &str = "https://github.com/OneMoreLint/korsai/blob/main/docs/rules";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Profile {
+    /// Precise anti-slop rules; the CLI default.
+    Slop,
+    /// Opinionated design rules; opt-in because idiomatic crates trip them.
+    Architecture,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 2] = [Profile::Slop, Profile::Architecture];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Profile::Slop => "slop",
+            Profile::Architecture => "architecture",
+        }
+    }
+
+    /// Reads a profile name; `all` stands for every profile.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Vec<Profile>> {
+        if name == "all" {
+            return Some(Profile::ALL.to_vec());
+        }
+        Profile::ALL
+            .into_iter()
+            .find(|profile| profile.name() == name)
+            .map(|profile| vec![profile])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+}
+
+impl Severity {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Rule {
+    pub lint: Lint,
+    pub name: &'static str,
+    pub profile: Profile,
+    pub severity: Severity,
+    pub summary: &'static str,
+    pub help: &'static str,
+}
+
+impl Rule {
+    #[must_use]
+    pub fn docs(&self) -> String {
+        format!("{DOCS_BASE}/{}.md", self.name)
+    }
+}
+
+macro_rules! rules {
+    ($($lint:ident => $name:literal, $profile:ident, $summary:literal, $help:literal;)*) => {
+        /// A korsai rule. Variant order is the report order of the JSON output.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Lint {
+            $($lint),*
+        }
+
+        /// Every rule, in `Lint` order, so `RULES[lint as usize]` is `lint`'s entry.
+        pub const RULES: &[Rule] = &[$(Rule {
+            lint: Lint::$lint,
+            name: $name,
+            profile: Profile::$profile,
+            severity: Severity::Error,
+            summary: $summary,
+            help: $help,
+        }),*];
+    };
+}
+
+rules! {
+    ModuleCycle => "module-cycle", Architecture,
+        "Circular dependencies between sibling modules within a package.",
+        "move the items both modules need into a lower module, or merge the modules, so dependencies point one way";
+    Tangle => "tangle", Architecture,
+        "Strongly connected cycles of tightly coupled types and functions spanning modules.",
+        "break the cycle: pull the shared core into its own module, or invert one dependency behind a trait or a callback";
+    FieldLeak => "field-leak", Architecture,
+        "Struct internals mutated or leaked outside their owning type.",
+        "make the field private and give the owning type an operation that does the work, instead of handing out the field or `&mut` to it";
+    ShallowModule => "shallow-module", Architecture,
+        "Modules that re-expose a large fraction of their internals.",
+        "narrow the module's interface: make helpers private or `pub(crate)` and expose a few deep entry points";
+    WideDirectory => "wide-directory", Architecture,
+        "Directories with more than 15 source files or subdirectories.",
+        "group related files into submodules, or split the directory by responsibility";
+    LongFile => "long-file", Architecture,
+        "Non-generated production files longer than 2,000 lines.",
+        "split the file along its responsibilities into submodules";
+    TimeInTest => "time-in-test", Slop,
+        "Tests that rely on real wall-clock sleeps or elapsed-time measurements.",
+        "use a paused or fake clock (`tokio::time::pause`, `#[tokio::test(start_paused = true)]`, an injected clock) instead of real sleeps and elapsed-time asserts";
+    SilentError => "silent-error", Slop,
+        "Production code that silently discards `Result` errors.",
+        "propagate the error with `?`, handle it, or log it; if dropping it is right, suppress the finding and say why";
+    BlockingInAsync => "blocking-in-async", Slop,
+        "Blocking calls reached directly or transitively from async code.",
+        "use the async equivalent (`tokio::fs`, `tokio::time::sleep`, `tokio::process`) or move the blocking work into `spawn_blocking`";
+    StringlyError => "stringly-error", Slop,
+        "Public functions returning `Result<_, String>`, `&str` or `Cow<str>` errors.",
+        "return a typed error (an enum implementing `std::error::Error`) so callers can match on the failure";
+    SingleImplTrait => "single-impl-trait", Slop,
+        "Internal traits with no production implementation, or one and no test double.",
+        "delete the unused trait, or use the concrete type until a second implementation or a test double exists";
+    UnwiredCode => "unwired-code", Slop,
+        "Production items that no production code uses.",
+        "wire the item into production code or delete it with its tests; a bare `#[allow(dead_code)]` only hides dead code";
+}
+
+impl Lint {
+    #[must_use]
+    pub fn rule(self) -> &'static Rule {
+        &RULES[self as usize]
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        self.rule().name
+    }
+
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Lint> {
+        RULES.iter().find(|rule| rule.name == name).map(|rule| rule.lint)
+    }
+}
+
+/// Every rule name, for error messages.
+#[must_use]
+pub fn known_rules() -> String {
+    RULES.iter().map(|rule| rule.name).collect::<Vec<_>>().join(", ")
+}
+
+/// Reads one rule name, or explains which names exist.
+///
+/// # Errors
+///
+/// Returns a message naming the known rules when `name` is not one of them.
+pub fn parse_rule(name: &str) -> Result<Lint, Error> {
+    Lint::parse(name).ok_or_else(|| Error::new(format!("unknown rule `{name}` (known rules: {})", known_rules())))
+}
+
+/// Reads one profile name, or explains which names exist.
+///
+/// # Errors
+///
+/// Returns a message naming the known profiles when `name` is not one of them.
+pub fn parse_profile(name: &str) -> Result<Vec<Profile>, Error> {
+    Profile::parse(name)
+        .ok_or_else(|| Error::new(format!("unknown profile `{name}` (known profiles: slop, architecture, all)")))
+}
+

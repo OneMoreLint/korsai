@@ -14,8 +14,15 @@ pub use program::{
 };
 pub use tree::{NodeId, NodeKind, Tree};
 
-pub fn analyze(configuration: &Configuration) -> Result<Program, Error> {
-    let loaded = load::load(configuration)?;
+pub use load::Located;
+
+/// Finds the workspace through `cargo metadata` without compiling anything.
+pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
+    load::locate(configuration)
+}
+
+pub fn analyze(located: Located, configuration: &Configuration) -> Result<Program, Error> {
+    let loaded = load::load(located, configuration)?;
     Ok(merge::merge(
         loaded.crates,
         &loaded.publishable_packages,

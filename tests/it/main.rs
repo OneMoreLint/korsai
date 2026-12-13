@@ -1078,3 +1078,5 @@ fn exclude_and_setup_target_options() {
     assert_eq!(configuration.target.as_deref(), Some("wasm32-unknown-unknown"));
     assert!(korsai::parse(args("setup somewhere")).is_err());
 }
+
+mod ux;

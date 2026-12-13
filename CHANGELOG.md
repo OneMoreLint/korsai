@@ -11,6 +11,12 @@ All notable changes to `korsai` are documented here. The format follows
 - `--exclude <package>` (repeatable or comma-separated) leaves workspace packages out of `cargo check` and the analysis; excluded packages need not compile and are treated like external crates.
 - `korsai setup --target <triple>` installs the pinned nightly's standard library for another target: via `rustup target add` for rustup installs, or by downloading and checksumming `rust-std` from static.rust-lang.org into a standalone bundle.
 - A progress line (`korsai: checking <crate> (<n> units)`) on stderr while Cargo runs, only when stderr is a terminal.
+- Rule profiles: `slop` (`silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`) and `architecture` (`tangle`, `module-cycle`, `shallow-module`, `field-leak`, `wide-directory`, `long-file`), chosen with `--profile slop|architecture|all` (repeatable or comma-separated), plus `--only <rules>`.
+- `korsai.toml` at the workspace root with `profile`, `only`, `ignore`, `exclude_paths` (globs) and per-rule `[rules.<name>] enabled`; command-line flags override it, and unknown keys, rules or profiles are errors.
+- Inline suppressions with a required reason: `// korsai: allow(<rule>) — <reason>` on the reported line or the line above, and `//! korsai: allow(<rule>) — <reason>` in a file's header. Suppressions without a reason are ignored with a note; unused suppressions and unknown rule names are reported as notes. The summary counts suppressed findings (`korsai: ok (3 suppressed)`).
+- Baselines: `--write-baseline <file>` records line-independent fingerprints of the current findings, and `--baseline <file>` reports only findings that are not in it.
+- `--format text|json|sarif` (`--json` stays as an alias). SARIF 2.1.0 output works with GitHub code scanning.
+- Per-rule documentation in `docs/rules/`, linked from every finding.
 
 ### Changed
 
@@ -20,6 +26,10 @@ All notable changes to `korsai` are documented here. The format follows
 - `korsai` uses a private copy of `Cargo.lock` under `target/korsai`, so its nightly Cargo never creates or rewrites the workspace's lockfile, and keeps its units in `target/korsai` even when `build.build-dir` is configured.
 - `--target` triples, or `build.target` in `.cargo/config.toml`, without an installed standard library now fail with a pointer to `korsai setup --target <triple>`.
 - Windows now fails fast with an "unsupported platform" error instead of producing empty results.
+- The command line runs the `slop` profile by default; the architecture rules are opt-in because they fired 44 times on idiomatic designs across `bstr`, `serde_json`, `regex-automata`, `clap_builder` and `jiff`. The library API (`Configuration::default()`) still runs every rule.
+- Text output groups findings by file and line and adds `= help:`, `= allow:` and `= docs:` lines; the summary says `1 error` instead of `1 errors`.
+- JSON output adds a schema `version`, `suppressed`, `baselined` and `notes` at the top level, and `rule`, `severity`, `profile`, `fingerprint`, `location.column` (`null` for now), `help`, `suppress` and `docs` to each diagnostic. Existing fields are unchanged.
+- An unknown first argument that is not an existing path (`korsai chekc`) is reported as an unknown command or path, and unknown rule names list the known rules.
 
 ### Removed
 
