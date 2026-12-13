@@ -295,6 +295,71 @@ pub fn exit_code(path: &Path) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+/// Debug-level logging says the outcome is expected.
+pub fn debug_level(path: &Path) -> Result<()> {
+    if let Err(e) = fs::remove_file(path) {
+        log::debug!("nothing to remove: {e}");
+    }
+    Ok(())
+}
+
+/// A `Result<_, &str>` reason used for control flow, not an error type.
+fn reason(flag: bool) -> std::result::Result<u32, &'static str> {
+    if flag { Ok(1) } else { Err("not now") }
+}
+
+pub fn control_flow_reason(flag: bool) -> Result<Option<u32>> {
+    let value = match reason(flag) {
+        Ok(v) => v,
+        Err(why) => {
+            warn!("skipped: {why}");
+            return Ok(None);
+        }
+    };
+    Ok(Some(value))
+}
+
+/// An `Option` function whose value is the fallback: `None` already is the failure.
+pub fn optional_text(path: &Path) -> Option<String> {
+    fs::read_to_string(path).map(Some).unwrap_or_else(|e| {
+        warn!("unreadable: {e}");
+        None
+    })
+}
+
+/// The success path returns; the error falls through to the fallback below.
+pub fn with_fallback(primary: &Path, secondary: &Path) -> Result<String> {
+    match fs::read_to_string(primary) {
+        Ok(text) => return Ok(text),
+        Err(e) => warn!("primary unreadable, trying the secondary: {e}"),
+    }
+    Ok(fs::read_to_string(secondary)?)
+}
+
+/// A value for one iteration of an event loop.
+pub fn event_loop(paths: &[&Path]) -> Result<usize> {
+    let mut sizes = 0;
+    for path in paths {
+        let size = fs::read_to_string(path).map(|t| t.len()).unwrap_or_else(|e| {
+            warn!("skip {}: {e}", path.display());
+            0
+        });
+        sizes += size;
+    }
+    Ok(sizes)
+}
+
+/// The failure goes on as data.
+pub fn failure_as_data(path: &Path) -> Result<(Option<String>, std::result::Result<(), String>)> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok((Some(text), Ok(()))),
+        Err(e) => {
+            warn!("read failed: {e}");
+            return Ok((None, Err(e.to_string())));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

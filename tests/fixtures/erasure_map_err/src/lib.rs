@@ -94,7 +94,7 @@ pub fn kind_and_text(path: &Path) -> Result<String, io::Error> {
 }
 
 /// Generic over an error type.
-pub fn generic<E: std::error::Error>(value: Result<u8, E>) -> anyhow::Result<u8> {
+pub fn generic<E: std::error::Error + Send + Sync + 'static>(value: Result<u8, E>) -> anyhow::Result<u8> {
     value.map_err(|e| anyhow!("generic failure: {e}"))
 }
 
@@ -119,6 +119,11 @@ pub fn keeps_anyhow_macro(path: &Path) -> anyhow::Result<String> {
 
 pub fn keeps_io_other(text: &str) -> Result<u16, io::Error> {
     text.parse::<u16>().map_err(io::Error::other)
+}
+
+/// Generic, but not `Send + Sync`: `anyhow` could not hold it.
+pub fn generic_unsendable<E: std::error::Error>(value: Result<u8, E>) -> anyhow::Result<u8> {
+    value.map_err(|e| anyhow!("generic failure: {e}"))
 }
 
 /// Target is a `String`: nothing could hold a source.

@@ -1388,3 +1388,105 @@ fn exclude_and_setup_target_options() {
 }
 
 mod ux;
+
+#[test]
+fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
+    let found = reports(workspace("swallow_log", None), "log-and-swallow");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    let expected = BTreeSet::from([
+        "swallow_log::async_refresh std::fs::remove_file",
+        "swallow_log::cached_names std::fs::read_to_string",
+        "swallow_log::handlers::handle_upload std::fs::write",
+        "swallow_log::if_let_ok_else std::fs::read_to_string",
+        "swallow_log::load_config std::fs::read_to_string",
+        "swallow_log::or_else_default std::fs::read_to_string",
+        "swallow_log::read_settings std::fs::read_to_string",
+        "swallow_log::retries std::fs::read_to_string",
+        "swallow_log::save_state std::fs::write",
+        "swallow_log::sync_state std::fs::read_to_string",
+        "swallow_log::token std::fs::read_to_string",
+    ]);
+    // Not reported: logs then propagates, `()` functions, `Drop`, callbacks, loops, retries,
+    // exits, `return None`, extra handling, intent comments, channel sends, local macros,
+    // debug-level logs, `&str` reasons, `Option` fallbacks, fallbacks after an early
+    // success return, failures returned as data, tests, and `silent-error`'s sites.
+    assert_eq!(keys, expected);
+
+    let load = report(&found, "swallow_log::load_config std::fs::read_to_string");
+    assert_eq!(
+        load.message,
+        "`swallow_log::load_config` logs the `std::io::Error` from `std::fs::read_to_string` and returns `Ok(Config::default())`"
+    );
+    assert_eq!(load.location.as_ref().map(|l| l.line), Some(45));
+    assert_eq!(
+        load.notes,
+        [
+            "src/lib.rs:45:16: the `Err` arm only calls `log::warn!`, then returns `Ok(Config::default())`",
+            "it returns `Result`, so `?` could have passed the error on",
+        ]
+    );
+    let refresh = report(&found, "swallow_log::async_refresh std::fs::remove_file");
+    assert_eq!(refresh.notes[1], "it returns `Result`, so `?` could have passed the error on");
+}
+
+#[test]
+fn log_and_swallow_and_silent_error_report_disjoint_sites() {
+    let found = diagnostics(workspace("swallow_log", None));
+    let silent: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d.lint.name() == "silent-error")
+        .map(|d| d.key.as_str())
+        .collect();
+    assert_eq!(
+        silent,
+        BTreeSet::from(["swallow_log::ok_statement", "swallow_log::silent_error_territory"])
+    );
+    let mut places = BTreeSet::new();
+    for diagnostic in found
+        .iter()
+        .filter(|d| matches!(d.lint.name(), "silent-error" | "log-and-swallow"))
+    {
+        let location = diagnostic.location.clone().unwrap();
+        assert!(places.insert((location.file, location.line)), "{diagnostic:?}");
+    }
+}
+
+#[test]
+fn error_source_erasure_reports_conversions_to_text() {
+    let found = reports(workspace("erasure_map_err", None), "error-source-erasure");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    let expected = BTreeSet::from([
+        "erasure_map_err::boxed std::fs::read_to_string",
+        "erasure_map_err::generic value",
+        "erasure_map_err::kind_and_text std::fs::read_to_string",
+        "erasure_map_err::parse_port str::parse",
+        "erasure_map_err::read_anyhow std::fs::read_to_string",
+        "erasure_map_err::read_anyhow_msg std::fs::read_to_string",
+        "erasure_map_err::read_to_string_lossy std::fs::read_to_string",
+        "erasure_map_err::read_with_format std::fs::read_to_string",
+        "erasure_map_err::struct_field std::fs::read",
+    ]);
+    // Not reported: the error kept (`map_err(AppError::Io)`, `anyhow!(e)`, `.with_context`,
+    // `io::Error::other`), `String` and text-only targets, foreign text-only targets,
+    // sources that are no `Error` (`String`, `()`), `map_err(|_| ..)`, an explaining comment,
+    // `{e:#}` of an `anyhow::Error`, sources that are not `Send + Sync + 'static`, and tests.
+    assert_eq!(keys, expected);
+
+    let anyhow = report(&found, "erasure_map_err::read_anyhow std::fs::read_to_string");
+    assert_eq!(
+        anyhow.message,
+        "`erasure_map_err::read_anyhow` turns the `std::io::Error` from `std::fs::read_to_string` into text with `anyhow::anyhow!`, dropping its `source()` chain"
+    );
+    assert_eq!(
+        anyhow.notes[1],
+        "`anyhow::Error` keeps the cause chain with `.context(..)` / `.with_context(..)`"
+    );
+    let lossy = report(&found, "erasure_map_err::read_to_string_lossy std::fs::read_to_string");
+    assert_eq!(
+        lossy.notes,
+        [
+            "src/lib.rs:62:5: `map_err` only uses the error through `to_string()` to build the `AppError`",
+            "`AppError::Io` holds a `std::io::Error`, so `AppError` can carry a source",
+        ]
+    );
+}

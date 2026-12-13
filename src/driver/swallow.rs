@@ -17,6 +17,9 @@ use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, CallerBoundsIterator, Ty, TyCtxt, TypeckResults};
 use rustc_span::{Span, Symbol};
 
+use rustc_infer::infer::TyCtxtInferExt;
+use rustc_trait_selection::infer::InferCtxtExt;
+
 use korsai::wire::{CanonicalKey, CrateFacts, RawLogSwallow, RawSourceErasure, Role};
 
 use super::errors;
@@ -115,7 +118,8 @@ enum Then<'tcx> {
     FallsThrough,
     /// `return value`, or `value` as the branch's tail.
     Value(&'tcx Expr<'tcx>, bool),
-    /// `continue` / `break`: skips one iteration on purpose.
+    /// `continue` / `break`: skips one iteration on purpose; or falls through to a fallback
+    /// after a success path that left early.
     Skips,
 }
 
@@ -160,11 +164,17 @@ impl<'tcx> Finder<'_, 'tcx> {
         if self.benign(typeck, scrutinee, err_ty) || errors::detect_expr(self.tcx, typeck, expr).is_some() {
             return;
         }
+        // `Ok(v) => return v, Err(e) => warn!(..)`: the success path leaves, so falling
+        // through runs the fallback written after the `match`.
+        let ok_leaves = arms
+            .iter()
+            .any(|arm| !is_err_catch_all(arm.pat) && typeck.expr_ty(arm.body).is_never());
         for arm in arms {
             if arm.guard.is_some() || !is_err_catch_all(arm.pat) {
                 continue;
             }
             if let Some((logger, then)) = self.logs_only(arm.body) {
+                let then = falls_back(then, ok_leaves);
                 self.judge_swallow(typeck, expr, scrutinee, err_ty, "`Err` arm", &logger, then);
             }
         }
@@ -185,16 +195,17 @@ impl<'tcx> Finder<'_, 'tcx> {
             return;
         }
         // `if let Err(e) = r { log }` or `if let Ok(v) = r { .. } else { log }`.
-        let (branch, shape) = if is_err_catch_all(let_expr.pat) {
-            (then, "`if let Err` branch")
+        let (branch, shape, ok_leaves) = if is_err_catch_all(let_expr.pat) {
+            (then, "`if let Err` branch", false)
         } else if is_variant_pat(self.tcx, typeck, let_expr.pat, LangItem::ResultOk)
             && let Some(otherwise) = otherwise
         {
-            (otherwise, "`else` branch of `if let Ok`")
+            (otherwise, "`else` branch of `if let Ok`", typeck.expr_ty(then).is_never())
         } else {
             return;
         };
         if let Some((logger, then)) = self.logs_only(branch) {
+            let then = falls_back(then, ok_leaves);
             self.judge_swallow(typeck, expr, let_expr.init, err_ty, shape, &logger, then);
         }
     }
@@ -251,6 +262,19 @@ impl<'tcx> Finder<'_, 'tcx> {
         let Then::Value(value, _) = then else {
             return;
         };
+        // `fn f() -> Option<T> { r.unwrap_or_else(|e| { warn!(..); None }) }`: the value
+        // is what the function returns, so it must be a success to swallow.
+        if self.returned_directly(expr)
+            && let Some(kind) = self.propagation(expr.hir_id)
+        {
+            let success = match kind {
+                Propagates::Result => is_lang_ctor(self.tcx, typeck, value, LangItem::ResultOk),
+                Propagates::Option => is_lang_ctor(self.tcx, typeck, value, LangItem::OptionSome),
+            };
+            if !success {
+                return;
+            }
+        }
         let substitute = if method == "or_else" {
             // `or_else` must give back `Ok(..)` to swallow; `Err(..)` re-raises.
             if !is_lang_ctor(self.tcx, typeck, value, LangItem::ResultOk) {
@@ -263,6 +287,10 @@ impl<'tcx> Finder<'_, 'tcx> {
         let Some(substitute) = substitute else {
             return;
         };
+        // A value for one iteration of a loop: the loop decides.
+        if self.in_loop(expr.hir_id) {
+            return;
+        }
         let shape = if method == "or_else" { "`or_else` closure" } else { "`unwrap_or_else` closure" };
         self.record_swallow(typeck, expr, receiver, err_ty, shape, &logger, format!("continues with `{substitute}`"));
     }
@@ -428,11 +456,16 @@ impl<'tcx> Finder<'_, 'tcx> {
                         Propagates::Result => is_lang_ctor(self.tcx, typeck, value, LangItem::ResultOk),
                         Propagates::Option => is_lang_ctor(self.tcx, typeck, value, LangItem::OptionSome),
                     };
-                    if !success {
+                    // `Ok((None, Err(why)))`: the failure goes on as data.
+                    if !success || holds_err(self.tcx, typeck, value) {
                         return;
                     }
                     format!("returns `{}`", snippet(self.tcx, value.span))
                 } else {
+                    // A value for one iteration of a loop: the loop decides, as above.
+                    if self.in_loop(site.hir_id) {
+                        return;
+                    }
                     let Some(substitute) = success_value(self.tcx, typeck, value) else {
                         return;
                     };
@@ -521,8 +554,14 @@ impl<'tcx> Finder<'_, 'tcx> {
 
     /// Error types whose failure only means "nothing to do" (`silent-error` skips them too),
     /// and calls whose failure is benign.
+    /// Errors not worth reporting when logged: types that are no `std::error::Error`
+    /// (`Result<_, &str>` reasons used for control flow), error types whose failure only
+    /// means "nothing to do" (`silent-error` skips them too), and calls whose failure is
+    /// benign.
     fn benign(&self, typeck: &'tcx TypeckResults<'tcx>, call: &'tcx Expr<'tcx>, err_ty: Ty<'tcx>) -> bool {
-        errors::is_ignored_err_type(self.tcx, err_ty) || errors::is_benign_discarded_expr(self.tcx, typeck, call)
+        !self.carries_chain(typeck.hir_owner.def_id, err_ty)
+            || errors::is_ignored_err_type(self.tcx, err_ty)
+            || errors::is_benign_discarded_expr(self.tcx, typeck, call)
     }
 
     fn is_result_method(&self, typeck: &'tcx TypeckResults<'tcx>, call: &Expr<'_>) -> bool {
@@ -564,7 +603,8 @@ impl<'tcx> Finder<'_, 'tcx> {
         ) else {
             return;
         };
-        if !self.carries_chain(typeck.hir_owner.def_id, source) {
+        let owner = typeck.hir_owner.def_id;
+        if !self.carries_chain(owner, source) || !self.can_be_kept(owner, source) {
             return;
         }
         let Some(holds) = self.holds_source(target) else {
@@ -588,22 +628,30 @@ impl<'tcx> Finder<'_, 'tcx> {
                         Use::Keeps => return,
                     }
                 }
+                // `map_err(|_| X::Something)` is left alone: on the corpus it replaced
+                // low-information parse errors with a user-facing message, or kept secrets
+                // out of the message, every time.
                 match via {
                     Some(via) => via,
-                    None if uses.found.is_empty() => "`|_|`".to_owned(),
                     None => return,
                 }
             }
-            PatKind::Wild => "`|_|`".to_owned(),
             _ => return,
         };
+        // `format!("{e:#}")` of an `anyhow::Error` / `eyre::Report` renders its whole chain
+        // into the text on purpose.
+        let text = tcx.sess.source_map().span_to_snippet(closure_expr.span).unwrap_or_default();
+        let renders_chain = matches!(source.kind(), ty::Adt(adt, _) if is_anyhow_like(tcx, adt.did()));
+        if renders_chain && (text.contains(":#}") || text.contains(":#?}")) {
+            return;
+        }
         if errors::explained_by_comment(tcx, expr.span) || !self.no_intent_comment(closure_expr.span) {
             return;
         }
         let Some((file, line, column)) = self.position(expr.span) else {
             return;
         };
-        let owner = typeck.hir_owner.def_id.to_def_id();
+        let owner = owner.to_def_id();
         self.erasures.push(RawSourceErasure {
             file,
             line,
@@ -692,6 +740,35 @@ impl<'tcx> Finder<'_, 'tcx> {
         }
     }
 
+    /// Whether a chain-keeping container could take the error: `anyhow::Error`,
+    /// `Box<dyn Error + Send + Sync>` and `io::Error::other` need it `Send + Sync + 'static`.
+    /// A borrowed error (`ParseError<'a>`) or one holding an `Rc` can only be kept as text.
+    fn can_be_kept(&self, owner: LocalDefId, ty: Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let borrows = ty.walk().any(|arg| match arg.kind() {
+            ty::GenericArgKind::Type(part) => match part.kind() {
+                ty::Ref(..) => true,
+                ty::Adt(adt, _) => tcx.generics_of(adt.did()).own_counts().lifetimes > 0,
+                _ => false,
+            },
+            ty::GenericArgKind::Lifetime(_) | ty::GenericArgKind::Const(_) => false,
+        });
+        if borrows {
+            return false;
+        }
+        let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
+        let param_env = tcx.param_env(owner);
+        [tcx.get_diagnostic_item(rustc_span::sym::Send), tcx.lang_items().sync_trait()]
+            .into_iter()
+            .all(|tr| {
+                tr.is_some_and(|tr| {
+                    infcx
+                        .type_implements_trait(tr, [ty], param_env)
+                        .must_apply_modulo_regions()
+                })
+            })
+    }
+
     /// Evidence that the target error type could have held the error as its source, or
     /// `None`: text-only targets (`String`, foreign error types built from a message such
     /// as `serde::de::Error::custom`, `PyErr`, `JsValue`) are a boundary where only text
@@ -725,10 +802,14 @@ impl<'tcx> Finder<'_, 'tcx> {
                     } else {
                         name.clone()
                     };
+                    let held = if field.name.as_str().starts_with(|c: char| c.is_ascii_digit()) {
+                        String::new()
+                    } else {
+                        format!(" in `{}`", field.name)
+                    };
                     return Some(format!(
-                        "`{owner}` holds a `{}` in `{}`, so `{name}` can carry a source",
-                        type_text(tcx, field_ty),
-                        field.name
+                        "`{owner}` holds a `{}`{held}, so `{name}` can carry a source",
+                        type_text(tcx, field_ty)
                     ));
                 }
             }
@@ -808,6 +889,34 @@ impl<'tcx> Visitor<'tcx> for Uses {
             self.found.push(expr.hir_id);
         }
         intravisit::walk_expr(self, expr);
+    }
+}
+
+/// Whether `value` builds an `Err(..)` somewhere inside.
+fn holds_err<'tcx>(tcx: TyCtxt<'tcx>, typeck: &'tcx TypeckResults<'tcx>, value: &'tcx Expr<'tcx>) -> bool {
+    struct Finder<'a, 'tcx> {
+        tcx: TyCtxt<'tcx>,
+        typeck: &'a TypeckResults<'tcx>,
+        found: bool,
+    }
+    impl<'tcx> Visitor<'tcx> for Finder<'_, 'tcx> {
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            self.found |= is_lang_ctor(self.tcx, self.typeck, expr, LangItem::ResultErr);
+            if !self.found {
+                intravisit::walk_expr(self, expr);
+            }
+        }
+    }
+    let mut finder = Finder { tcx, typeck, found: false };
+    finder.visit_expr(value);
+    finder.found
+}
+
+fn falls_back(then: Then<'_>, ok_leaves: bool) -> Then<'_> {
+    if ok_leaves && matches!(then, Then::FallsThrough) {
+        Then::Skips
+    } else {
+        then
     }
 }
 
@@ -930,8 +1039,9 @@ fn fn_def(typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> Option<DefId> {
     }
 }
 
-/// The outermost logging macro `span` was expanded from: a macro defined in `log` or
-/// `tracing`, or std's `eprintln!` / `println!` / `eprint!` / `print!` / `dbg!`.
+/// The outermost logging macro `span` was expanded from that reports a problem: `warn!` or
+/// `error!` of `log` or `tracing`, or std's `eprintln!` / `println!` / `eprint!` / `print!` /
+/// `dbg!`.
 fn logging_macro(tcx: TyCtxt<'_>, mut span: Span) -> Option<String> {
     let mut found = None;
     for _ in 0..16 {
@@ -942,7 +1052,10 @@ fn logging_macro(tcx: TyCtxt<'_>, mut span: Span) -> Option<String> {
         if let Some(did) = expn.macro_def_id {
             let krate = tcx.crate_name(did.krate);
             if LOG_CRATES.contains(&krate.as_str()) {
-                found = Some(format!("{krate}::{}!", tcx.item_name(did)));
+                // `debug!` / `info!` / `trace!` say the outcome is expected; `log!` /
+                // `event!` carry their level as an argument.
+                let name = tcx.item_name(did);
+                found = matches!(name.as_str(), "warn" | "error").then(|| format!("{krate}::{name}!"));
             } else if PRINT_MACROS
                 .iter()
                 .any(|item| tcx.is_diagnostic_item(Symbol::intern(item), did))
@@ -1077,6 +1190,12 @@ fn called<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &'tcx Exp
     for _ in 0..8 {
         expr = match expr.kind {
             ExprKind::DropTemps(inner) | ExprKind::AddrOf(_, _, inner) => inner,
+            // `read(path).map(..)`: the error comes from `read`.
+            ExprKind::MethodCall(seg, receiver, ..)
+                if matches!(seg.ident.as_str(), "map" | "map_err" | "and_then" | "inspect" | "inspect_err") =>
+            {
+                receiver
+            }
             ExprKind::Match(scrutinee, _, MatchSource::AwaitDesugar) => match scrutinee.kind {
                 ExprKind::Call(_, [inner]) => inner,
                 _ => scrutinee,

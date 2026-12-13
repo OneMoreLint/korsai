@@ -112,7 +112,7 @@ rules! {
     UnwiredCode => "unwired-code", Slop,
         "Production items that no production code uses.",
         "wire the item into production code or delete it with its tests; a bare `#[allow(dead_code)]` only hides dead code";
-    LogAndSwallow => "log-and-swallow", Slop,
+    LogAndSwallow => "log-and-swallow", Architecture,
         "Errors handled only by logging them, after which the code goes on as if the call had succeeded.",
         "propagate the error with `?` (add context with `.context(..)` or a typed variant) or handle it; if going on is right, say why in a comment in the branch";
     ErrorSourceErasure => "error-source-erasure", Slop,
