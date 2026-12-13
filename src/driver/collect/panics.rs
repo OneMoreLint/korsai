@@ -111,17 +111,18 @@ impl<'tcx> Collector<'tcx> for Panics {
                 self.dispatch(cx, callee);
                 return;
             }
-            if full_range {
+            if full_range || !panics::std_index(cx.tcx, typeck.expr_ty_adjusted(base)) {
                 return;
             }
         } else if full_range
-            || !panics::panicking_index(cx.tcx, typeck.expr_ty_adjusted(base), index)
+            || !panics::panicking_index(cx.tcx, typeck, typeck.expr_ty_adjusted(base), index)
         {
             return;
         }
         if panics::in_const_context(cx.tcx, expr.hir_id)
             || panics::searched_index(cx.tcx, typeck, base, index, Bound::Below)
             || panics::guarded_first(cx.tcx, typeck, base, index)
+            || panics::proofs::index_proven(cx.tcx, typeck, base, index)
             || (Bounds {
                 tcx: cx.tcx,
                 typeck,

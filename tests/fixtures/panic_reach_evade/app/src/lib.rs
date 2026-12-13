@@ -208,6 +208,27 @@ pub fn popped_in_loop(values: &mut Vec<u8>) -> u8 {
     sum
 }
 
+pub fn lenient(value: &vendored::Lenient) -> u8 {
+    value["key"]
+}
+
+pub fn at_length(values: &[u8], at: usize) -> u8 {
+    if at <= values.len() { values[at] } else { 0 }
+}
+
+pub fn too_far(values: &[u8]) -> u8 {
+    if values.len() >= 2 { values[2] } else { 0 }
+}
+
+pub fn popped(values: &mut Vec<u8>) -> u8 {
+    let mut sum = 0u8;
+    for at in 0..values.len() {
+        values.pop();
+        sum = sum.wrapping_add(values[at]);
+    }
+    sum
+}
+
 pub fn other_guard(values: &[u8], other: &[u8], at: usize) -> u8 {
     if at < other.len() { values[at] } else { 0 }
 }
@@ -497,4 +518,97 @@ pub fn ready_after_pop(slots: &mut std::collections::VecDeque<u64>, tick: u64) {
     let at = slots.partition_point(|slot| *slot < tick);
     slots.pop_front();
     slots.insert(at, tick);
+}
+
+pub fn moved_index(values: &[u8], mut at: usize) -> u8 {
+    if at < values.len() {
+        at += 1;
+        values[at]
+    } else {
+        0
+    }
+}
+
+pub fn other_option(checked: Option<u8>, taken: Option<u8>) -> u8 {
+    if checked.is_some() { taken.unwrap() } else { 0 }
+}
+
+pub fn reset(value: Option<u8>) -> u8 {
+    let mut value = value;
+    if value.is_some() {
+        value = None;
+        value.unwrap()
+    } else {
+        0
+    }
+}
+
+pub fn nibble(byte: u8) -> u8 {
+    const DIGITS: [u8; 16] = *b"0123456789abcdef";
+    DIGITS[byte as usize]
+}
+
+pub fn panels(area: ratatui::layout::Rect) -> [ratatui::layout::Rect; 2] {
+    use ratatui::layout::{Constraint, Layout};
+    let rows = Layout::default()
+        .constraints([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)])
+        .split(area);
+    let columns = Layout::vertical([Constraint::Min(0), Constraint::Min(0)]).split(rows[1]);
+    [rows[2], columns[1]]
+}
+
+pub fn beyond_panels(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
+    use ratatui::layout::{Constraint, Layout};
+    let columns = Layout::vertical([Constraint::Min(0), Constraint::Min(0)]).split(area);
+    columns[2]
+}
+
+pub fn cleared_in_closure(values: &mut Vec<u8>) -> u8 {
+    if values.is_empty() {
+        return 0;
+    }
+    let mut take = || {
+        values.clear();
+        values[0]
+    };
+    take()
+}
+
+pub fn wide_prefix(text: &str) -> &str {
+    if text.starts_with('é') { &text[1..] } else { text }
+}
+
+pub fn after_letter(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    if !bytes.is_empty() && bytes[0] >= b'a' { &text[1..] } else { text }
+}
+
+pub fn shrinking(text: &str) -> &str {
+    let mut end = 3;
+    end -= 2;
+    if text.len() > 3 { &text[2..end] } else { text }
+}
+
+pub fn widest_unchecked(widths: &[u32]) -> u32 {
+    *widths.iter().max().unwrap()
+}
+
+pub fn sized_elsewhere(params: &[u32], other: &[u32], at: usize) -> Option<u32> {
+    let placed = vec![0u32; other.len()];
+    if at >= params.len() {
+        return None;
+    }
+    Some(placed[at])
+}
+
+pub fn past_pattern(line: &str) -> &str {
+    match line.find(':') {
+        Some(colon) => &line[colon + 2..],
+        None => line,
+    }
+}
+
+pub fn other_text<'a>(line: &str, cut: &'a str) -> &'a str {
+    let end = line.find(':').unwrap_or(line.len());
+    &cut[..end]
 }

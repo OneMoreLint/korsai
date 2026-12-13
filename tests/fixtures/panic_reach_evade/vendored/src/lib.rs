@@ -14,3 +14,14 @@ macro_rules! keep {
         $value
     };
 }
+
+/// Indexing that returns a default for a missing key, as `serde_json::Value` does.
+pub struct Lenient;
+
+impl std::ops::Index<&str> for Lenient {
+    type Output = u8;
+
+    fn index(&self, _: &str) -> &u8 {
+        &0
+    }
+}

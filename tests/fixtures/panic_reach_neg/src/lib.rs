@@ -420,3 +420,257 @@ pub fn ready(slots: &mut std::collections::VecDeque<u64>, tick: u64) {
         _ => slots.insert(at, tick),
     }
 }
+
+pub fn pair(out: &[u8]) -> u8 {
+    match out.len() {
+        1 => out[0],
+        2 | 3 => out[0].wrapping_add(out[1]),
+        _ => 0,
+    }
+}
+
+pub fn exactly_two(out: &[u8]) -> Option<u8> {
+    if out.len() != 2 {
+        return None;
+    }
+    Some(out[1])
+}
+
+pub fn at_least_three(out: &[u8]) -> &[u8] {
+    if out.len() < 3 {
+        return out;
+    }
+    &out[1..3]
+}
+
+pub fn checked_at(values: &[u8], at: usize) -> u8 {
+    if at < values.len() { values[at] } else { 0 }
+}
+
+pub fn next_of(values: &[u8], at: usize) -> u8 {
+    if at + 1 < values.len() { values[at + 1].wrapping_sub(values[at]) } else { 0 }
+}
+
+pub fn last_of(values: &[u8]) -> u8 {
+    if values.is_empty() {
+        return 0;
+    }
+    values[values.len() - 1]
+}
+
+pub fn tail_of(values: &[u8]) -> &[u8] {
+    if values.len() < 2 {
+        return values;
+    }
+    &values[values.len() - 2..]
+}
+
+pub fn sum_indexed(values: &[u32]) -> u32 {
+    let mut sum = 0u32;
+    for at in 0..values.len() {
+        sum = sum.wrapping_add(values[at]);
+    }
+    sum
+}
+
+pub fn steps(values: &[u32]) -> u32 {
+    let mut sum = 0u32;
+    for at in 0..values.len().saturating_sub(1) {
+        sum = sum.wrapping_add(values[at]);
+    }
+    for at in 1..values.len() {
+        sum = sum.wrapping_add(values[at] ^ values[at - 1]);
+    }
+    sum
+}
+
+pub fn weighted(values: &[u32]) -> u32 {
+    let mut sum = 0u32;
+    for (at, value) in values.iter().enumerate() {
+        sum = sum.wrapping_add(value.wrapping_mul(values[at]));
+    }
+    sum
+}
+
+pub fn hex(byte: u8) -> [u8; 2] {
+    const DIGITS: [u8; 16] = *b"0123456789abcdef";
+    [DIGITS[(byte >> 4) as usize], DIGITS[(byte & 0x0f) as usize]]
+}
+
+pub fn classify(byte: u8) -> bool {
+    static CLASSES: [bool; 256] = [false; 256];
+    CLASSES[byte as usize]
+}
+
+pub fn named(names: &[Option<&str>]) -> usize {
+    let mut total = 0;
+    for name in names {
+        if name.is_none() {
+            continue;
+        }
+        total += name.unwrap().len();
+    }
+    total
+}
+
+pub fn or_zero(value: Option<u8>, parsed: Result<u8, String>) -> u8 {
+    let first = if value.is_some() { value.unwrap() } else { 0 };
+    if parsed.is_err() {
+        return first;
+    }
+    first.wrapping_add(parsed.unwrap())
+}
+
+pub fn locked(counter: &std::sync::Mutex<u32>, table: &std::sync::RwLock<u32>) -> u32 {
+    *counter.lock().unwrap() + *table.read().unwrap()
+}
+
+pub fn shared(cell: &std::cell::RefCell<u32>) -> u32 {
+    *cell.borrow_mut() += 1;
+    *cell.borrow()
+}
+
+pub fn removed(values: &mut Vec<u8>, at: usize) -> u8 {
+    if at < values.len() { values.remove(at) } else { 0 }
+}
+
+pub fn inserted(values: &mut Vec<u8>, at: usize) {
+    if at <= values.len() {
+        values.insert(at, 0);
+    }
+}
+
+pub struct Cursor {
+    bytes: Vec<u8>,
+    at: usize,
+}
+
+impl Cursor {
+    pub fn peek(&self) -> Option<u8> {
+        if self.at < self.bytes.len() { Some(self.bytes[self.at]) } else { None }
+    }
+}
+
+pub fn differs(set: &[u8], hay: &[u8]) -> Option<usize> {
+    match set.len() {
+        2 => hay.iter().position(|&byte| byte != set[0] && byte != set[1]),
+        _ => None,
+    }
+}
+
+pub fn render(name: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    write!(out, "{name}").unwrap();
+    writeln!(&mut out, ".").expect("writing to a String");
+    out
+}
+
+pub struct Params(pub std::rc::Rc<Vec<u32>>);
+
+impl std::ops::Deref for Params {
+    type Target = Vec<u32>;
+
+    fn deref(&self) -> &Vec<u32> {
+        &self.0
+    }
+}
+
+pub fn placed(params: &Params, args: &[u32]) -> Option<u32> {
+    let mut placed = vec![None; params.0.len()];
+    for (id, arg) in args.iter().enumerate() {
+        if id >= params.len() {
+            return None;
+        }
+        placed[id] = Some(*arg);
+    }
+    for (id, _) in params.iter().enumerate() {
+        if placed[id].is_none() {
+            return None;
+        }
+    }
+    placed.into_iter().flatten().max()
+}
+
+pub fn mapping_key(text: &str) -> Option<(&str, &str)> {
+    if text.is_empty() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes[0] == b'(' {
+        let mut at = 1;
+        while at < bytes.len() {
+            if bytes[at] == b')' {
+                return Some((&text[1..at], &text[at + 1..]));
+            }
+            at += 1;
+        }
+    }
+    None
+}
+
+pub fn conversion(text: &str) -> Option<(bool, &str)> {
+    if text.is_empty() {
+        return None;
+    }
+    let code = text.as_bytes()[0];
+    let upper = match code {
+        b'x' | b'd' => false,
+        b'X' => true,
+        _ => return None,
+    };
+    Some((upper, &text[1..]))
+}
+
+pub fn flag(arg: &str) -> &str {
+    if arg.starts_with("--") { &arg[2..] } else { arg }
+}
+
+pub fn line_body(line: &str) -> &str {
+    if line.ends_with('\n') { &line[..line.len() - 1] } else { line }
+}
+
+pub fn widest(widths: &[u32]) -> u32 {
+    if widths.is_empty() {
+        return 0;
+    }
+    *widths.iter().max().unwrap() + widths.first().copied().unwrap()
+}
+
+pub fn rest_of(specs: &[u32]) -> usize {
+    match specs.get(0) {
+        None => 0,
+        Some(_) => specs[1..].len(),
+    }
+}
+
+pub fn consume(mut values: &[u32]) -> u32 {
+    let mut sum = 0u32;
+    loop {
+        if values.is_empty() {
+            return sum;
+        }
+        sum = sum.wrapping_add(values[0]);
+        values = &values[1..];
+    }
+}
+
+pub fn split_key(line: &str) -> (&str, &str) {
+    let Some(colon) = line.find(':') else {
+        return (line, "");
+    };
+    let value = &line[colon + 1..];
+    let end = value.rfind("//").unwrap_or(value.len());
+    (&line[..colon], &value[..end])
+}
+
+pub fn core_of(version: &str) -> &str {
+    let end = version.find(['-', '+']).unwrap_or(version.len());
+    &version[..end]
+}
+
+pub fn suffix_ok(suffix: &str) -> bool {
+    suffix.len() > 1
+        && matches!(suffix.as_bytes()[0], b'-' | b'+')
+        && suffix[1..].chars().all(char::is_alphanumeric)
+}

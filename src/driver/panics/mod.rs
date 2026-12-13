@@ -1,5 +1,6 @@
 pub mod bounds;
 mod places;
+pub mod proofs;
 
 use rustc_ast::LitKind;
 use rustc_ast::attr::data_structures::CfgEntry;
@@ -18,8 +19,10 @@ use korsai::wire::WirePanicKind;
 use crate::paths;
 use bounds::Bounds;
 use places::{
-    Place, dominating, immutable_let_init, is_sequence, length_of, same_loop, unchanged_between,
+    Place, dominating, immutable_let_init, is_sequence, length_of, same_loop, seen,
+    unchanged_between,
 };
+use proofs::Holds;
 
 /// Library functions that panic on some input, by the path users import them by, and the
 /// arguments with which they cannot panic.
@@ -27,22 +30,22 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
     (
         "core::option::Option::unwrap",
         WirePanicKind::Unwrap,
-        Spared::Checked,
+        Spared::Checked(Holds::Some),
     ),
     (
         "core::option::Option::expect",
         WirePanicKind::Unwrap,
-        Spared::Checked,
+        Spared::Checked(Holds::Some),
     ),
     (
         "core::result::Result::unwrap",
         WirePanicKind::Unwrap,
-        Spared::Checked,
+        Spared::Checked(Holds::Ok),
     ),
     (
         "core::result::Result::expect",
         WirePanicKind::Unwrap,
-        Spared::Checked,
+        Spared::Checked(Holds::Ok),
     ),
     (
         "core::result::Result::unwrap_err",
@@ -115,16 +118,6 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
         "core::iter::Iterator::step_by",
         WirePanicKind::Call,
         Spared::NonZeroConstant,
-    ),
-    (
-        "core::cell::RefCell::borrow",
-        WirePanicKind::Call,
-        Spared::Never,
-    ),
-    (
-        "core::cell::RefCell::borrow_mut",
-        WirePanicKind::Call,
-        Spared::Never,
     ),
     (
         "core::time::Duration::from_secs_f32",
@@ -220,8 +213,9 @@ enum Spared {
     /// Called on a string with a length that ends on one of its character boundaries.
     CharBoundary,
     /// Called on an `Option` or a `Result` that a condition before the call found to hold a
-    /// value.
-    Checked,
+    /// value, on a `Result` whose only error is a poisoned lock (a panic while the lock was
+    /// held, which `unwrap` passes on), or on a `write!` into a `String`.
+    Checked(Holds),
     /// Called with a number of seconds that is finite, not negative and not too large.
     ValidSeconds,
     /// Called with an index below the length that a search over the same receiver returned.
@@ -278,6 +272,7 @@ pub fn panicking_call<'tcx>(
     let fits = |past_last: Bound| {
         call_parts.as_ref().is_some_and(|(bounds, receiver, arg)| {
             searched_index(tcx, bounds.typeck, receiver, arg, past_last)
+                || proofs::argument_proven(tcx, bounds.typeck, receiver, arg, past_last)
                 || match past_last {
                     Bound::Below => bounds.index_fits(receiver, arg),
                     Bound::UpTo => bounds.position_fits(receiver, arg),
@@ -311,9 +306,9 @@ pub fn panicking_call<'tcx>(
         Spared::CharBoundary => call_parts
             .as_ref()
             .is_some_and(|(bounds, receiver, len)| bounds.char_boundary(receiver, len)),
-        Spared::Checked => on_receiver
+        Spared::Checked(holds) => on_receiver
             .as_ref()
-            .is_some_and(|(bounds, value)| bounds.checked(value)),
+            .is_some_and(|(bounds, value)| holds_value(bounds, value, holds)),
         Spared::ValidSeconds => on_receiver
             .as_ref()
             .is_some_and(|(bounds, seconds)| bounds.valid_seconds(seconds)),
@@ -333,6 +328,47 @@ pub fn panicking_call<'tcx>(
         None => Some((kind, label)),
     }
 }
+
+/// The `Option` or `Result` `value` holds what `unwrap` takes out: see [`Spared::Checked`].
+fn holds_value<'tcx>(bounds: &Bounds<'_, 'tcx>, value: &'tcx Expr<'tcx>, holds: Holds) -> bool {
+    bounds.checked(value)
+        || proofs::unwrap_proven(bounds.tcx, bounds.typeck, value, holds)
+        || is_poisoned_lock(bounds.tcx, bounds.typeck.expr_ty(value))
+        || writes_to_string(bounds.tcx, bounds.typeck, value)
+}
+
+/// `Result<_, PoisonError<_>>`, what `Mutex::lock` and `RwLock::read` return.
+fn is_poisoned_lock(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
+    let ty::Adt(result, args) = ty.peel_refs().kind() else {
+        return false;
+    };
+    tcx.is_diagnostic_item(sym::Result, result.did())
+        && matches!(
+            args.type_at(1).kind(),
+            ty::Adt(error, _) if tcx.crate_name(error.did().krate) == sym::std
+                && tcx.item_name(error.did()).as_str() == "PoisonError"
+        )
+}
+
+/// `write!` or `writeln!` into a `String`, which never fails.
+fn writes_to_string(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>) -> bool {
+    let ExprKind::MethodCall(_, target, _, _) = call.kind else {
+        return false;
+    };
+    typeck
+        .type_dependent_def_id(call.hir_id)
+        .is_some_and(|def_id| paths::lookup(tcx, def_id, FMT_WRITES, |path| path).is_some())
+        && matches!(
+            typeck.expr_ty(target).peel_refs().kind(),
+            ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::String)
+        )
+}
+
+const FMT_WRITES: &[&str] = &[
+    "core::fmt::Write::write_fmt",
+    "core::fmt::Write::write_str",
+    "core::fmt::Write::write_char",
+];
 
 pub fn is_full_range(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
     matches!(ty.kind(), ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::RangeFull))
@@ -404,20 +440,71 @@ fn macros(span: Span) -> Vec<String> {
     names
 }
 
-/// Indexing that can panic: into a slice, a `Vec`, a map or another type of outside code,
-/// except a constant index into an array that is shorter than the array.
-pub fn panicking_index<'tcx>(tcx: TyCtxt<'tcx>, base: Ty<'tcx>, index: &Expr<'_>) -> bool {
+/// Indexing without an overloaded `Index` that can panic: into a slice, or into an array
+/// with an index that can reach its length. The largest index is known for a literal, a cast
+/// from a smaller unsigned type (`TABLE[byte as usize]`), `x & MASK` and `x % N`.
+pub fn panicking_index<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    base: Ty<'tcx>,
+    index: &Expr<'_>,
+) -> bool {
     let ty::Array(_, len) = base.peel_refs().kind() else {
         return true;
     };
-    let ExprKind::Lit(lit) = index.kind else {
+    let Some(len) = len.try_to_target_usize(tcx) else {
         return true;
     };
-    let LitKind::Int(value, _) = lit.node else {
-        return true;
+    largest(typeck, index).is_none_or(|largest| largest >= u128::from(len))
+}
+
+/// The largest value an integer expression can have: the largest of its type when that is
+/// an unsigned type narrower than 64 bits, or less when its shape shows less.
+fn largest(typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> Option<u128> {
+    let of_type = match typeck.expr_ty(expr).kind() {
+        ty::Uint(uint) => uint
+            .bit_width()
+            .filter(|&bits| bits < 64)
+            .map(|bits| (1u128 << bits) - 1),
+        ty::Bool => Some(1),
+        _ => None,
     };
-    len.try_to_target_usize(tcx)
-        .is_none_or(|len| value.get() >= u128::from(len))
+    let of_shape = match expr.kind {
+        ExprKind::Lit(_) => int_literal(expr),
+        ExprKind::Cast(inner, _) | ExprKind::DropTemps(inner) => largest(typeck, inner),
+        ExprKind::Binary(op, left, right) => match op.node {
+            BinOpKind::BitAnd => smaller(largest(typeck, left), largest(typeck, right)),
+            BinOpKind::Rem => int_literal(right).and_then(|value| value.checked_sub(1)),
+            BinOpKind::Shr => largest(typeck, left)
+                .zip(int_literal(right))
+                .map(|(value, shift)| value >> shift.min(127)),
+            _ => None,
+        },
+        _ => None,
+    };
+    smaller(of_shape, of_type)
+}
+
+/// The smaller of two bounds, either of which may be unknown.
+fn smaller(one: Option<u128>, other: Option<u128>) -> Option<u128> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(one.min(other)),
+        (one, other) => one.or(other),
+    }
+}
+
+/// An overloaded `Index` of the standard library (into a `Vec`, a `String`, a `str`, a map),
+/// whose panics are known. Another crate's `Index` may return a default instead, as
+/// `serde_json::Value` does.
+pub fn std_index(tcx: TyCtxt<'_>, base: Ty<'_>) -> bool {
+    match base.peel_refs().kind() {
+        ty::Adt(adt, _) => {
+            let krate = tcx.crate_name(adt.did().krate);
+            krate == sym::std || krate == sym::alloc || krate == sym::core
+        }
+        ty::Str | ty::Slice(_) | ty::Array(..) => true,
+        _ => false,
+    }
 }
 
 /// The workspace function a call of a trait method runs, when the type checker knows the
@@ -505,6 +592,8 @@ enum Found {
 
 /// Library searches over a slice or a `VecDeque`, and what each returns.
 const SEARCHES: &[(&str, Found)] = &[
+    ("core::str::find", Found::Option(Bound::Below)),
+    ("core::str::rfind", Found::Option(Bound::Below)),
     ("core::slice::partition_point", Found::Index(Bound::UpTo)),
     (
         "core::slice::binary_search",
@@ -653,6 +742,8 @@ struct Search<'tcx> {
     expr: &'tcx Expr<'tcx>,
     place: Place,
     found: Found,
+    /// The length of the ASCII text that a `str` search looked for, which the match starts.
+    pattern: Option<u128>,
 }
 
 /// `index` comes from a search over the same place as `receiver`, reaches no further than
@@ -744,7 +835,7 @@ fn reads_first_only(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, index: &Expr<'_
     }
 }
 
-fn int_literal(expr: &Expr<'_>) -> Option<u128> {
+pub fn int_literal(expr: &Expr<'_>) -> Option<u128> {
     match expr.kind {
         ExprKind::Lit(lit) => match lit.node {
             LitKind::Int(value, _) => Some(value.get()),
@@ -833,7 +924,8 @@ fn emptiness_check<'tcx>(
                 .or_else(|| emptiness_check(tcx, typeck, right, place, non_empty, hops));
         }
         ExprKind::Binary(op, left, right) => {
-            let length = |expr: &Expr<'_>| length_of(tcx, typeck, expr).as_ref() == Some(place);
+            let length =
+                |expr: &'tcx Expr<'tcx>| length_of(tcx, typeck, expr).as_ref() == Some(place);
             let (len_left, len_right) = (length(left), length(right));
             let (left_value, right_value) = (int_literal(left), int_literal(right));
             match op.node {
@@ -929,7 +1021,7 @@ fn search_of<'tcx>(
             };
             Some(search)
         }
-        ExprKind::MethodCall(_, receiver, _, _) => {
+        ExprKind::MethodCall(_, receiver, args, _) => {
             let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
             if let Some(search) = combinator_search(tcx, typeck, def_id, expr, hops) {
                 return Some(search);
@@ -972,17 +1064,13 @@ fn search_of<'tcx>(
                     expr,
                     place: Place::of(searched)?,
                     found: Found::Option(Bound::Below),
+                    pattern: None,
                 });
             }
             if let Some(search) = helper_search(tcx, def_id, expr, hops) {
                 return Some(search);
             }
-            let &(_, found) = paths::lookup(tcx, def_id, SEARCHES, |(path, _)| path)?;
-            Some(Search {
-                expr,
-                place: Place::of(receiver)?,
-                found,
-            })
+            library_search(tcx, typeck, expr, (receiver, args), hops)
         }
         ExprKind::Call(callee, _) => {
             let ExprKind::Path(qpath) = &callee.kind else {
@@ -1005,6 +1093,7 @@ fn search_of<'tcx>(
                     expr,
                     place,
                     found: Found::Index(Bound::UpTo),
+                    pattern: None,
                 },
             )
         }
@@ -1062,7 +1151,70 @@ fn helper_search<'tcx>(
         expr: call,
         place,
         found: inner.found,
+        pattern: None,
     })
+}
+
+/// A search of [`SEARCHES`] that the method call `expr` makes, or the match of one that it
+/// replaces with the length when there is none (`text.find(..).unwrap_or(text.len())`).
+fn library_search<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    (receiver, args): (&'tcx Expr<'tcx>, &'tcx [Expr<'tcx>]),
+    hops: usize,
+) -> Option<Search<'tcx>> {
+    let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
+    if let [fallback] = args
+        && paths::lookup(tcx, def_id, &["core::option::Option::unwrap_or"], |path| {
+            path
+        })
+        .is_some()
+    {
+        return or_length(tcx, typeck, receiver, fallback, hops);
+    }
+    let &(_, found) = paths::lookup(tcx, def_id, SEARCHES, |(path, _)| path)?;
+    Some(Search {
+        expr,
+        place: seen(tcx, typeck, receiver)?,
+        found,
+        pattern: match args {
+            [pattern] => ascii_text_len(pattern),
+            _ => None,
+        },
+    })
+}
+
+/// `search.unwrap_or(text.len())`: the match, or the length of the searched text.
+fn or_length<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    search: &'tcx Expr<'tcx>,
+    fallback: &'tcx Expr<'tcx>,
+    hops: usize,
+) -> Option<Search<'tcx>> {
+    let mut search = search_of(tcx, typeck, search, hops)?;
+    let Found::Option(_) = search.found else {
+        return None;
+    };
+    (length_of(tcx, typeck, fallback)? == search.place).then_some(())?;
+    search.found = Found::Index(Bound::UpTo);
+    search.pattern = None;
+    Some(search)
+}
+
+/// The length in bytes of an ASCII character or string literal.
+fn ascii_text_len(expr: &Expr<'_>) -> Option<u128> {
+    let ExprKind::Lit(lit) = expr.kind else {
+        return None;
+    };
+    match lit.node {
+        LitKind::Char(ch) if ch.is_ascii() => Some(1),
+        LitKind::Str(text, _) if !text.is_empty() && text.as_str().is_ascii() => {
+            u128::try_from(text.as_str().len()).ok()
+        }
+        _ => None,
+    }
 }
 
 /// The search an immutable local holds, after the `Some`, `Ok` or `Err` its pattern takes

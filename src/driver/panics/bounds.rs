@@ -930,7 +930,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
 
     /// `a` and `b`, read one right after the other, have one value: the same constant, or the
     /// same immutable locals, fields and lengths joined by the same operators.
-    fn same_value(&self, a: &Expr<'_>, b: &Expr<'_>) -> bool {
+    fn same_value(&self, a: &'tcx Expr<'tcx>, b: &'tcx Expr<'tcx>) -> bool {
         if let (Some(first), Some(second)) = (self.constant(a), self.constant(b)) {
             return first == second;
         }

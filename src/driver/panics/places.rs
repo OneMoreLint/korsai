@@ -6,6 +6,7 @@ use rustc_hir::{
     QPath, UnOp,
 };
 use rustc_middle::hir::nested_filter;
+use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{BytePos, Span, Symbol, sym};
 
@@ -27,6 +28,8 @@ pub fn immutable_let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
 
 const LENS: &[&str] = &[
     "core::slice::len",
+    "core::str::len",
+    "alloc::string::String::len",
     "alloc::vec::Vec::len",
     "alloc::collections::VecDeque::len",
 ];
@@ -41,7 +44,7 @@ const KEEPS_LENGTH: &[&str] = &[
 ];
 
 /// A local variable and the fields read from it, such as `self.items`.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Place {
     pub local: HirId,
     pub fields: Vec<Symbol>,
@@ -87,14 +90,92 @@ pub fn is_sequence(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
 pub fn length_of<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
-    expr: &Expr<'_>,
+    expr: &'tcx Expr<'tcx>,
 ) -> Option<Place> {
     let ExprKind::MethodCall(_, receiver, [], _) = expr.kind else {
         return None;
     };
     let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
     paths::lookup(tcx, def_id, LENS, |path| path)?;
-    Place::of(receiver)
+    seen(tcx, typeck, receiver)
+}
+
+/// Views of a sequence with the same length: the bytes of a `str` or a `String`, the slice
+/// of a `Vec`.
+const VIEWS: &[&str] = &[
+    "core::str::as_bytes",
+    "alloc::string::String::as_bytes",
+    "alloc::vec::Vec::as_slice",
+];
+
+/// The place whose elements `expr` reads: through `as_bytes()` or `as_slice()` or an
+/// immutable local bound to one, and through `Deref` of a one-field wrapper to what its field
+/// holds (`params.len()` reads `params.0`).
+pub fn seen<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<Place> {
+    let view = |expr: &'tcx Expr<'tcx>| match expr.kind {
+        ExprKind::MethodCall(_, receiver, [], _)
+            if typeck
+                .type_dependent_def_id(expr.hir_id)
+                .is_some_and(|def_id| paths::lookup(tcx, def_id, VIEWS, |path| path).is_some()) =>
+        {
+            Some(receiver)
+        }
+        _ => None,
+    };
+    if let Some(viewed) = view(expr) {
+        return seen(tcx, typeck, viewed);
+    }
+    if let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind
+        && let Res::Local(local) = path.res
+        && let Some(viewed) = immutable_let_init(tcx, local).and_then(view)
+    {
+        return seen(tcx, typeck, viewed);
+    }
+    let mut place = Place::of(expr)?;
+    place.fields.extend(wrapped_field(tcx, typeck, expr));
+    Some(place)
+}
+
+/// The field that the first `Deref` that the type checker inserts on `expr` goes to, when the
+/// type is a struct of one field that holds the target, directly or behind an `Rc`, an `Arc`
+/// or a `Box`.
+fn wrapped_field<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &Expr<'_>,
+) -> Option<Symbol> {
+    let mut source = typeck.expr_ty(expr);
+    for adjustment in typeck.expr_adjustments(expr) {
+        if let Adjust::Deref(DerefAdjustKind::Overloaded(_)) = adjustment.kind {
+            let ty::Adt(wrapper, args) = source.kind() else {
+                return None;
+            };
+            if !wrapper.is_struct() {
+                return None;
+            }
+            let [field] = &wrapper.non_enum_variant().fields.raw[..] else {
+                return None;
+            };
+            let held = field.ty(tcx, args).skip_normalization();
+            let behind_pointer = match held.kind() {
+                ty::Adt(pointer, inner) => {
+                    (pointer.is_box()
+                        || tcx
+                            .get_diagnostic_name(pointer.did())
+                            .is_some_and(|name| matches!(name.as_str(), "Rc" | "Arc")))
+                        && inner.type_at(0) == adjustment.target
+                }
+                _ => false,
+            };
+            return (held == adjustment.target || behind_pointer).then_some(field.name);
+        }
+        source = adjustment.target;
+    }
+    None
 }
 
 /// The innermost loop or closure around a node, which may run it again after the place
@@ -129,6 +210,33 @@ pub fn unchanged_between<'tcx>(
     if search.from_expansion() || call.span.from_expansion() || search.hi() > call.span.lo() {
         return false;
     }
+    unchanged_in_body(
+        tcx,
+        typeck,
+        place,
+        (search.hi(), call.span.lo()),
+        branches(tcx, call.hir_id).collect(),
+    )
+}
+
+/// No code written between `from` and `to` changes `place`, by the rules of
+/// [`unchanged_between`].
+pub fn unchanged_in<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    place: &Place,
+    (from, to): (BytePos, BytePos),
+) -> bool {
+    unchanged_in_body(tcx, typeck, place, (from, to), Vec::new())
+}
+
+fn unchanged_in_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    place: &Place,
+    (from, to): (BytePos, BytePos),
+    call_branches: Vec<(HirId, HirId)>,
+) -> bool {
     let owner = tcx.hir_enclosing_body_owner(place.local);
     let Some(root) = tcx.typeck_root_def_id(owner.to_def_id()).as_local() else {
         return false;
@@ -138,9 +246,9 @@ pub fn unchanged_between<'tcx>(
         tcx,
         typeck,
         place,
-        from: search.hi(),
-        to: call.span.lo(),
-        call_branches: branches(tcx, call.hir_id).collect(),
+        from,
+        to,
+        call_branches,
         changed: false,
     };
     uses.visit_expr(body.value);
@@ -283,13 +391,29 @@ impl<'tcx> Visitor<'tcx> for PlaceUses<'_, 'tcx> {
             && !self.other_branch(expr.hir_id)
         {
             let (outer, used) = widest_place(self.tcx, expr, self.place.local);
-            self.changed = used.overlaps(self.place) && !shared_use(self.tcx, self.typeck, outer);
+            self.changed = used.overlaps(self.place)
+                && !shared_use(self.tcx, self.typeck, outer)
+                && !self.assigned_after(outer);
         }
         intravisit::walk_expr(self, expr);
     }
 }
 
 impl PlaceUses<'_, '_> {
+    /// `target` is assigned a value that the call is part of (`v = &v[1..]`): the assignment
+    /// happens after the call.
+    fn assigned_after(&self, target: &Expr<'_>) -> bool {
+        matches!(
+            self.tcx.parent_hir_node(target.hir_id),
+            Node::Expr(Expr {
+                kind: ExprKind::Assign(assigned, value, _),
+                ..
+            }) if assigned.hir_id == target.hir_id
+                && value.span.lo() <= self.to
+                && self.to < value.span.hi()
+        )
+    }
+
     /// `hir_id` sits in another arm or branch of a `match` or an `if` than the call, so the
     /// two never run in one pass.
     fn other_branch(&self, hir_id: HirId) -> bool {
@@ -340,7 +464,7 @@ fn widest_place<'tcx>(
 
 /// A shared borrow of `expr`: `&expr`, or a method that takes `&self`. An integer or a shared
 /// reference is also read by a copy of its value.
-fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr<'_>) -> bool {
+pub fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr<'_>) -> bool {
     let parent = tcx.parent_hir_node(expr.hir_id);
     let ty = typeck.expr_ty(expr);
     if ty.is_integral() || matches!(ty.kind(), ty::Ref(_, _, Mutability::Not)) {

@@ -30,7 +30,10 @@ A panic is one of these:
   (except between two arrays of one length), `swap`, `chunks` and `windows`
   (except with a value that is not zero), `step_by`, `insert`, `remove`,
   `split_off` and `drain` (except `drain(..)`) of `Vec`, `String` and
-  `VecDeque`, `RefCell::borrow`, `Duration::from_secs_f64` and others.
+  `VecDeque`, `Duration::from_secs_f64` and others. An overloaded `Index`
+  counts when it is the workspace's own or one of `std`, `alloc` and `core`:
+  another crate's `Index` may return a default instead, as
+  `serde_json::Value` does.
 
 An index that a search over the same receiver returned is not a panic when
 the search bounds it:
@@ -76,8 +79,8 @@ empty. A check is `is_empty()`, `len()` compared with `0` or `1`, or a
 that is `Some` (`is_some`, `is_some_and`,
 `is_none`, `== Some(..)`, `if let Some(..) =`), negated, joined with `&&`
 (or `||` for an emptiness check), or held in an immutable local. The same
-rules as for a search apply between the check and the read. A `str` is not
-covered: a cut after its first byte can fall inside a character.
+rules as for a search apply between the check and the read. A cut of a
+`str` also has to fall between characters (see below).
 
 A value is not zero for `chunks`, `chunks_exact`, `windows` and `step_by`
 when it is a constant that is not zero, `NonZero::get()`, `a.max(b)` or
@@ -162,8 +165,7 @@ condition that holds at the call checks the same place with `is_some`,
 `is_some_and`, `is_ok` or `is_ok_and` (also through `as_ref()` or
 `as_mut()`): the left side of `&&`, or the condition of an `if` around the
 call. The unwrapped value can be the place, or its `as_ref()`, `as_mut()`
-or `take()`. The place must not change between the check and the call. An
-early `return` on `is_none()` is not followed.
+or `take()`. The place must not change between the check and the call.
 
 The same bounds apply to the length that a slice, an array or a `Vec` has at
 the index, `remove`, `swap_remove`, `insert`, `split_at`, `split_off` or
@@ -188,14 +190,76 @@ items.len() { items.drain(base..from); }`). Between the point where the rule
 reads a length or a guard and the use, no code changes the collection or the
 compared value, by the rules for a search. A loop or a closure around the use
 that does not hold the read is checked as a whole, because it can run the
-use again after a change later in its body. A `String` and a `str` are not
-covered.
+use again after a change later in its body. A cut of a `str` also has to
+fall between characters (see below).
 
 ```rust
 for at in 0..values.len() { values[at] += 1; }
 (0..climate.len()).filter(|&slot| climate[slot] < 0.15)
 for (at, slot) in decoded.iter_mut().enumerate() { .. decoded[..at] .. }
 ```
+
+More checks prove an index, a range or an argument in bounds:
+
+```rust
+if out.len() != 2 { return None; }
+Some(out[1])
+match out.len() { 1 => out[0], 2 | 3 => out[0] + out[1], _ => 0 }
+if id >= params.len() { return None; }   // params: a wrapper that derefs to a Vec
+placed[id] = Some(arg);                  // placed = vec![None; params.0.len()]
+match specs.get(0) { None => 0, Some(_) => specs[1..].len() }
+```
+
+- `len()` compared with a constant by `==`, `!=`, `<`, `<=`, `>` or `>=`, a
+  `match` arm on `len()`, and an index plus a constant compared with
+  `len()`, also `len() - k` and `len().saturating_sub(k)`;
+- an earlier `if` or `match` in an enclosing block whose other branches leave
+  (`return`, `break`, `continue`, a panic): `if i >= v.len() { return; }`,
+  `let Some(x) = v.first() else { return; }`;
+- a `Some` arm of a `match` on `first()`, `last()` or `get(i)`;
+- a read of `bytes[i]` that finds an ASCII byte (`bytes[i] == b')'`,
+  `matches!(bytes[i], b'-' | b'+')`, a `match` on the byte whose other arms
+  leave), which shows that `i` is below the length;
+- a counter that starts at a literal and only grows (`i += 1`) is at least
+  that literal, so `&v[1..i]` does not start after its end.
+
+A check of a sequence covers its views of the same length: `s.as_bytes()`,
+`v.as_slice()`, an immutable local bound to one, and the field of a one-field
+wrapper that `Deref` reaches, directly or behind an `Rc`, an `Arc` or a `Box`
+(`params.len()` checks `params.0`). A `Vec` that `vec![x; n]` or `collect()`
+of `v.iter()` (through `map`, `copied`, `cloned`, `enumerate` or `rev`) made
+has the length of `n` or of `v`, while no code changes it other than through
+its elements.
+
+A cut of a `str` (`&s[a..b]`) has to be in bounds and fall between
+characters: at the start or the end, next to a byte that a check found to be
+ASCII (above, and `starts_with` or `ends_with` with an ASCII literal), or
+where `find` or `rfind` over the same `str` matched, also through
+`unwrap_or(s.len())` and up to the length of an ASCII pattern past the match:
+
+```rust
+let end = version.find(['-', '+']).unwrap_or(version.len());
+&version[..end]
+if arg.starts_with("--") { &arg[2..] } else { arg }
+```
+
+An array index is below the length when its shape keeps it there: a cast
+from a narrower unsigned type (`TABLE[byte as usize]` with 256 entries),
+`x & MASK`, `x % N` or `x >> k`. A literal index into the areas that
+ratatui's `Layout::split` returns is below the number of constraints, when
+they are an array.
+
+`unwrap` and `expect` are not a panic either after an early exit on
+`is_none()` or `is_err()` of the same place, or on `first()`, `last()`,
+`get(i)`, `v.iter().max()`, `min()`, `next()` and the like when a check
+shows the sequence is long enough. They are not a panic on the `Result` of
+`Mutex::lock` or `RwLock::read`, whose only error is a lock that an earlier
+panic poisoned, or on `write!` into a `String`, which never fails.
+
+A check outside a closure counts inside it when the receiver and the index
+are bound without `mut` and are not `&mut` references, so nothing can change
+them. An assignment of a value that contains the read (`v = &v[1..]`) is not
+a change before the read.
 
 The roots are the exported functions of library targets. Crates that only
 `[dev-dependencies]` name are not roots. The calls run from a root to the
@@ -275,12 +339,14 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 - The rule proves a bound only for the searches, checks and guards above.
   An index from a function that wraps a search with other statements (a
   search over a sub-slice at an offset) or through a second function is
-  reported. A guard is a
-  condition of an `if` or the left side of `&&` or `||`; an early `return`
-  (`if v.is_empty() { return; }`, `if i >= v.len() { return; }`) is not
-  followed. A loop item counts only for a range or an `enumerate()`
-  directly in the loop head or as the receiver of the closure's method; a
-  `rev()`, `zip()` or `find_map` in between is not followed.
+  reported, and so is a length that another function ties to its argument
+  (`offset_to_location(src, &[a, b])[1]`). A loop item counts only for a
+  range or an `enumerate()` directly in the loop head or as the receiver of
+  the closure's method; a `rev()`, `zip()` or `find_map` in between is not
+  followed. A loop invariant is not followed either: a scanner that stops at
+  `if i == bytes.len() { return }` after `i += 1` is not traced back to its
+  first iteration, and a `str` cut after a run of bytes that `to_digit` or
+  `is_ascii_digit` accepted is not known to fall between characters.
 - Between the search and the call, a `&mut` use of the receiver counts as a
   change unless it is indexing or a method of a slice or an array, which do
   not change the length, and a value passed to a function by `&mut` counts
