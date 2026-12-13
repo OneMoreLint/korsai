@@ -20,7 +20,8 @@ Rule selection:
                  single-impl-trait, time-in-test, error-source-erasure,
                  detached-fallible-task, fake-implementation, inert-config-field
   architecture:  tangle, module-cycle, pass-through-layer, field-leak,
-                 wide-directory, long-file, log-and-swallow
+                 wide-directory, long-file, log-and-swallow,
+                 impl-away-from-type
 
   korsai.toml at the workspace root sets the same choices; flags override it.
 

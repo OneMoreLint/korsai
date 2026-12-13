@@ -4,6 +4,7 @@ mod cycles;
 mod layout;
 mod leaks;
 mod passthrough;
+mod placement;
 mod tangles;
 
 use crate::facts::Program;
@@ -16,5 +17,6 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     diagnostics.extend(leaks::check(program, graph));
     diagnostics.extend(layout::check(program));
     diagnostics.extend(passthrough::check(program));
+    diagnostics.extend(placement::check(program));
     diagnostics
 }

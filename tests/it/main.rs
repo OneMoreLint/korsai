@@ -234,7 +234,14 @@ const KERNEL_CYCLE: &str = "module-cycle boot::kernel::tasks,boot::kernel::timer
 fn tangle() {
     check(&[
         case("tangle", None, &[KERNEL_CYCLE, TASKS_AND_TIMERS]),
-        case("tangle", Some("impl_moved"), &[TASKS_AND_TIMERS]),
+        case(
+            "tangle",
+            Some("impl_moved"),
+            &[
+                TASKS_AND_TIMERS,
+                "impl-away-from-type boot::kernel::tasks::impl Timers",
+            ],
+        ),
         case(
             "tangle",
             Some("lifted"),
@@ -978,7 +985,10 @@ impl Source for Dummy { fn register(&mut self, _registry: &mut Registry) {} }
 ",
     )
     .unwrap();
-    assert_eq!(keys(root), BTreeSet::new());
+    assert_eq!(
+        keys(root),
+        BTreeSet::from(["impl-away-from-type clean::fmt::impl ErrBox".to_owned()])
+    );
 }
 
 #[test]
@@ -2214,6 +2224,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "inert_config",
         "ident_crate_allow",
         "ux_mixed",
+        "impl_away_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2237,7 +2248,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 17, "{rules:?}");
+    assert_eq!(rules.len(), 18, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2264,4 +2275,24 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         report(&found, "stub_fake::send_email").fix,
         "implement `stub_fake::send_email` so that it uses `to`, `subject` and `body`; until then, make the placeholder fail loudly with `todo!()` or an error"
     );
+}
+
+#[test]
+fn impl_away_from_type() {
+    check(&[
+        case(
+            "impl_away_pos",
+            None,
+            &[
+                "impl-away-from-type fx::consumer::impl State",
+                "impl-away-from-type fx::glue::<State as Step>",
+            ],
+        ),
+        case("impl_away_neg", None, &[]),
+        case(
+            "impl_away_evade",
+            None,
+            &["impl-away-from-type fx::consumer::deeper::impl State"],
+        ),
+    ]);
 }

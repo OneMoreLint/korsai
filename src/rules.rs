@@ -157,6 +157,9 @@ rules! {
     InertConfigField => "inert-config-field", Slop, HOLLOW,
         "Config fields that are deserialized or parsed from user input but never read.",
         "use the setting where it should take effect, or delete the field (and its documentation) so users cannot set a knob that does nothing";
+    ImplAwayFromType => "impl-away-from-type", Architecture, STATE,
+        "Inherent impls written outside their type's module, and impls of a workspace trait in a module of neither the type nor the trait.",
+        "move the impl into the module of its type (or, for a trait impl, of the trait); if the methods need another module's items, they belong to that module as functions over the type's public API";
 }
 
 impl Lint {

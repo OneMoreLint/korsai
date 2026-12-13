@@ -8,6 +8,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
+- `impl-away-from-type` (`architecture`): an inherent `impl` block written in a module other than the module of its type, and an `impl` of a workspace trait for a workspace type in a module of neither the type nor the trait. Aliases and re-exported paths resolve to the type. Impls from macros, in tests, of traits from outside the workspace and for types of another package are not judged.
 - Rule options in `korsai.toml` under `[rules.<name>]`, checked like every other key. `enabled` is now optional there, so a table can set options without changing the selection. The first option is `single-impl-trait`'s `count_test_impls` (default `true`); `false` counts only production implementations, so a trait with one production implementation and a test double is reported too.
 
 ## [0.4.0] - 2026-12-13
