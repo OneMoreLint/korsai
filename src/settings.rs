@@ -24,6 +24,8 @@ struct File {
     #[serde(default)]
     exclude_paths: Vec<String>,
     #[serde(default)]
+    generated: Vec<String>,
+    #[serde(default)]
     rules: BTreeMap<String, toml::Table>,
 }
 
@@ -77,6 +79,7 @@ pub struct Settings {
     selected: BTreeSet<Lint>,
     options: RuleOptions,
     exclude_paths: Vec<String>,
+    generated: Vec<String>,
 }
 
 impl Settings {
@@ -109,6 +112,7 @@ impl Settings {
             selected,
             options,
             exclude_paths: file.exclude_paths,
+            generated: file.generated,
         })
     }
 
@@ -127,6 +131,19 @@ impl Settings {
         self.exclude_paths
             .iter()
             .any(|pattern| matches_path(pattern, file))
+    }
+
+    #[must_use]
+    pub fn generated(&self, file: &str) -> bool {
+        self.generated
+            .iter()
+            .any(|pattern| matches_path(pattern, file))
+    }
+
+    /// Code that no finding is about: excluded paths and generated files.
+    #[must_use]
+    pub fn out_of_scope(&self, file: &str) -> bool {
+        self.excluded(file) || self.generated(file)
     }
 }
 

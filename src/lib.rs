@@ -47,7 +47,8 @@ pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
 ///
 /// Rules come from `--only`, else `--profile`, else korsai.toml, else every rule.
 /// Then findings under
-/// korsai.toml's `exclude_paths`, findings suppressed with a reason and findings
+/// korsai.toml's `exclude_paths` or in its `generated` files (and `impl`s on a type declared
+/// in one), findings suppressed with a reason and findings
 /// in the baseline are dropped. `--write-baseline` records the findings left
 /// before the baseline step and then hides them all.
 ///
@@ -63,18 +64,20 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         None => BTreeSet::new(),
     };
     let program = facts::analyze(located, configuration)?;
-    let mut diagnostics = lints::check(&program, settings.options());
+    let mut diagnostics = lints::check(&program, settings.options(), |file| {
+        settings.generated(file)
+    });
     diagnostics.retain(|diagnostic| {
         settings.selected().contains(&diagnostic.lint)
             && !diagnostic
                 .location
                 .as_ref()
-                .is_some_and(|location| settings.excluded(&location.file))
+                .is_some_and(|location| settings.out_of_scope(&location.file))
     });
     let files: BTreeSet<String> = program
         .files
         .iter()
-        .filter(|file| !settings.excluded(&file.path))
+        .filter(|file| !settings.out_of_scope(&file.path))
         .map(|file| file.path.clone())
         .collect();
     let outcome = suppress::apply(

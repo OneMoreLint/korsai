@@ -18,10 +18,14 @@ use crate::graph::Graph;
 use crate::settings::RuleOptions;
 pub use report::counted;
 
-pub fn check(program: &Program, options: &RuleOptions) -> Vec<Diagnostic> {
+pub fn check(
+    program: &Program,
+    options: &RuleOptions,
+    generated: impl Fn(&str) -> bool,
+) -> Vec<Diagnostic> {
     let graph = Graph::new(program);
     let liveness = unwired::Liveness::new(program);
-    let mut diagnostics = architecture::check(program, &graph);
+    let mut diagnostics = architecture::check(program, &graph, generated);
     diagnostics.extend(clocks::check(program));
     diagnostics.extend(errors::check(program));
     diagnostics.extend(blocking::check(program));

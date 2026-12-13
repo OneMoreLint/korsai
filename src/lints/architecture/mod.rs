@@ -11,12 +11,16 @@ use crate::facts::Program;
 use crate::graph::Graph;
 use crate::lints::Diagnostic;
 
-pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
+pub fn check(
+    program: &Program,
+    graph: &Graph,
+    generated: impl Fn(&str) -> bool,
+) -> Vec<Diagnostic> {
     let mut diagnostics = cycles::check(program);
     diagnostics.extend(tangles::check(program, graph));
     diagnostics.extend(leaks::check(program, graph));
     diagnostics.extend(layout::check(program));
     diagnostics.extend(passthrough::check(program));
-    diagnostics.extend(placement::check(program));
+    diagnostics.extend(placement::check(program, generated));
     diagnostics
 }

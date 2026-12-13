@@ -166,6 +166,11 @@ ignore = ["long-file"]
 # root; `*` and `?` match within a path segment, `**` across segments).
 exclude_paths = ["crates/legacy", "src/generated/**"]
 
+# Generated files, same globs. Findings located in them are dropped, and so is an
+# `impl-away-from-type` finding for a hand-written `impl` of a type declared in one.
+# Dropped findings are out of scope: they are not counted as suppressed.
+generated = ["**/registry_keys.rs"]
+
 # Turn single rules on or off on top of the profile.
 [rules.tangle]
 enabled = false

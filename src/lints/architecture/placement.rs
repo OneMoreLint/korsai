@@ -4,13 +4,13 @@ use crate::facts::{ItemId, ItemKind, Program, Wrapper};
 use crate::lints::report::{clickable, handwritten, item_display, item_location, legit, listed};
 use crate::lints::{Diagnostic, Lint};
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut diagnostics = impls_away(program);
+pub fn check(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
+    let mut diagnostics = impls_away(program, generated);
     diagnostics.extend(accessors_beside_pub_fields(program));
     diagnostics
 }
 
-fn impls_away(program: &Program) -> Vec<Diagnostic> {
+fn impls_away(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
     let local_traits: HashMap<ItemId, ItemId> = program
         .trait_impls
         .iter()
@@ -29,6 +29,9 @@ fn impls_away(program: &Program) -> Vec<Diagnostic> {
         else {
             continue;
         };
+        if item_location(program, self_type).is_some_and(|at| generated(&at.file)) {
+            continue;
+        }
         let type_home = program.item(self_type).owner;
         if item.owner == type_home {
             continue;

@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `generated` in `korsai.toml`: globs of generated files, read like `exclude_paths`. Every rule drops findings located in them, and `impl-away-from-type` also drops an `impl` written by hand for a type declared in one. Dropped findings are out of scope and are not counted as suppressed.
+
 ### Fixed
 
 - `accessor-beside-pub-field` reports only pure getters: a method that takes `&self`, writes nothing and hands out exactly one field. Builders, setters and methods that read several fields are no longer reported.

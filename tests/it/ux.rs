@@ -573,3 +573,23 @@ fn suppression_comments_cover_lines_and_files_and_explain_mistakes() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn generated_files_drop_findings_located_in_them_and_impls_on_their_types() {
+    let root = workspace("impl_away_pos", None);
+    let only = ["--only", "impl-away-from-type"];
+    let both = set(&[
+        "impl-away-from-type fx::consumer::impl State",
+        "impl-away-from-type fx::glue::<State as Step>",
+    ]);
+    assert_eq!(keys(&root, &only), both);
+
+    write_toml(&root, "generated = [\"src/consumer.rs\"]\n");
+    assert_eq!(
+        keys(&root, &only),
+        set(&["impl-away-from-type fx::glue::<State as Step>"])
+    );
+
+    write_toml(&root, "generated = [\"src/state.rs\"]\n");
+    assert_eq!(keys(&root, &only), BTreeSet::new());
+}
