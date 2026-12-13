@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-13
+
 ### Added
 
 - `single-impl-trait` also reports a trait with several production implementations when every bound site that names it (`T: Trait`, an `impl Trait` argument, a coercion to `dyn Trait`) gets one `Self` type only in production code, or when calls and bound sites reach at most one of its implementations. A bound site counts only when the parameter reaches a call through the trait, directly or through the generics it is passed on to, or a coercion to `dyn Trait`. A fieldless type that fills only the bound sites of the trait (a dummy or an empty host) does not count beside the real type; the evidence names it. With `count_test_impls = true` (the default) the types that test code passes to a bound site count too. A bound that korsai does not follow (on an associated type, a return-position `impl Trait`, a type that is not a parameter, the parameter of a trait impl, an item that a publishable library exports, or a `dyn` value of an unknown type) leaves the trait alone, and so does a test double while `count_test_impls` is `true`. The facts format changed (`WIRE_VERSION` 18).
@@ -224,7 +226,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.6.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/OneMoreLint/korsai/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/OneMoreLint/korsai/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/OneMoreLint/korsai/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/OneMoreLint/korsai/compare/v0.3.0...v0.4.0
