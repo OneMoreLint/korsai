@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::facts::{BoolArg, BoolArgVia, ItemId, Program};
+use crate::facts::{BoolArg, BoolArgVia, ItemId, Program, TupleIndex};
 use crate::lints::report::{
     HELD_IN_MIND, counted, handwritten, item_display, item_location, legit, listed,
 };
@@ -9,6 +9,12 @@ use crate::lints::{Diagnostic, Lint};
 /// `bool` parameters of workspace functions that production calls fill with a value written in
 /// the code, where the function's name does not say what the value means.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
+    let mut diagnostics = bool_literal_arguments(program);
+    diagnostics.extend(tuple_returns_indexed(program));
+    diagnostics
+}
+
+fn bool_literal_arguments(program: &Program) -> Vec<Diagnostic> {
     let mut by_param: BTreeMap<(ItemId, u32), Vec<&BoolArg>> = BTreeMap::new();
     for arg in &program.bool_args {
         if program.file(arg.file).generated {
@@ -21,11 +27,11 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     }
     by_param
         .into_values()
-        .filter_map(|args| report(program, args))
+        .filter_map(|args| report_bool_args(program, args))
         .collect()
 }
 
-fn report(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagnostic> {
+fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagnostic> {
     let first = args.first()?;
     let callee = first.callee;
     if !handwritten(program, program.item(callee)) {
@@ -80,6 +86,78 @@ fn report(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagnostic> {
         legit_if: legit(
             Lint::BoolLiteralArgument,
             &format!("the code around every call already says what `{param}` means"),
+        ),
+    })
+}
+
+/// Workspace functions that return a tuple whose fields production calls read by position.
+fn tuple_returns_indexed(program: &Program) -> Vec<Diagnostic> {
+    let mut by_callee: BTreeMap<ItemId, Vec<&TupleIndex>> = BTreeMap::new();
+    for read in &program.tuple_indexes {
+        if program.file(read.file).generated {
+            continue;
+        }
+        by_callee.entry(read.callee).or_default().push(read);
+    }
+    by_callee
+        .into_values()
+        .filter_map(|reads| report_tuple_indexes(program, reads))
+        .collect()
+}
+
+fn report_tuple_indexes(program: &Program, mut reads: Vec<&TupleIndex>) -> Option<Diagnostic> {
+    let callee = reads.first()?.callee;
+    if !handwritten(program, program.item(callee)) {
+        return None;
+    }
+    let location = item_location(program, callee)?;
+    let name = item_display(program, callee);
+    reads.sort_by(|a, b| {
+        let at = |read: &TupleIndex| {
+            (
+                program.file(read.file).path.as_str(),
+                read.line,
+                read.column,
+            )
+        };
+        at(a).cmp(&at(b))
+    });
+    let mut indexes: Vec<u32> = reads.iter().map(|read| read.index).collect();
+    indexes.sort_unstable();
+    indexes.dedup();
+    let fields: Vec<String> = indexes.iter().map(|index| format!("`.{index}`")).collect();
+    let mut evidence: Vec<String> = reads
+        .iter()
+        .take(HELD_IN_MIND)
+        .map(|read| {
+            format!(
+                "{}:{}:{}: reads `.{}`",
+                program.file(read.file).path,
+                read.line,
+                read.column,
+                read.index
+            )
+        })
+        .collect();
+    if reads.len() > HELD_IN_MIND {
+        evidence.push(format!(
+            "and {}",
+            counted(reads.len() - HELD_IN_MIND, "more read")
+        ));
+    }
+    Some(Diagnostic {
+        lint: Lint::TupleReturnIndexed,
+        key: name.clone(),
+        message: format!(
+            "calls of `{name}` read {} of the returned tuple by position",
+            listed(&fields)
+        ),
+        location: Some(location),
+        evidence,
+        fix: format!("return a struct from `{name}` whose fields name the parts of the tuple"),
+        legit_if: legit(
+            Lint::TupleReturnIndexed,
+            "the tuple is a pair by nature, such as a key and its value, whose positions need no names",
         ),
     })
 }

@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use rustc_ast::LitKind;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
-use rustc_hir::{self as hir, BindingMode, Expr, ExprKind, HirId, PatKind, QPath, StmtKind};
+use rustc_hir::{
+    self as hir, BindingMode, Expr, ExprKind, HirId, LetStmt, Node, PatKind, QPath, StmtKind,
+};
 use rustc_middle::ty::{self, TyCtxt};
+use rustc_span::Ident;
 
-use korsai::wire::{BoolArgVia, CrateFacts, RawBoolArg};
+use korsai::wire::{BoolArgVia, CanonicalKey, CrateFacts, RawBoolArg, RawTupleIndex};
 
 use crate::walk::{Call, Collector, Cx};
 
@@ -18,6 +21,9 @@ pub struct CallSites {
     bool_args: Vec<RawBoolArg>,
     /// Immutable locals bound to a `bool` written in the code.
     bool_locals: HashMap<HirId, BoolArgVia>,
+    tuple_indexes: Vec<RawTupleIndex>,
+    /// Immutable locals bound to the tuple a workspace function returns, by that function.
+    tuple_locals: HashMap<HirId, CanonicalKey>,
 }
 
 impl<'tcx> Collector<'tcx> for CallSites {
@@ -34,6 +40,17 @@ impl<'tcx> Collector<'tcx> for CallSites {
         }
     }
 
+    fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
+        if let ExprKind::Field(base, ident) = expr.kind
+            && let ExprKind::Path(QPath::Resolved(None, path)) = base.kind
+            && let Res::Local(hir_id) = path.res
+            && let Some(callee) = self.tuple_locals.get(&hir_id)
+        {
+            let callee = callee.clone();
+            self.tuple_index(cx, expr, ident, callee);
+        }
+    }
+
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
         if !cx.keys.is_workspace_def(call.def_id) || cx.sites.written_by_another_package(call.span)
         {
@@ -42,6 +59,9 @@ impl<'tcx> Collector<'tcx> for CallSites {
         let Some(callee) = cx.keys.key_for_def(call.def_id) else {
             return;
         };
+        if returns_tuple(cx.tcx, call.def_id) {
+            self.tuple_result(cx, call, &callee);
+        }
         let tcx = cx.tcx;
         let inputs = tcx
             .fn_sig(call.def_id)
@@ -101,10 +121,64 @@ impl<'tcx> Collector<'tcx> for CallSites {
 
     fn finish(self: Box<Self>, facts: &mut CrateFacts) {
         facts.bool_args = self.bool_args;
+        facts.tuple_indexes = self.tuple_indexes;
     }
 }
 
 impl CallSites {
+    /// Follows the tuple that `call` returns into a positional field read, or into an immutable
+    /// local that later reads may index.
+    fn tuple_result(&mut self, cx: &mut Cx<'_, '_>, call: &Call<'_>, callee: &CanonicalKey) {
+        match cx.tcx.parent_hir_node(call.expr.hir_id) {
+            Node::Expr(parent) => {
+                if let ExprKind::Field(base, ident) = parent.kind
+                    && base.hir_id == call.expr.hir_id
+                {
+                    self.tuple_index(cx, parent, ident, callee.clone());
+                }
+            }
+            Node::LetStmt(LetStmt {
+                pat,
+                init: Some(init),
+                ..
+            }) if init.hir_id == call.expr.hir_id => {
+                if let PatKind::Binding(BindingMode::NONE, hir_id, _, None) = pat.kind {
+                    self.tuple_locals.insert(hir_id, callee.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A read of field `ident` of a returned tuple, written as `field`.
+    fn tuple_index(
+        &mut self,
+        cx: &mut Cx<'_, '_>,
+        field: &Expr<'_>,
+        ident: Ident,
+        callee: CanonicalKey,
+    ) {
+        let Ok(index) = ident.name.as_str().parse::<u32>() else {
+            return;
+        };
+        if ident.span.ctxt() != field.span.ctxt() {
+            return;
+        }
+        let Some(site) = cx.position(field.span) else {
+            return;
+        };
+        self.tuple_indexes.push(RawTupleIndex {
+            file: site.file,
+            line: site.line,
+            column: site.column,
+            module: cx.scope.module(),
+            holder: cx.scope.holder(),
+            callee,
+            index,
+            test: cx.scope.test,
+        });
+    }
+
     /// How `expr` is a `bool` written in the code: a literal, a local bound to one, or a
     /// constant of this crate whose value is one. A value that comes from data is none of these.
     fn written_bool(&self, cx: &Cx<'_, '_>, expr: &Expr<'_>) -> Option<BoolArgVia> {
@@ -143,4 +217,16 @@ fn literal_const(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
         matches!(body.value.kind, ExprKind::Lit(lit) if matches!(lit.node, LitKind::Bool(_)))
             && !body.value.span.from_expansion()
     })
+}
+
+/// Whether the declared return type of `def_id` is a tuple of two or more values. The declared
+/// type decides: a generic return that a call fills with a tuple is not the function's tuple.
+fn returns_tuple(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    let output = tcx
+        .fn_sig(def_id)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder()
+        .output();
+    matches!(output.kind(), ty::Tuple(fields) if fields.len() >= 2)
 }

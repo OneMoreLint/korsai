@@ -26,7 +26,8 @@ Rule selection:
                  wide-directory, long-file, log-and-swallow,
                  impl-away-from-type, accessor-beside-pub-field,
                  synonym-function, shim-reexport, pub-without-workspace-user,
-                 dependency-for-one-item, bool-literal-argument
+                 dependency-for-one-item, bool-literal-argument,
+                 tuple-return-indexed
 
   korsai.toml at the workspace root sets the same choices; flags override it.
 

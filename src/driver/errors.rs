@@ -607,8 +607,14 @@ pub fn states_intent(comment: &str) -> bool {
     })
 }
 
+/// Source text split into its code and its comments.
+pub struct SplitSource {
+    pub code: String,
+    pub comments: String,
+}
+
 /// Splits source into its code and its comments (`//` to the end of the line, `/* .. */`).
-pub fn split_comments(text: &str) -> (String, String) {
+pub fn split_comments(text: &str) -> SplitSource {
     let (mut code, mut comments) = (String::new(), String::new());
     let mut rest = text;
     while !rest.is_empty() {
@@ -637,7 +643,7 @@ pub fn split_comments(text: &str) -> (String, String) {
             }
         }
     }
-    (code, comments)
+    SplitSource { code, comments }
 }
 
 /// Cleanup whose failure is dropped because the block is about to return another error
@@ -1125,7 +1131,7 @@ pub fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> bool {
     let Ok(text) = tcx.sess.source_map().span_to_snippet(arm.body.span) else {
         return false;
     };
-    let (code, comments) = split_comments(&text);
+    let SplitSource { code, comments } = split_comments(&text);
     if states_intent(&comments) {
         return false;
     }

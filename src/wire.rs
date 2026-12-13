@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 10;
+pub const WIRE_VERSION: u32 = 11;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -269,6 +269,23 @@ pub struct CrateFacts {
     pub bool_args: Vec<RawBoolArg>,
     #[serde(default)]
     pub body_hashes: Vec<RawBodyHash>,
+    #[serde(default)]
+    pub tuple_indexes: Vec<RawTupleIndex>,
+}
+
+/// A positional field read (`.0`) of the tuple that a workspace function declares as its
+/// return type, on the call itself or on an immutable local bound to the call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawTupleIndex {
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub callee: CanonicalKey,
+    pub index: u32,
+    pub test: bool,
 }
 
 /// A call that passes a `bool` written in the code to a `bool` parameter of a workspace

@@ -187,6 +187,9 @@ rules! {
     DuplicateBody => "duplicate-body", Slop, STATE,
         "Functions of different packages with the same signature and body, up to local names, literal values and operand order.",
         "keep one copy and call it: from the package that depends on the other, or from a crate both depend on";
+    TupleReturnIndexed => "tuple-return-indexed", Architecture, STATE,
+        "Workspace functions that return a tuple whose fields production calls read by position (`.0`, `.1`).",
+        "return a struct whose fields name the parts of the tuple";
 }
 
 impl Lint {

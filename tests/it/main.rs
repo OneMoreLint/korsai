@@ -2624,3 +2624,26 @@ fn duplicate_body() {
         ),
     ]);
 }
+
+#[test]
+fn tuple_return_indexed() {
+    check(&[
+        case(
+            "tuple_index_pos",
+            None,
+            &[
+                "tuple-return-indexed fx::span::Text::bounds",
+                "tuple-return-indexed fx::span::split",
+            ],
+        ),
+        case("tuple_index_neg", None, &[]),
+        case(
+            "tuple_index_evade",
+            None,
+            &[
+                "tuple-return-indexed fx_core::grid::Grid::size",
+                "tuple-return-indexed fx_core::grid::origin",
+            ],
+        ),
+    ]);
+}

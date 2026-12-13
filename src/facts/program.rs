@@ -35,6 +35,8 @@ pub struct Program {
     pub stub_fns: Vec<StubFn>,
     /// Production calls passing a `bool` written in the code to a workspace function.
     pub bool_args: Vec<BoolArg>,
+    /// Production reads of a field of the tuple that a workspace function returns, by position.
+    pub tuple_indexes: Vec<TupleIndex>,
     /// Fields filled in by a derived `Deserialize` or clap parser, by field key.
     pub config_fields: Vec<ConfigField>,
     /// Reads of workspace fields outside derive-generated code, by field key.
@@ -347,6 +349,15 @@ pub struct BoolArg {
     pub param_name: String,
     pub code: String,
     pub via: BoolArgVia,
+}
+
+#[derive(Debug)]
+pub struct TupleIndex {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub callee: ItemId,
+    pub index: u32,
 }
 
 impl Program {

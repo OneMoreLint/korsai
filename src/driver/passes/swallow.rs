@@ -557,7 +557,7 @@ impl<'tcx> Finder<'_, 'tcx> {
             .sess
             .source_map()
             .span_to_snippet(span)
-            .is_ok_and(|text| says_something(&errors::split_comments(&text).1))
+            .is_ok_and(|text| says_something(&errors::split_comments(&text).comments))
     }
 
     /// A plain `//` comment on the line above `span`, inside the function `owner` (one above
@@ -1004,7 +1004,7 @@ impl<'tcx> Finder<'_, 'tcx> {
             .sess
             .source_map()
             .span_to_snippet(span)
-            .is_ok_and(|text| errors::states_intent(&errors::split_comments(&text).1))
+            .is_ok_and(|text| errors::states_intent(&errors::split_comments(&text).comments))
     }
 
     /// Whether the use sits in the arguments of a logging macro, below `root`.

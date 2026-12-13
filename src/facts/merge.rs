@@ -4,7 +4,8 @@ use super::load::Dependencies;
 use super::program::{
     BlockingCall, BodyHash, BoolArg, ClockUse, ConfigField, DetachedTask, ErrorTextMatch,
     FieldReads, File, FileId, Gate, ImportPath, Item, ItemId, ItemKind, LogSwallow, Program,
-    Reexport, Reference, SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo, Wrapper,
+    Reexport, Reference, SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo, TupleIndex,
+    Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
@@ -298,6 +299,10 @@ fn unsegment_sites(krate: &mut CrateFacts, package: &str, segment: &str) {
     for raw in &mut krate.error_text_matches {
         site(&mut raw.module, &mut raw.holder);
         key(&mut raw.producer);
+    }
+    for raw in &mut krate.tuple_indexes {
+        site(&mut raw.module, &mut raw.holder);
+        key(&mut raw.callee);
     }
 }
 
@@ -708,6 +713,51 @@ fn merge_anti_slop_facts(
     merge_swallows(crates, file_ids, key_to_id, program);
     merge_tasks_and_stubs(crates, file_ids, key_to_id, program);
     merge_bool_args(crates, file_ids, key_to_id, program);
+    merge_tuple_indexes(crates, file_ids, key_to_id, program);
+}
+
+/// Production reads of a returned tuple's field by position, one per place.
+fn merge_tuple_indexes(
+    crates: &[CrateFacts],
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    let mut seen: HashSet<(FileId, u32, u32)> = HashSet::new();
+    for krate in crates {
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        for raw in &krate.tuple_indexes {
+            if raw.test {
+                continue;
+            }
+            let Some(&callee) = key_to_id.get(&raw.callee) else {
+                continue;
+            };
+            let site = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            );
+            let Some((file, _)) = site else {
+                continue;
+            };
+            if seen.insert((file, raw.line, raw.column)) {
+                program.tuple_indexes.push(TupleIndex {
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                    callee,
+                    index: raw.index,
+                });
+            }
+        }
+    }
 }
 
 /// Production calls that pass a `bool` written in the code to a `bool` parameter of a

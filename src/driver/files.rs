@@ -103,7 +103,7 @@ pub fn one_line(tcx: TyCtxt<'_>, span: Span, max: usize) -> Option<String> {
         .source_map()
         .span_to_snippet(span.source_callsite())
         .ok()?;
-    let (code, _) = crate::errors::split_comments(&text);
+    let code = crate::errors::split_comments(&text).code;
     let mut flat = String::with_capacity(code.len());
     for line in code.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
