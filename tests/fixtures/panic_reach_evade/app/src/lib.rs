@@ -237,3 +237,23 @@ pub fn other_enumerate(values: &[u8], other: &[u8]) -> u8 {
 pub fn either_guard(values: &[u8], at: usize) -> bool {
     at < values.len() || values[at] > 0
 }
+
+pub fn capped_by_other(values: &[u8], other: &[u8], count: usize) -> usize {
+    values.split_at(count.min(other.len())).0.len()
+}
+
+pub fn raised_to_length(values: &[u8], count: usize) -> usize {
+    values.split_at(count.max(values.len())).0.len()
+}
+
+pub fn insert_second(values: &mut Vec<u8>) {
+    values.insert(1, 0);
+}
+
+pub fn narrowed_chunks(values: &[u8], per: core::num::NonZeroU16) -> usize {
+    values.chunks(usize::from(per.get() as u8)).count()
+}
+
+pub fn raised_by_zero(values: &[u8], count: usize) -> usize {
+    values.chunks(count.max(0)).count()
+}

@@ -28,7 +28,7 @@ A panic is one of these:
   index below the length of an array;
 - a standard API that panics on some arguments: `split_at`, `copy_from_slice`
   (except between two arrays of one length), `swap`, `chunks` and `windows`
-  (except with a constant that is not zero), `step_by`, `insert`, `remove`,
+  (except with a value that is not zero), `step_by`, `insert`, `remove`,
   `split_off` and `drain` (except `drain(..)`) of `Vec`, `String` and
   `VecDeque`, `RefCell::borrow`, `Duration::from_secs_f64` and others.
 
@@ -73,6 +73,11 @@ that is `Some` (`is_some`, `is_some_and`,
 rules as for a search apply between the check and the read. A `str` is not
 covered: a cut after its first byte can fall inside a character.
 
+A value is not zero for `chunks`, `chunks_exact`, `windows` and `step_by`
+when it is a constant that is not zero, `NonZero::get()`, `a.max(b)` or
+`max(a, b)` where one side is not zero, a widening of such a value (`as` to a
+type at least as wide, `usize::from`), or an immutable local bound to one.
+
 An index into a fixed-size array (`[T; N]`, behind any references) is not a
 panic when its value is known to be below `N`, and a range into one is not a
 panic when its end is at most `N` and its start is not after its end. The
@@ -104,6 +109,10 @@ the index, `remove`, `swap_remove`, `insert`, `split_at`, `split_off` or
 `drain`. The rule knows that a value is below the length, or up to it, when:
 
 - it is `v.len()` (up to the length), or a value plus or minus a constant;
+- it is `0` (up to the length), so `v.insert(0, x)` and `v.split_at(0)` do
+  not panic;
+- it is `a.min(b)` or `min(a, b)` where one side is within the bound, or
+  `a.clamp(low, high)` where `high` is (`v.split_at(n.min(v.len()))`);
 - it is the item of `for i in 0..v.len()`, of `(0..v.len()).filter(|&i| ..)`
   (and `map`, `any`, `all`, `find`, `position`, `for_each` and the like), or
   the index that `enumerate()` gives over `v.iter()`, `v.iter_mut()` or

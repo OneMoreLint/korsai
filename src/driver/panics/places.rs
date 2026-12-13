@@ -145,8 +145,14 @@ pub fn stable_between<'tcx>(
     typeck: &TypeckResults<'tcx>,
     place: &Place,
     read: &Expr<'_>,
-    at: &Expr<'_>,
+    at: &'tcx Expr<'tcx>,
 ) -> bool {
+    if tcx
+        .hir_parent_id_iter(read.hir_id)
+        .any(|id| id == at.hir_id)
+    {
+        return unchanged_within(tcx, typeck, place, read.span.hi(), at);
+    }
     if !unchanged_between(tcx, typeck, place, read.span, at) {
         return false;
     }
@@ -165,23 +171,26 @@ pub fn stable_between<'tcx>(
                 .any(|id| id == scope.hir_id)
         })
         .last();
-    outermost.is_none_or(|scope| unchanged_within(tcx, typeck, place, scope))
+    outermost.is_none_or(|scope| {
+        unchanged_within(tcx, typeck, place, scope.span.source_callsite().lo(), scope)
+    })
 }
 
-/// No code written inside `scope` changes `place`, by the rules of [`unchanged_between`].
+/// No code written inside `scope` from `from` on changes `place`, by the rules of
+/// [`unchanged_between`].
 fn unchanged_within<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     place: &Place,
+    from: BytePos,
     scope: &'tcx Expr<'tcx>,
 ) -> bool {
-    let written = scope.span.source_callsite();
     let mut uses = PlaceUses {
         tcx,
         typeck,
         place,
-        from: written.lo(),
-        to: written.hi(),
+        from,
+        to: scope.span.source_callsite().hi(),
         call_branches: Vec::new(),
         changed: false,
     };

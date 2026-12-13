@@ -213,7 +213,7 @@ enum Spared {
     Never,
     /// Called with `..`.
     FullRange,
-    /// Called with a constant that is not zero.
+    /// Called with a value that is not zero.
     NonZeroConstant,
     /// Called on an array with an array of the same length.
     SameLengthArray,
@@ -285,7 +285,12 @@ pub fn panicking_call<'tcx>(
                     .as_ref()
                     .is_some_and(|(bounds, receiver, range)| bounds.index_fits(receiver, range))
         }
-        Spared::NonZeroConstant => first.is_some_and(|arg| is_non_zero_constant(typeck, arg)),
+        Spared::NonZeroConstant => {
+            first.is_some_and(|arg| is_non_zero_constant(typeck, arg))
+                || call_parts
+                    .as_ref()
+                    .is_some_and(|(bounds, _, size)| bounds.non_zero(size, 0))
+        }
         Spared::SameLengthArray => call_parts
             .as_ref()
             .is_some_and(|(bounds, receiver, source)| {

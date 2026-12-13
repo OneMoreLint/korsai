@@ -72,6 +72,29 @@ struct Order<'tcx> {
 /// Calls that convert an integer to a wider one without changing it.
 const WIDENING: &[&str] = &["core::convert::From::from"];
 
+/// Calls that return the smaller of two values.
+const MIN: &[&str] = &["core::cmp::min"];
+
+/// The methods of an integer that cap it by an argument.
+const CAPS: &[(&str, Cap)] = &[
+    ("core::cmp::Ord::min", Cap::Min),
+    ("core::cmp::Ord::clamp", Cap::Clamp),
+];
+
+#[derive(Clone, Copy)]
+enum Cap {
+    /// `a.min(b)`
+    Min,
+    /// `a.clamp(low, high)`
+    Clamp,
+}
+
+/// Calls that return the larger of two values.
+const MAX: &[&str] = &["core::cmp::max", "core::cmp::Ord::max"];
+
+/// `NonZero::get`, which is never zero.
+const NON_ZERO: &[&str] = &["core::num::NonZero::get"];
+
 /// The iterators over each element of a collection once, in order.
 const ELEMENTS: &[&str] = &[
     "core::slice::iter",
@@ -320,7 +343,10 @@ impl<'tcx> Bounds<'_, 'tcx> {
     /// `expr <= limit`, following at most two locals or conditions.
     fn at_most(&self, expr: &'tcx Expr<'tcx>, limit: Limit<'_>, hops: usize) -> bool {
         if let Some(value) = self.constant(expr) {
-            return matches!(limit, Limit::Value(limit) if value <= limit);
+            return match limit {
+                Limit::Value(limit) => value <= limit,
+                Limit::Len(_, less) => value == 0 && less == 0,
+            };
         }
         if let Limit::Len(place, 0) = limit
             && length_of(self.tcx, self.typeck, expr).as_ref() == Some(place)
@@ -341,15 +367,37 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 limit.is_some_and(|limit| self.at_most(left, limit, hops))
             }
             ExprKind::Cast(inner, _) => self.widened_at_most(expr, inner, limit, hops),
-            ExprKind::Call(callee, [arg]) => {
-                let ExprKind::Path(qpath) = &callee.kind else {
+            ExprKind::Call(callee, args) => {
+                let Some(def_id) = self.callee(callee) else {
                     return false;
                 };
-                let Res::Def(_, def_id) = self.typeck.qpath_res(qpath, callee.hir_id) else {
+                match args {
+                    [arg] if paths::lookup(self.tcx, def_id, WIDENING, |path| path).is_some() => {
+                        self.widened_at_most(expr, arg, limit, hops)
+                    }
+                    [left, right]
+                        if paths::lookup(self.tcx, def_id, MIN, |path| path).is_some() =>
+                    {
+                        self.at_most(left, limit, hops) || self.at_most(right, limit, hops)
+                    }
+                    _ => false,
+                }
+            }
+            ExprKind::MethodCall(_, receiver, args, _) => {
+                let Some(def_id) = self.typeck.type_dependent_def_id(expr.hir_id) else {
                     return false;
                 };
-                paths::lookup(self.tcx, def_id, WIDENING, |path| path).is_some()
-                    && self.widened_at_most(expr, arg, limit, hops)
+                let Some(&(_, kind)) = paths::lookup(self.tcx, def_id, CAPS, |(path, _)| path)
+                else {
+                    return false;
+                };
+                match (kind, args) {
+                    (Cap::Min, [other]) => {
+                        self.at_most(receiver, limit, hops) || self.at_most(other, limit, hops)
+                    }
+                    (Cap::Clamp, [_, high]) => self.at_most(high, limit, hops),
+                    _ => false,
+                }
             }
             ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) if hops < 2 => {
                 if let Res::Local(local) = path.res
@@ -383,6 +431,71 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 && stable_between(self.tcx, self.typeck, &place, order.small, expr)
                 && limit.is_some_and(|limit| self.at_most(order.large, limit, hops))
         })
+    }
+
+    /// `expr` is an unsigned value above zero: a constant, `NonZero::get`, the larger of two
+    /// values one of which is, a widening of one, or an immutable local bound to one.
+    pub fn non_zero(&self, expr: &'tcx Expr<'tcx>, hops: usize) -> bool {
+        if let Some(value) = self.constant(expr) {
+            return value != 0;
+        }
+        match expr.kind {
+            ExprKind::DropTemps(inner) => self.non_zero(inner, hops),
+            ExprKind::Cast(inner, _) => {
+                let (outer, inner_ty) = (self.typeck.expr_ty(expr), self.typeck.expr_ty(inner));
+                matches!(inner_ty.kind(), ty::Uint(_))
+                    && self.type_max(inner_ty) <= self.type_max(outer)
+                    && self.non_zero(inner, hops)
+            }
+            ExprKind::Call(callee, args) => {
+                let Some(def_id) = self.callee(callee) else {
+                    return false;
+                };
+                match args {
+                    [arg] => {
+                        paths::lookup(self.tcx, def_id, WIDENING, |path| path).is_some()
+                            && self.non_zero(arg, hops)
+                    }
+                    [left, right] => {
+                        paths::lookup(self.tcx, def_id, MAX, |path| path).is_some()
+                            && (self.non_zero(left, hops) || self.non_zero(right, hops))
+                    }
+                    _ => false,
+                }
+            }
+            ExprKind::MethodCall(_, receiver, args, _) => {
+                let Some(def_id) = self.typeck.type_dependent_def_id(expr.hir_id) else {
+                    return false;
+                };
+                match args {
+                    [] => paths::lookup(self.tcx, def_id, NON_ZERO, |path| path).is_some(),
+                    [other] => {
+                        paths::lookup(self.tcx, def_id, MAX, |path| path).is_some()
+                            && (self.non_zero(receiver, hops) || self.non_zero(other, hops))
+                    }
+                    _ => false,
+                }
+            }
+            ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) if hops < 2 => {
+                let Res::Local(local) = path.res else {
+                    return false;
+                };
+                immutable_let_init(self.tcx, local)
+                    .is_some_and(|init| self.non_zero(init, hops + 1))
+            }
+            _ => false,
+        }
+    }
+
+    /// The function that a path in call position names.
+    fn callee(&self, callee: &Expr<'_>) -> Option<rustc_hir::def_id::DefId> {
+        let ExprKind::Path(qpath) = &callee.kind else {
+            return None;
+        };
+        match self.typeck.qpath_res(qpath, callee.hir_id) {
+            Res::Def(_, def_id) => Some(def_id),
+            _ => None,
+        }
     }
 
     /// `outer`, which converts `inner` to a wider unsigned type, is at most `limit`: by the

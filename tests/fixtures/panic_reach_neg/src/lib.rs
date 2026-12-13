@@ -258,3 +258,25 @@ pub fn decode<const N: usize>(decoded: &mut [u8; N], input: &[u8]) -> bool {
     }
     true
 }
+
+pub fn capped(values: &mut Vec<u8>, count: usize, low: usize) -> usize {
+    values.insert(0, 1);
+    let (head, _) = values.split_at(count.min(values.len()));
+    let take = core::cmp::min(count, values.len());
+    let kept = head.len() + values[..low.clamp(0, values.len())].len();
+    values.drain(..take);
+    kept
+}
+
+pub fn grouped(
+    values: &[u8],
+    per: core::num::NonZeroUsize,
+    step: core::num::NonZeroU8,
+    count: usize,
+) -> usize {
+    let width = per.get();
+    values.chunks(width).count()
+        + values.chunks_exact(usize::from(step.get())).count()
+        + values.windows(count.max(1)).count()
+        + (0..values.len()).step_by(step.get() as usize).count()
+}
