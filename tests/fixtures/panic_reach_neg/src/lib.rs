@@ -521,15 +521,6 @@ pub fn or_zero(value: Option<u8>, parsed: Result<u8, String>) -> u8 {
     first.wrapping_add(parsed.unwrap())
 }
 
-pub fn locked(counter: &std::sync::Mutex<u32>, table: &std::sync::RwLock<u32>) -> u32 {
-    *counter.lock().unwrap() + *table.read().unwrap()
-}
-
-pub fn shared(cell: &std::cell::RefCell<u32>) -> u32 {
-    *cell.borrow_mut() += 1;
-    *cell.borrow()
-}
-
 pub fn removed(values: &mut Vec<u8>, at: usize) -> u8 {
     if at < values.len() { values.remove(at) } else { 0 }
 }

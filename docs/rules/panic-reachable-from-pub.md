@@ -30,10 +30,10 @@ A panic is one of these:
   (except between two arrays of one length), `swap`, `chunks` and `windows`
   (except with a value that is not zero), `step_by`, `insert`, `remove`,
   `split_off` and `drain` (except `drain(..)`) of `Vec`, `String` and
-  `VecDeque`, `Duration::from_secs_f64` and others. An overloaded `Index`
-  counts when it is the workspace's own or one of `std`, `alloc` and `core`:
-  another crate's `Index` may return a default instead, as
-  `serde_json::Value` does.
+  `VecDeque`, `RefCell::borrow`, `Duration::from_secs_f64` and others. An
+  overloaded `Index` of another crate counts too, even one that returns a
+  default for a missing key, as `serde_json::Value` does: the rule does not
+  read another crate's code.
 
 An index that a search over the same receiver returned is not a panic when
 the search bounds it:
@@ -260,9 +260,9 @@ they are an array.
 `unwrap` and `expect` are not a panic either after an early exit on
 `is_none()` or `is_err()` of the same place, or on `first()`, `last()`,
 `get(i)`, `v.iter().max()`, `min()`, `next()` and the like when a check
-shows the sequence is long enough. They are not a panic on the `Result` of
-`Mutex::lock` or `RwLock::read`, whose only error is a lock that an earlier
-panic poisoned, or on `write!` into a `String`, which never fails.
+shows the sequence is long enough, or on `write!` into a `String`, which
+never fails. `unwrap` on the `Result` of `Mutex::lock` or `RwLock::read` is a
+panic: it fails when an earlier holder of the lock panicked.
 
 A check outside a closure counts inside it when the receiver and the index
 are bound without `mut` and are not `&mut` references, so nothing can change

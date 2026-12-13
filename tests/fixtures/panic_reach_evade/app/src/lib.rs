@@ -208,8 +208,27 @@ pub fn popped_in_loop(values: &mut Vec<u8>) -> u8 {
     sum
 }
 
+/// Reported although this `Index` returns a default: the rule does not read another crate's.
 pub fn lenient(value: &vendored::Lenient) -> u8 {
     value["key"]
+}
+
+/// `unwrap` panics when an earlier holder of the lock panicked.
+pub fn locked(counter: &std::sync::Mutex<u32>) -> u32 {
+    *counter.lock().unwrap()
+}
+
+pub fn read_locked(table: &std::sync::RwLock<u32>) -> u32 {
+    *table.read().unwrap()
+}
+
+/// `borrow` panics while a `borrow_mut` of the same cell is alive.
+pub fn shared(cell: &std::cell::RefCell<u32>) -> u32 {
+    *cell.borrow()
+}
+
+pub fn shared_mut(cell: &std::cell::RefCell<u32>) {
+    *cell.borrow_mut() += 1;
 }
 
 pub fn at_length(values: &[u8], at: usize) -> u8 {

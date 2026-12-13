@@ -111,7 +111,7 @@ impl<'tcx> Collector<'tcx> for Panics {
                 self.dispatch(cx, callee);
                 return;
             }
-            if full_range || !panics::std_index(cx.tcx, typeck.expr_ty_adjusted(base)) {
+            if full_range {
                 return;
             }
         } else if full_range

@@ -116,6 +116,16 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
         Spared::NonZeroConstant,
     ),
     (
+        "core::cell::RefCell::borrow",
+        WirePanicKind::Call,
+        Spared::Never,
+    ),
+    (
+        "core::cell::RefCell::borrow_mut",
+        WirePanicKind::Call,
+        Spared::Never,
+    ),
+    (
         "core::time::Duration::from_secs_f32",
         WirePanicKind::Call,
         Spared::ValidSeconds,
@@ -209,8 +219,7 @@ enum Spared {
     /// Called on a string with a length that ends on one of its character boundaries.
     CharBoundary,
     /// Called on an `Option` or a `Result` that a condition before the call found to hold a
-    /// value, on a `Result` whose only error is a poisoned lock (a panic while the lock was
-    /// held, which `unwrap` passes on), or on a `write!` into a `String`.
+    /// value, or on a `write!` into a `String`.
     Checked,
     /// Called with a number of seconds that is finite, not negative and not too large.
     ValidSeconds,
@@ -329,21 +338,7 @@ pub fn panicking_call<'tcx>(
 /// The `Option` or `Result` `value` holds what `unwrap` takes out: see [`Spared::Checked`].
 fn holds_value<'tcx>(bounds: &Bounds<'_, 'tcx>, value: &'tcx Expr<'tcx>) -> bool {
     proofs::unwrap_proven(bounds.tcx, bounds.typeck, value)
-        || is_poisoned_lock(bounds.tcx, bounds.typeck.expr_ty(value))
         || writes_to_string(bounds.tcx, bounds.typeck, value)
-}
-
-/// `Result<_, PoisonError<_>>`, what `Mutex::lock` and `RwLock::read` return.
-fn is_poisoned_lock(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
-    let ty::Adt(result, args) = ty.peel_refs().kind() else {
-        return false;
-    };
-    tcx.is_diagnostic_item(sym::Result, result.did())
-        && matches!(
-            args.type_at(1).kind(),
-            ty::Adt(error, _) if tcx.crate_name(error.did().krate) == sym::std
-                && tcx.item_name(error.did()).as_str() == "PoisonError"
-        )
 }
 
 /// `write!` or `writeln!` into a `String`, which never fails.
@@ -448,20 +443,6 @@ pub fn panicking_index<'tcx>(tcx: TyCtxt<'tcx>, base: Ty<'tcx>, index: &Expr<'_>
     };
     len.try_to_target_usize(tcx)
         .is_none_or(|len| value.get() >= u128::from(len))
-}
-
-/// An overloaded `Index` of the standard library (into a `Vec`, a `String`, a `str`, a map),
-/// whose panics are known. Another crate's `Index` may return a default instead, as
-/// `serde_json::Value` does.
-pub fn std_index(tcx: TyCtxt<'_>, base: Ty<'_>) -> bool {
-    match base.peel_refs().kind() {
-        ty::Adt(adt, _) => {
-            let krate = tcx.crate_name(adt.did().krate);
-            krate == sym::std || krate == sym::alloc || krate == sym::core
-        }
-        ty::Str | ty::Slice(_) | ty::Array(..) => true,
-        _ => false,
-    }
 }
 
 /// The workspace function a call of a trait method runs, when the type checker knows the
