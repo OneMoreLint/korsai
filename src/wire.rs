@@ -157,6 +157,10 @@ pub struct RawRef {
     pub test: bool,
     #[serde(default)]
     pub offloaded: bool,
+    /// Written inside a `macro_rules!` body (or other expansion) of another package; positioned
+    /// at the user's call site. Counts for liveness and call graphs, not for module structure.
+    #[serde(default)]
+    pub foreign_macro: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

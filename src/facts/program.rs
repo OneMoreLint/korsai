@@ -114,6 +114,7 @@ pub enum ItemKind {
     Constant,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct Reference {
     pub file: FileId,
@@ -124,6 +125,8 @@ pub struct Reference {
     pub copies: bool,
     pub test: bool,
     pub offloaded: bool,
+    /// Written by another package's macro: counts for liveness, not for module structure.
+    pub foreign_macro: bool,
 }
 
 #[derive(Debug, Clone)]

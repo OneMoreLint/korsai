@@ -18,6 +18,7 @@ type RefDedupKey = (
     ItemId,
     WireAccess,
     Option<WireAccess>,
+    bool,
 );
 
 pub fn merge(
@@ -320,6 +321,7 @@ fn merge_references_and_clocks<'a>(
                 item_id,
                 raw.access,
                 raw.result,
+                raw.foreign_macro,
             );
             let Some(test) = classify_ref_test(
                 program,
@@ -350,6 +352,7 @@ fn merge_references_and_clocks<'a>(
                 copies,
                 test,
                 offloaded: raw.offloaded,
+                foreign_macro: raw.foreign_macro,
             };
             references.push((reference, raw.result.unwrap_or(raw.access)));
         }

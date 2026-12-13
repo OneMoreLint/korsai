@@ -1350,12 +1350,14 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
         access: WireAccess,
         result: Option<WireAccess>,
     ) {
-        if self.written_by_another_package(span) {
-            return;
-        }
+        // A reference expanded from another package's macro (`common::log_event!` expanding to
+        // `$crate::telemetry::emit(..)`) still keeps its target alive; it is recorded at the
+        // user's call site and flagged so structural rules can ignore it.
+        let foreign_macro = self.written_by_another_package(span);
         let Some(item) = self.keys.key_for_def(def_id) else {
             return;
         };
+        let span = if foreign_macro { span.source_callsite() } else { span };
         let Some((file, line)) = self.position(span) else {
             return;
         };
@@ -1369,6 +1371,7 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
             result,
             test: self.context.test,
             offloaded: self.context.in_offload,
+            foreign_macro,
         });
     }
 
