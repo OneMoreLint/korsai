@@ -1,0 +1,283 @@
+//! Rule profiles, korsai.toml, suppressions, baselines and output formats.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use korsai::{Configuration, Format, Report, check, parse, render};
+use serde_json::Value;
+
+use super::workspace;
+
+const UNWIRED: [&str; 3] = [
+    "unwired-code mixed::missing_reason",
+    "unwired-code mixed::reported",
+    "unwired-code mixed::typo",
+];
+const CYCLE: &str = "module-cycle mixed::kinds,mixed::socket";
+
+fn cli(root: &Path, flags: &[&str]) -> Result<(Configuration, Report), korsai::Error> {
+    let mut arguments = vec![root.display().to_string()];
+    arguments.extend(flags.iter().map(|&flag| flag.to_owned()));
+    let (_, configuration) = parse(arguments)?;
+    let report = check(&configuration)?;
+    Ok((configuration, report))
+}
+
+fn found(report: &Report) -> BTreeSet<String> {
+    report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| format!("{} {}", diagnostic.lint.name(), diagnostic.key))
+        .collect()
+}
+
+fn keys(root: &Path, flags: &[&str]) -> BTreeSet<String> {
+    found(&cli(root, flags).unwrap().1)
+}
+
+fn set(keys: &[&str]) -> BTreeSet<String> {
+    keys.iter().map(|&key| key.to_owned()).collect()
+}
+
+fn with_cycle() -> BTreeSet<String> {
+    let mut all = set(&UNWIRED);
+    all.insert(CYCLE.to_owned());
+    all
+}
+
+#[test]
+fn profiles_select_rules() {
+    let root = workspace("ux_mixed", None);
+    assert_eq!(keys(&root, &[]), set(&UNWIRED));
+    assert_eq!(keys(&root, &["--profile", "slop"]), set(&UNWIRED));
+    assert_eq!(keys(&root, &["--profile", "architecture"]), set(&[CYCLE]));
+    assert_eq!(keys(&root, &["--profile", "all"]), with_cycle());
+    assert_eq!(keys(&root, &["--profile=slop,architecture"]), with_cycle());
+    assert_eq!(keys(&root, &["--profile", "slop", "--profile", "architecture"]), with_cycle());
+    assert_eq!(keys(&root, &["--only", "module-cycle"]), set(&[CYCLE]));
+    assert_eq!(keys(&root, &["--profile", "all", "--ignore", "unwired-code"]), set(&[CYCLE]));
+    let library = Configuration {
+        root,
+        ..Configuration::default()
+    };
+    assert_eq!(found(&check(&library).unwrap()), with_cycle());
+}
+
+#[test]
+fn suppressions_need_a_reason_and_unused_ones_are_noted() {
+    let root = workspace("ux_mixed", None);
+    let (configuration, report) = cli(&root, &[]).unwrap();
+    assert_eq!(found(&report), set(&UNWIRED));
+    assert_eq!(report.suppressed, 4);
+    let missing = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.key == "mixed::missing_reason")
+        .unwrap();
+    assert_eq!(
+        missing.notes,
+        ["`korsai: allow(unwired-code)` at src/main.rs:28 is ignored because it gives no reason; write `// korsai: allow(unwired-code) — <reason>`"]
+    );
+    assert_eq!(
+        report.notes,
+        [
+            "src/main.rs:5: unused suppression `korsai: allow(silent-error)`",
+            "src/main.rs:34: unknown rule `no-such-rule` in `korsai: allow`",
+        ]
+    );
+    let text = render(&configuration, &report);
+    assert!(text.ends_with("korsai: 3 errors (4 suppressed)\n"), "{text}");
+
+    // Without the file-level allow, the legacy entry points are reported again.
+    let legacy = root.join("src/legacy.rs");
+    let source = fs::read_to_string(&legacy).unwrap();
+    fs::write(&legacy, source.replace("//! korsai: allow(unwired-code) — v1 clients link these by name\n", "")).unwrap();
+    let (_, report) = cli(&root, &[]).unwrap();
+    assert_eq!(report.suppressed, 2);
+    assert!(found(&report).contains("unwired-code mixed::legacy::old_entry"));
+    assert!(found(&report).contains("unwired-code mixed::legacy::older_entry"));
+}
+
+#[test]
+fn text_output_is_grouped_by_file_and_counts_grammatically() {
+    let root = workspace("ux_mixed", None);
+    let (configuration, report) = cli(&root, &["--profile", "all"]).unwrap();
+    let text = render(&configuration, &report);
+    assert_eq!(text, render(&configuration, &cli(&root, &["--profile", "all"]).unwrap().1));
+    let places: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix("  --> ")).collect();
+    assert_eq!(
+        places,
+        ["src/kinds.rs:10:1", "src/main.rs:13:1", "src/main.rs:30:1", "src/main.rs:36:1"]
+    );
+    assert!(text.contains(
+        "error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`\n  --> src/main.rs:13:1\n  = help: wire the item"
+    ));
+    assert!(text.contains("  = allow: // korsai: allow(unwired-code) — <reason>\n"));
+    assert!(text.contains("  = docs: https://github.com/OneMoreLint/korsai/blob/main/docs/rules/unwired-code.md\n"));
+    assert!(text.ends_with("korsai: 4 errors (4 suppressed)\n"), "{text}");
+
+    let (configuration, report) = cli(&root, &["--only", "module-cycle"]).unwrap();
+    assert!(render(&configuration, &report).ends_with("\nkorsai: 1 error\n"));
+}
+
+fn write_toml(root: &Path, text: &str) {
+    fs::write(root.join("korsai.toml"), text).unwrap();
+}
+
+#[test]
+fn korsai_toml_selects_rules_and_excludes_paths() {
+    let root = workspace("ux_mixed", None);
+    write_toml(&root, "profile = \"architecture\"\n");
+    assert_eq!(keys(&root, &[]), set(&[CYCLE]));
+    assert_eq!(keys(&root, &["--profile", "slop"]), set(&UNWIRED));
+
+    write_toml(&root, "profile = [\"slop\", \"architecture\"]\n\n[rules.unwired-code]\nenabled = false\n");
+    assert_eq!(keys(&root, &[]), set(&[CYCLE]));
+    assert_eq!(keys(&root, &["--only", "unwired-code"]), set(&UNWIRED));
+
+    write_toml(&root, "only = [\"module-cycle\", \"unwired-code\"]\nignore = [\"unwired-code\"]\n");
+    assert_eq!(keys(&root, &[]), set(&[CYCLE]));
+
+    write_toml(&root, "[rules.module-cycle]\nenabled = true\n");
+    assert_eq!(keys(&root, &[]), with_cycle());
+
+    write_toml(&root, "profile = \"all\"\nexclude_paths = [\"src/kinds.rs\"]\n");
+    assert_eq!(keys(&root, &[]), set(&UNWIRED));
+    write_toml(&root, "profile = \"all\"\nexclude_paths = [\"src/*.rs\"]\n");
+    assert_eq!(keys(&root, &[]), BTreeSet::new());
+}
+
+#[test]
+fn korsai_toml_mistakes_are_errors() {
+    let root = workspace("ux_mixed", None);
+    let error = |text: &str| {
+        write_toml(&root, text);
+        cli(&root, &[]).unwrap_err().to_string()
+    };
+    let message = error("profiles = \"slop\"\n");
+    assert!(message.contains("korsai.toml") && message.contains("unknown field `profiles`"), "{message}");
+    let message = error("[rules.tangel]\nenabled = false\n");
+    assert!(message.contains("unknown rule `tangel`") && message.contains("tangle"), "{message}");
+    let message = error("profile = \"strict\"\n");
+    assert!(message.contains("unknown profile `strict`"), "{message}");
+    let message = error("[rules.tangle]\nenable = false\n");
+    assert!(message.contains("unknown field `enable`"), "{message}");
+    let message = error("profile = \"slop\"\nonly = [\"tangle\"]\n");
+    assert!(message.contains("not both"), "{message}");
+}
+
+fn scratch_file(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let _ = fs::remove_file(&path);
+    path
+}
+
+#[test]
+fn baseline_round_trip_reports_only_new_findings() {
+    let root = workspace("ux_mixed", None);
+    let baseline = scratch_file("ux-baseline.json");
+    let flag = baseline.display().to_string();
+    let (_, report) = cli(&root, &["--write-baseline", &flag]).unwrap();
+    assert_eq!(report.diagnostics, []);
+    assert_eq!(report.baselined, 3);
+    let written = fs::read_to_string(&baseline).unwrap();
+    let parsed: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(parsed["version"], 1);
+    let rules: Vec<&str> = parsed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(rules, ["mixed::missing_reason", "mixed::reported", "mixed::typo"]);
+    assert!(!written.contains("main.rs"));
+
+    // Moving code around keeps the baseline valid; a new finding is reported.
+    let main = root.join("src/main.rs");
+    let source = fs::read_to_string(&main).unwrap();
+    fs::write(&main, format!("\n\n{source}\n#[allow(dead_code)]\nfn fresh() -> u32 {{\n    8\n}}\n")).unwrap();
+    let (configuration, report) = cli(&root, &["--baseline", &flag]).unwrap();
+    assert_eq!(found(&report), set(&["unwired-code mixed::fresh"]));
+    assert_eq!(report.baselined, 3);
+    assert!(render(&configuration, &report).ends_with("korsai: 1 error (4 suppressed, 3 baselined)\n"));
+
+    cli(&root, &["--write-baseline", &flag]).unwrap();
+    let again = fs::read_to_string(&baseline).unwrap();
+    assert_eq!(again.lines().filter(|line| line.contains("\"key\"")).count(), 4);
+    cli(&root, &["--write-baseline", &flag]).unwrap();
+    assert_eq!(fs::read_to_string(&baseline).unwrap(), again);
+
+    fs::write(&baseline, "{\"version\": 9, \"findings\": []}").unwrap();
+    assert!(cli(&root, &["--baseline", &flag]).unwrap_err().to_string().contains("version 9"));
+}
+
+#[test]
+fn json_and_sarif_carry_rule_metadata() {
+    let root = workspace("ux_mixed", None);
+    let (mut configuration, report) = cli(&root, &["--json", "--profile", "all"]).unwrap();
+    assert_eq!(configuration.format, Format::Json);
+    let json: Value = serde_json::from_str(&render(&configuration, &report)).unwrap();
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["count"], 4);
+    assert_eq!(json["suppressed"], 4);
+    assert_eq!(json["baselined"], 0);
+    assert_eq!(json["notes"].as_array().unwrap().len(), 2);
+    let first = &json["diagnostics"][0];
+    for field in [
+        "rule", "lint", "severity", "profile", "key", "fingerprint", "message", "location", "notes", "help",
+        "suppress", "docs",
+    ] {
+        assert!(first.get(field).is_some(), "missing `{field}` in {first}");
+    }
+    assert_eq!(first["rule"], "module-cycle");
+    assert_eq!(first["profile"], "architecture");
+    assert_eq!(first["severity"], "error");
+    assert_eq!(first["location"]["file"], "src/kinds.rs");
+    assert_eq!(first["location"]["column"], Value::Null);
+    assert_eq!(first["suppress"], "// korsai: allow(module-cycle) — <reason>");
+    assert_eq!(first["fingerprint"].as_str().unwrap().len(), 16);
+
+    configuration.format = Format::Sarif;
+    let sarif: Value = serde_json::from_str(&render(&configuration, &report)).unwrap();
+    assert_eq!(sarif["version"], "2.1.0");
+    assert!(sarif["$schema"].as_str().unwrap().contains("sarif-2.1.0"));
+    let run = &sarif["runs"][0];
+    assert_eq!(run["tool"]["driver"]["name"], "korsai");
+    let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 12);
+    assert!(rules.iter().all(|rule| rule["helpUri"] == format!("https://github.com/OneMoreLint/korsai/blob/main/docs/rules/{}.md", rule["id"].as_str().unwrap())));
+    let results = run["results"].as_array().unwrap();
+    assert_eq!(results.len(), 4);
+    for result in results {
+        let index = usize::try_from(result["ruleIndex"].as_u64().unwrap()).unwrap();
+        assert_eq!(rules[index]["id"], result["ruleId"]);
+        let location = &result["locations"][0]["physicalLocation"];
+        assert!(location["artifactLocation"]["uri"].is_string());
+        assert!(location["region"]["startLine"].is_u64());
+        assert!(result["partialFingerprints"]["korsai/v1"].is_string());
+    }
+}
+
+#[test]
+fn command_line_mistakes_are_explained() {
+    let error = |arguments: &[&str]| {
+        parse(arguments.iter().map(|&argument| argument.to_owned()))
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(error(&["chekc"]), "unknown command or path `chekc`");
+    assert!(error(&["--profile", "strict"]).contains("known profiles: slop, architecture, all"));
+    assert!(error(&["--only", "tangel"]).contains("unknown rule `tangel`"));
+    assert!(error(&["--format", "xml"]).contains("unknown format `xml`"));
+    let (_, configuration) = parse(["--format".to_owned(), "sarif".to_owned()]).unwrap();
+    assert_eq!(configuration.format, Format::Sarif);
+    for flag in ["--profile", "--only", "--baseline", "--write-baseline", "--format", "architecture"] {
+        assert!(korsai::USAGE.contains(flag), "{flag}");
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_korsai")).arg("chekc").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("korsai: unknown command or path `chekc`"));
+}

@@ -1,25 +1,92 @@
+mod baseline;
 mod config;
 mod diagnostic;
 mod facts;
 mod graph;
 mod lints;
 mod output;
+mod rules;
+mod settings;
+mod suppress;
 pub mod wire;
 
-pub use config::{Configuration, Request, USAGE, parse};
-pub use diagnostic::{Diagnostic, Error, Lint, Location};
+use std::collections::BTreeSet;
 
-/// Analyzes the workspace at `configuration.root` via `rustc_driver` and runs every lint
-/// that is not ignored.
+pub use config::{Configuration, Format, Request, USAGE, parse};
+pub use diagnostic::{Diagnostic, Error, Lint, Location};
+pub use rules::Profile;
+
+/// The findings of one run, and what was hidden from them.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Findings to act on: selected, not excluded, suppressed or baselined.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Findings hidden by a `korsai: allow` comment with a reason.
+    pub suppressed: usize,
+    /// Findings hidden because the baseline records them.
+    pub baselined: usize,
+    /// Remarks that are not findings, such as unused suppressions.
+    pub notes: Vec<String>,
+}
+
+/// Analyzes the workspace at `configuration.root` via `rustc_driver` and returns the
+/// findings of the selected rules that are left to act on.
 ///
 /// # Errors
 ///
-/// Returns an error when Cargo or `korsai-driver` cannot analyze the workspace.
+/// Returns an error when korsai.toml or the baseline is invalid, or Cargo or
+/// `korsai-driver` cannot analyze the workspace.
 pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
+    check(configuration).map(|report| report.diagnostics)
+}
+
+/// Like [`run`], and also counts what suppressions and the baseline hid.
+///
+/// Rules come from `--only`, else `--profile`, else korsai.toml, else
+/// `configuration.default_profiles` (every rule when empty). Then findings under
+/// korsai.toml's `exclude_paths`, findings suppressed with a reason and findings
+/// in the baseline are dropped. `--write-baseline` records the findings left
+/// before the baseline step and then hides them all.
+///
+/// # Errors
+///
+/// Returns an error when korsai.toml or the baseline is invalid, the baseline
+/// cannot be written, or Cargo or `korsai-driver` cannot analyze the workspace.
+pub fn check(configuration: &Configuration) -> Result<Report, Error> {
+    let settings = settings::Settings::load(configuration)?;
+    let mut known = match &configuration.baseline {
+        Some(path) => baseline::read(path)?,
+        None => BTreeSet::new(),
+    };
     let program = facts::analyze(configuration)?;
     let mut diagnostics = lints::check(&program);
-    diagnostics.retain(|diagnostic| !configuration.ignored.contains(&diagnostic.lint));
-    Ok(diagnostics)
+    diagnostics.retain(|diagnostic| {
+        settings.selected().contains(&diagnostic.lint)
+            && !diagnostic
+                .location
+                .as_ref()
+                .is_some_and(|location| settings.excluded(&location.file))
+    });
+    let files: BTreeSet<String> = program
+        .files
+        .iter()
+        .filter(|file| !settings.excluded(&file.path))
+        .map(|file| file.path.clone())
+        .collect();
+    let outcome = suppress::apply(&settings.workspace, &files, settings.selected(), diagnostics);
+    let mut diagnostics = outcome.kept;
+    if let Some(path) = &configuration.write_baseline {
+        baseline::write(path, &diagnostics)?;
+        known.extend(diagnostics.iter().map(baseline::fingerprint));
+    }
+    let before = diagnostics.len();
+    diagnostics.retain(|diagnostic| !known.contains(&baseline::fingerprint(diagnostic)));
+    Ok(Report {
+        baselined: before - diagnostics.len(),
+        diagnostics,
+        suppressed: outcome.suppressed,
+        notes: outcome.notes,
+    })
 }
 
 /// Ensures the pinned nightly `rustc-dev` toolchain is installed via `rustup`
@@ -33,10 +100,10 @@ pub fn setup() -> Result<(), Error> {
 }
 
 #[must_use]
-pub fn render(configuration: &Configuration, diagnostics: &[Diagnostic]) -> String {
-    if configuration.json {
-        output::json(diagnostics)
-    } else {
-        output::text(diagnostics)
+pub fn render(configuration: &Configuration, report: &Report) -> String {
+    match configuration.format {
+        Format::Text => output::text(report),
+        Format::Json => output::json(report),
+        Format::Sarif => output::sarif(report),
     }
 }
