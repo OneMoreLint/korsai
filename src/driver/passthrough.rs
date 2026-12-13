@@ -296,7 +296,7 @@ impl<'tcx> Reader<'_, 'tcx> {
                     tail = peel_drop_temps(tail);
                     match tail.kind {
                         ExprKind::Call(callee, [inner]) if self.is_wrapping_ctor(callee) => {
-                            tail = inner
+                            tail = inner;
                         }
                         ExprKind::MethodCall(_, receiver, [], _)
                             if self.is_std_method(tail, &["into"]) =>
