@@ -1,8 +1,14 @@
-use rustc_attr_ir::lint::LintCheckKind;
+extern crate rustc_lint_defs;
+
 use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
-use rustc_hir::{Arm, Expr, ExprKind, MatchSource, Pat, PatKind, QPath, Stmt, StmtKind};
+use rustc_hir::{
+    Arm, Expr, ExprKind, Item, ItemKind, MatchSource, Node, Pat, PatKind, QPath, Stmt, StmtKind,
+};
+use rustc_lint_defs::Level;
+use rustc_lint_defs::builtin::DEAD_CODE;
+use rustc_middle::lint::LintLevelSource;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, sym};
 use rustc_structures::CrateType;
@@ -20,43 +26,75 @@ pub fn is_drop_impl(tcx: TyCtxt<'_>, impl_did: DefId) -> bool {
 }
 
 pub fn has_unjustified_allow_dead_code(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
-    let hir_id = tcx.local_def_id_to_hir_id(local_did);
-    let attrs = tcx.hir_attrs(hir_id);
-    if has_cfg_attr(attrs) {
-        return false;
-    }
-    attrs.iter().any(|attr| match attr {
-        Attribute::Parsed(AttributeKind::LintCheck(checks)) => checks.iter().any(|check| {
-            matches!(check.kind, LintCheckKind::Allow)
-                && check.reason.is_none()
-                && check.lint_name_normalized.tool.is_none()
-                && matches!(
-                    check.lint_name_normalized.name.as_str(),
-                    "dead_code" | "unused"
-                )
-        }),
-        _ => false,
-    })
+    dead_code_suppression(tcx, local_did) == DeadCodeSuppression::Bare
 }
 
 pub fn has_justified_allow_dead_code(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
+    dead_code_suppression(tcx, local_did) == DeadCodeSuppression::Justified
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeadCodeSuppression {
+    /// `dead_code` is not allowed here.
+    None,
+    /// A bare `#[allow(dead_code)]` / `#[expect(dead_code)]` (or `unused`, `warnings`) on the item
+    /// itself or on an enclosing impl, trait or type, with no reason.
+    Bare,
+    /// Allowed with a `reason`, through `cfg_attr(..)`, on a `#[cfg(..)]`-gated item, at module
+    /// or crate level, or on the command line.
+    Justified,
+}
+
+/// Classifies the effective `dead_code` level at an item, the way the compiler resolves it.
+fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCodeSuppression {
     let hir_id = tcx.local_def_id_to_hir_id(local_did);
-    let attrs = tcx.hir_attrs(hir_id);
-    let has_cfg = has_cfg_attr(attrs);
+    let spec = tcx.lint_level_spec_at_node(DEAD_CODE, hir_id);
+    if !matches!(spec.level(), Level::Allow | Level::Expect) {
+        return DeadCodeSuppression::None;
+    }
+    let (span, reason) = match spec.src {
+        LintLevelSource::Default => return DeadCodeSuppression::None,
+        LintLevelSource::CommandLine(..) => return DeadCodeSuppression::Justified,
+        LintLevelSource::Node { span, reason, .. } => (span, reason),
+    };
+    if reason.is_some() {
+        return DeadCodeSuppression::Justified;
+    }
+    let holder = std::iter::once(hir_id)
+        .chain(tcx.hir_parent_id_iter(hir_id))
+        .find(|&id| declares_lint_at(tcx.hir_attrs(id), span));
+    let Some(holder) = holder else {
+        // The level comes from an attribute we cannot place (e.g. one a macro wrote).
+        return DeadCodeSuppression::Justified;
+    };
+    let attrs = tcx.hir_attrs(holder);
+    let module_level = matches!(
+        tcx.hir_node(holder),
+        Node::Crate(_) | Node::Item(Item { kind: ItemKind::Mod(..), .. })
+    );
+    let from_cfg_attr = attrs.iter().any(|attr| match attr {
+        Attribute::Parsed(AttributeKind::CfgAttrTrace(traces)) => {
+            traces.iter().any(|(_, trace)| trace.contains(span))
+        }
+        _ => false,
+    });
+    if module_level || from_cfg_attr || (holder == hir_id && has_cfg_attr(attrs)) {
+        DeadCodeSuppression::Justified
+    } else {
+        DeadCodeSuppression::Bare
+    }
+}
+
+fn declares_lint_at(attrs: &[Attribute], span: Span) -> bool {
     attrs.iter().any(|attr| match attr {
-        Attribute::Parsed(AttributeKind::LintCheck(checks)) => checks.iter().any(|check| {
-            matches!(check.kind, LintCheckKind::Allow)
-                && check.lint_name_normalized.tool.is_none()
-                && matches!(
-                    check.lint_name_normalized.name.as_str(),
-                    "dead_code" | "unused"
-                )
-                && (check.reason.is_some() || has_cfg)
-        }),
+        Attribute::Parsed(AttributeKind::LintCheck(checks)) => {
+            checks.iter().any(|check| check.lint_span == span)
+        }
         _ => false,
     })
 }
 
+/// Whether the item is gated by `#[cfg(..)]`.
 fn has_cfg_attr(attrs: &[Attribute]) -> bool {
     attrs
         .iter()

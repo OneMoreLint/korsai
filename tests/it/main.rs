@@ -887,3 +887,29 @@ mod tests {
         BTreeSet::from(["time-in-test clean::tests::sleep_with_system_time_still_reports".to_owned()])
     );
 }
+
+#[test]
+fn ident_dead_code_suppression_follows_lint_levels() {
+    let configuration = Configuration {
+        root: workspace("ident_dead_code", None),
+        ..Configuration::default()
+    };
+    let found: BTreeSet<(String, bool)> = run(&configuration)
+        .unwrap()
+        .into_iter()
+        .map(|diagnostic| {
+            let suppressed = diagnostic.message.contains("suppressed with `#[allow(dead_code)]`");
+            (format!("{} {}", diagnostic.lint.name(), diagnostic.key), suppressed)
+        })
+        .collect();
+    let expected: BTreeSet<(String, bool)> = [
+        ("unwired-code deadcode::Engine::idle", true),
+        ("unwired-code deadcode::bare_allow", true),
+        ("unwired-code deadcode::bare_expect", true),
+        ("unwired-code deadcode::plain_dead", false),
+    ]
+    .into_iter()
+    .map(|(key, suppressed)| (key.to_owned(), suppressed))
+    .collect();
+    assert_eq!(found, expected);
+}
