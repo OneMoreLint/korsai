@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
 ### Changed
 
 - `single-instantiation-generic` names the other types that test code fills the parameter with (`tests also use: ...` with the first place of each). The fix then says that those tests must use the production type or a fixture built from it, and `legit if` names the crate's one empty host for a kernel trait. The reported items do not change. The facts format changed (`WIRE_VERSION` 17).
@@ -192,7 +194,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.5.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/OneMoreLint/korsai/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/OneMoreLint/korsai/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/OneMoreLint/korsai/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OneMoreLint/korsai/compare/v0.2.0...v0.3.0
