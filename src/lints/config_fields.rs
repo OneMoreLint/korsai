@@ -62,11 +62,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             message: format!(
                 "config field `{field}` is accepted through {source} but read only by derived impls"
             ),
-            location: Some(Location {
-                file,
-                line: raw.line,
-                column: raw.column,
-            }),
+            location: Some(Location::at(file, raw.line, raw.column)),
             evidence,
             fix: format!(
                 "read `{field}` where the setting should take effect, or delete the field and its documentation"

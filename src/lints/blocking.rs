@@ -161,7 +161,12 @@ fn report_direct(
         .map(|entry| Site {
             line: entry.line,
             column: entry.column,
+            end: entry.end,
             label: entry.call.as_str(),
+            here: format!(
+                "`{}` holds the executor thread until it returns, so other tasks on it wait",
+                entry.call
+            ),
         })
         .collect();
     let mut summary = summarize_sites(path, sites, "more call");
@@ -200,11 +205,11 @@ fn report_transitive(
         .join(" -> ");
     let mut evidence = vec![format!("call chain: {chain_str}")];
     for entry in sorted_calls.iter().take(HELD_IN_MIND) {
-        let loc = Location {
-            file: program.file(entry.file).path.clone(),
-            line: entry.line,
-            column: entry.column,
-        };
+        let loc = Location::at(
+            program.file(entry.file).path.clone(),
+            entry.line,
+            entry.column,
+        );
         evidence.push(format!("{}: `{}`", clickable(&loc), entry.call));
     }
     let mut unique_calls: Vec<String> = sorted_calls

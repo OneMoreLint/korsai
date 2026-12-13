@@ -52,11 +52,7 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
                 attr.lint,
                 counted(names.len(), "unreferenced item")
             ),
-            location: attr.file.clone().map(|file| Location {
-                file,
-                line: attr.line,
-                column: attr.column,
-            }),
+            location: attr.file.clone().map(|file| Location::at(file, attr.line, attr.column)),
             evidence,
             fix: format!(
                 "delete the unused items that `#![allow({0})]` hides, or move the allow onto the items that need it",

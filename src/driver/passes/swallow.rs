@@ -23,8 +23,9 @@ use rustc_trait_selection::infer::InferCtxtExt;
 use korsai::wire::{CrateFacts, RawLogSwallow, RawSourceErasure};
 
 use crate::errors;
-use crate::files::span_location;
+use crate::files::{span_end, span_location};
 use crate::keys::KeyBuilder;
+use crate::types;
 
 /// Fills `facts.log_swallows` and `facts.source_erasures` for the crate being compiled.
 pub fn extract<'tcx>(
@@ -741,15 +742,18 @@ impl<'tcx> Finder<'_, 'tcx> {
         else {
             return;
         };
+        let (end_line, end_column) = span_end(self.tcx, swallow.site.span);
         let body_owner = self.tcx.hir_enclosing_body_owner(swallow.site.hir_id);
         self.facts.log_swallows.push(RawLogSwallow {
             file,
             line,
             column,
+            end_line,
+            end_column,
             module: self.keys.module_path(owner.to_def_id()),
             holder: self.keys.holder(owner.to_def_id()),
             shape: swallow.shape.to_owned(),
-            error: type_text(self.tcx, swallow.err_ty),
+            error: types::path_text(self.tcx, swallow.err_ty),
             call: called(self.tcx, self.typeck, swallow.call),
             logger: swallow.logger.to_owned(),
             outcome,
@@ -980,16 +984,19 @@ impl<'tcx> Finder<'_, 'tcx> {
         let (Some(file), line, column) = span_location(tcx, self.ws_root, conversion.site) else {
             return;
         };
+        let (end_line, end_column) = span_end(tcx, conversion.site);
         let owner = owner.to_def_id();
         self.facts.source_erasures.push(RawSourceErasure {
             file,
             line,
             column,
+            end_line,
+            end_column,
             module: self.keys.module_path(owner),
             holder: self.keys.holder(owner),
-            error: type_text(tcx, source),
+            error: types::path_text(tcx, source),
             call: called(tcx, self.typeck, conversion.call),
-            target: type_text(tcx, target),
+            target: types::path_text(tcx, target),
             via,
             holds,
             shape: conversion.shape.to_owned(),
@@ -1275,8 +1282,12 @@ impl<'tcx> Finder<'_, 'tcx> {
         let name = with_no_trimmed_paths!(tcx.def_path_str(adt.did()));
         if adt.is_box() {
             let inner = args.type_at(0);
-            return matches!(inner.kind(), ty::Dynamic(..))
-                .then(|| format!("`{}` can hold the error itself", type_text(tcx, target)));
+            return matches!(inner.kind(), ty::Dynamic(..)).then(|| {
+                format!(
+                    "`{}` can hold the error itself",
+                    types::path_text(tcx, target)
+                )
+            });
         }
         if is_anyhow_like(tcx, adt.did()) {
             return Some(format!(
@@ -1311,7 +1322,7 @@ impl<'tcx> Finder<'_, 'tcx> {
                     };
                     return Some(format!(
                         "`{owner}` holds a `{}`{held}, so `{name}` can carry a source",
-                        type_text(tcx, field_ty)
+                        types::path_text(tcx, field_ty)
                     ));
                 }
             }
@@ -1850,18 +1861,11 @@ fn called<'tcx>(
     if let Some(self_ty) = inherent_impl_self_ty(tcx, did) {
         return Some(format!(
             "{}::{}",
-            type_text(tcx, self_ty),
+            types::path_text(tcx, self_ty),
             tcx.item_name(did)
         ));
     }
     Some(with_no_trimmed_paths!(tcx.def_path_str(did)))
-}
-
-fn type_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
-    with_no_trimmed_paths!(match ty.kind() {
-        ty::Adt(adt, _) if !adt.is_box() => tcx.def_path_str(adt.did()),
-        _ => ty.to_string(),
-    })
 }
 
 /// The source of `span` on one line, shortened; `..` when the source is not available (a

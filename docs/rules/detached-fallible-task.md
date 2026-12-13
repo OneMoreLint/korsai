@@ -55,7 +55,7 @@ error[detached-fallible-task]: `tokio::spawn` in `task_detached::statement_spawn
   --> src/main.rs:43:5
    |
 43 |     tokio::spawn(async move {
-   |     ^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
    = evidence: the task returns `Result<(), SyncError>`, and its handle is dropped at the end of its statement
    = fix: keep the handle from `tokio::spawn` and `.await` it (a `JoinSet` holds many), or handle the error inside the task so it returns `()`
    = legit if: the task never returns an `Err` in practice, for example a loop that runs until the process exits, so its `Result<(), SyncError>` holds nothing to see; then add `// korsai-ignore[detached-fallible-task]: <reason>`

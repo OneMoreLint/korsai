@@ -134,11 +134,7 @@ fn directives(file: &str, text: &str) -> Vec<Directive> {
             continue;
         };
         found.push(Directive {
-            at: Location {
-                file: file.to_owned(),
-                line,
-                column: comment.column,
-            },
+            at: Location::at(file.to_owned(), line, comment.column),
             form,
             rules,
             has_reason,

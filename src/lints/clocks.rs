@@ -34,7 +34,19 @@ fn report(
         .map(|clock| Site {
             line: clock.line,
             column: clock.column,
+            end: clock.end,
             label: clock.call,
+            here: if clock.call.ends_with("::now") {
+                format!(
+                    "`{}` reads the system clock, so what the test sees depends on how fast it runs",
+                    clock.call
+                )
+            } else {
+                format!(
+                    "`{}` waits in real time, so the test takes that long and races what it waits for",
+                    clock.call
+                )
+            },
         })
         .collect();
     let summary = summarize_sites(path, sites, "more call");

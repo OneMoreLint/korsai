@@ -19,8 +19,8 @@ warning[field-leak]: `RunQueue::items` is known outside `RunQueue`: 2 places in 
    |
  7 |     queue.items.push(task);
    |           ^^^^^
-   = evidence: src/sched/policy.rs:7:11: `runqueue::sched::policy::admit`
-   = evidence: src/sched/policy.rs:12:22: `runqueue::sched::policy::next`
+   = evidence: used here by `runqueue::sched::policy::admit`
+   = evidence: src/sched/policy.rs:12:22: used by `runqueue::sched::policy::next`
    = evidence: also known outside: head
    = evidence: kept: limit
    = fix: make `RunQueue::items` private and move the code in `runqueue::sched::policy::admit`, `runqueue::sched::policy::next` that uses it into methods of `RunQueue`

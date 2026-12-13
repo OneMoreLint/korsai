@@ -6,17 +6,27 @@ pub struct Location {
     pub line: u32,
     /// 1-based character column.
     pub column: u32,
+    /// Where the code the finding is about ends: its last line and the column after it.
+    /// `None` for findings about a name, which the output measures from the source.
+    pub end: Option<(u32, u32)>,
 }
 
 impl Location {
+    /// A finding about the name at `line` and `column`; the output measures where it ends.
+    #[must_use]
+    pub fn at(file: String, line: u32, column: u32) -> Location {
+        Location {
+            file,
+            line,
+            column,
+            end: None,
+        }
+    }
+
     /// The start of `file`, for findings about a whole file.
     #[must_use]
     pub fn file_start(file: String) -> Location {
-        Location {
-            file,
-            line: 1,
-            column: 1,
-        }
+        Location::at(file, 1, 1)
     }
 }
 

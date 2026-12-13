@@ -28,8 +28,8 @@ error[silent-error]: `col_locations::arm_dropped` silently discards errors: `Err
   --> src/lib.rs:28:9
    |
 28 |         Err(_) => return Default::default(),
-   |         ^^^
-   = evidence: src/lib.rs:28:9: `Err(_) => return Default::default()`
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = evidence: `Err(_) => return Default::default()` drops a `FetchError` without returning, logging or explaining it
    = fix: in `col_locations::arm_dropped`, replace `Err(_) => return Default::default()` with `?` or real handling; where dropping an error is right, say why in a comment on that line
    = legit if: every error dropped here cannot happen or does not matter, such as best-effort cleanup; then add `// korsai-ignore[silent-error]: <reason>`
 ```

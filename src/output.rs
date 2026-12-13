@@ -401,8 +401,12 @@ impl<'a> Sources<'a> {
             .nth(usize::try_from(at.line.checked_sub(1)?).ok()?)
     }
 
-    /// Where the token at `at` ends: the column after it, on the same line.
+    /// Where the code at `at` ends: as the driver measured it, or else the column after the
+    /// token there, on the same line.
     fn end(&mut self, at: &Location) -> (u32, u32) {
+        if let Some(end) = at.end {
+            return end;
+        }
         let width = self.line(at).map_or(1, |line| token_width(line, at.column));
         (
             at.line,
@@ -421,9 +425,18 @@ impl<'a> Sources<'a> {
         }
     }
 
+    /// The line at `at`, underlined to the end of the code or, when that is on a later line,
+    /// to the end of this one.
     fn snippet(&mut self, at: &Location) -> Option<Snippet> {
-        let (_, end_column) = self.end(at);
-        extract_snippet(self.line(at)?, at.column, end_column)
+        let (end_line, end_column) = self.end(at);
+        let line = self.line(at)?;
+        let end_column = if end_line == at.line {
+            end_column
+        } else {
+            let width = line.trim_end().chars().count() + 1;
+            u32::try_from(width).unwrap_or(u32::MAX)
+        };
+        extract_snippet(line, at.column, end_column)
     }
 }
 

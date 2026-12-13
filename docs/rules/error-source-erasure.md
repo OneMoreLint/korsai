@@ -52,7 +52,7 @@ error[error-source-erasure]: `erasure_map_err::read_to_string_lossy` turns the `
   --> src/lib.rs:62:5
    |
 62 |     fs::read_to_string(path).map_err(|e| AppError::Parse(e.to_string()))
-   |     ^^^^^^^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = evidence: `map_err` only uses the error through `to_string()` to build the `AppError`
    = evidence: `AppError::Io` holds a `std::io::Error`, so `AppError` can carry a source
    = fix: in `map_err`, keep the `std::io::Error` from `std::fs::read_to_string` as the source of the `AppError`: `AppError::Io` holds a `std::io::Error`, so `AppError` can carry a source

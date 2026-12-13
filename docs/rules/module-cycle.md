@@ -21,7 +21,7 @@ warning[module-cycle]: 2 modules in `net` use each other in a circle
 10 |         (backlog <= BACKLOG_MOST).then_some(Stream {
    |                     ^^^^^^^^^^^^
    = evidence: members: kinds, socket
-   = evidence: src/kinds.rs:10:21: `kinds` uses `socket` by 1 item: BACKLOG_MOST
+   = evidence: `kinds` uses `socket` by 1 item: BACKLOG_MOST
    = evidence: src/socket.rs:6:5: `socket` uses `kinds` by 1 item: Stream::new
    = evidence: circle: kinds -> socket, socket -> kinds
    = fix: cut the circle where it is thinnest: `kinds` uses `socket` only through `BACKLOG_MOST`, so move that into a module both can use, or merge the modules

@@ -65,11 +65,9 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
             continue;
         }
         let name = item_display(program, info.item);
-        let location = info.file.map(|f| Location {
-            file: program.file(f).path.clone(),
-            line: info.line,
-            column: info.column,
-        });
+        let location = info
+            .file
+            .map(|f| Location::at(program.file(f).path.clone(), info.line, info.column));
         let (message, evidence, fix, legit_if) = advice(&name, trait_stats);
         diagnostics.push(Diagnostic {
             lint: Lint::SingleImplTrait,

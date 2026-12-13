@@ -26,8 +26,8 @@ error[time-in-test]: `clock::waits` uses the real clock: `std::thread::sleep`, `
   --> tests/waits.rs:6:17
    |
  6 |     let start = Instant::now();
-   |                 ^^^^^^^^^^^^
-   = evidence: tests/waits.rs:6:17: `std::time::Instant::now`
+   |                 ^^^^^^^^^^^^^^
+   = evidence: `std::time::Instant::now` reads the system clock, so what the test sees depends on how fast it runs
    = evidence: tests/waits.rs:7:5: `std::thread::sleep`
    = evidence: tests/waits.rs:8:5: `std::thread::sleep`
    = fix: in `clock::waits`, wait for the event the test needs (a channel, `tokio::sync::Notify`) instead of sleeping, or pause Tokio's clock with `#[tokio::test(start_paused = true)]`; give the code under test a clock the test controls instead of reading the system clock

@@ -1,4 +1,5 @@
 use rustc_hir::Mutability;
+use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 
 use korsai::wire::WireShape;
@@ -178,6 +179,15 @@ pub fn parts(ty: Ty<'_>) -> Vec<Ty<'_>> {
         }
     }
     collected
+}
+
+/// A type as an error message names it: a struct or enum by its full path without generic
+/// arguments (`std::io::Error`), anything else as rustc prints it.
+pub fn path_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
+    with_no_trimmed_paths!(match ty.kind() {
+        ty::Adt(adt, _) if !adt.is_box() => tcx.def_path_str(adt.did()),
+        _ => ty.to_string(),
+    })
 }
 
 pub fn text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {

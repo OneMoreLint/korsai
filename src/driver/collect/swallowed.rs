@@ -5,8 +5,13 @@ use rustc_span::Span;
 
 use korsai::wire::{CrateFacts, RawSwallowedError};
 
-use crate::errors;
+use crate::errors::{self, Discard};
+use crate::files::one_line;
+use crate::types;
 use crate::walk::{Collector, Cx};
+
+/// How much of a discard the finding quotes.
+const QUOTED: usize = 60;
 
 #[derive(Default)]
 pub struct SwallowedErrors {
@@ -24,17 +29,27 @@ impl SwallowedErrors {
             && !cx.sites.written_by_another_package(span)
     }
 
-    fn record(&mut self, cx: &mut Cx<'_, '_>, span: Span, kind: &'static str) {
-        let Some(site) = cx.position(span) else {
+    /// A discard reported at `at` (underlined from there to its end) that reads as `code`.
+    fn record<'tcx>(
+        &mut self,
+        cx: &mut Cx<'_, 'tcx>,
+        at: Span,
+        code: Span,
+        (kind, error): Discard<'tcx>,
+    ) {
+        let Some(site) = cx.position(at) else {
             return;
         };
         self.swallowed.push(RawSwallowedError {
             file: site.file,
             line: site.line,
             column: site.column,
+            end_line: site.end_line,
+            end_column: site.end_column,
             module: cx.scope.module(),
             holder: cx.scope.holder(),
-            kind: kind.to_owned(),
+            code: one_line(cx.tcx, code, QUOTED).unwrap_or_else(|| kind.to_owned()),
+            error: types::path_text(cx.tcx, error),
             in_test: cx.scope.test,
         });
     }
@@ -44,35 +59,59 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
     fn stmt(&mut self, cx: &mut Cx<'_, 'tcx>, stmt: &'tcx hir::Stmt<'tcx>) {
         if Self::judged(cx, stmt.span)
             && let Some(typeck) = cx.scope.typeck_of(stmt.hir_id)
-            && let Some(kind) = errors::check_stmt(cx.tcx, typeck, stmt)
+            && let Some(discard) = errors::check_stmt(cx.tcx, typeck, stmt)
         {
-            // `fallible().ok();` is reported at the `.ok()` that discards the error.
-            let span = match stmt.kind {
-                StmtKind::Semi(Expr {
-                    kind: ExprKind::MethodCall(_, _, [], method),
-                    ..
-                }) => *method,
-                _ => stmt.span,
+            // `fallible().ok();` is reported at the `.ok()` that discards the error; a `let`
+            // reads up to its value, without the `;`.
+            let (at, code) = match stmt.kind {
+                StmtKind::Semi(
+                    expr @ Expr {
+                        kind: ExprKind::MethodCall(_, _, [], method),
+                        ..
+                    },
+                ) => (method.with_hi(expr.span.hi()), expr.span),
+                StmtKind::Semi(expr) => (expr.span, expr.span),
+                StmtKind::Let(hir::LetStmt {
+                    init: Some(init), ..
+                }) => {
+                    let span = stmt.span.with_hi(init.span.source_callsite().hi());
+                    (span, span)
+                }
+                _ => (stmt.span, stmt.span),
             };
-            self.record(cx, span, kind);
+            self.record(cx, at, code, discard);
         }
     }
 
     fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
         if Self::judged(cx, expr.span)
             && let Some(typeck) = cx.scope.typeck_of(expr.hir_id)
-            && let Some(kind) = errors::check_expr(cx.tcx, typeck, expr)
+            && let Some(discard) = errors::check_expr(cx.tcx, typeck, expr)
         {
-            // At the `unwrap_or*` call, or at the arm that drops the error.
-            let span = match expr.kind {
-                ExprKind::MethodCall(.., method) => method,
-                ExprKind::Match(_, arms, MatchSource::Normal) => arms
-                    .iter()
-                    .find(|arm| errors::silent_err_arm(cx.tcx, arm).is_some())
-                    .map_or(expr.span, |arm| arm.span),
-                _ => expr.span,
+            // From the `unwrap_or*` call to its end, the arm that drops the error, or the
+            // `if let Ok(..) = fallible()` head.
+            let (at, code) = match expr.kind {
+                ExprKind::MethodCall(.., method) => (method.with_hi(expr.span.hi()), expr.span),
+                ExprKind::Match(_, arms, MatchSource::Normal) => {
+                    let arm = arms
+                        .iter()
+                        .find(|arm| errors::silent_err_arm(cx.tcx, arm).is_some())
+                        .map_or(expr.span, |arm| arm.span);
+                    (arm, arm)
+                }
+                ExprKind::If(
+                    Expr {
+                        kind: ExprKind::Let(head),
+                        ..
+                    },
+                    ..,
+                ) => {
+                    let span = expr.span.with_hi(head.init.span.source_callsite().hi());
+                    (span, span)
+                }
+                _ => (expr.span, expr.span),
             };
-            self.record(cx, span, kind);
+            self.record(cx, at, code, discard);
         }
     }
 

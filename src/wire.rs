@@ -126,7 +126,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 3;
+pub const WIRE_VERSION: u32 = 4;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -338,6 +338,9 @@ pub struct RawClock {
     pub line: u32,
     /// 1-based character column of `line`.
     pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end_line: u32,
+    pub end_column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
     pub call: String,
@@ -350,9 +353,15 @@ pub struct RawSwallowedError {
     pub line: u32,
     /// 1-based character column of `line`.
     pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end_line: u32,
+    pub end_column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
-    pub kind: String,
+    /// The discard as written, on one line (`let _pending = fallible()`).
+    pub code: String,
+    /// The discarded error type, by path (`std::io::Error`).
+    pub error: String,
     pub in_test: bool,
 }
 
@@ -362,6 +371,9 @@ pub struct RawBlockingCall {
     pub line: u32,
     /// 1-based character column of `line`.
     pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end_line: u32,
+    pub end_column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
     pub call: String,
@@ -397,6 +409,9 @@ pub struct RawLogSwallow {
     pub file: String,
     pub line: u32,
     pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end_line: u32,
+    pub end_column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
     /// `match arm`, `if let Err`, `unwrap_or_else(|e| ..)`, ...
@@ -420,6 +435,9 @@ pub struct RawSourceErasure {
     pub file: String,
     pub line: u32,
     pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end_line: u32,
+    pub end_column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
     /// The error type converted, by path.
@@ -463,6 +481,9 @@ pub struct RawDetachedTask {
     pub file: String,
     pub line: u32,
     pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end_line: u32,
+    pub end_column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
     /// The resolved spawner, `tokio::spawn` or `std::thread::spawn`.

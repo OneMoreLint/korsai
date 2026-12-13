@@ -16,6 +16,9 @@ pub struct Site {
     pub file: String,
     pub line: u32,
     pub column: u32,
+    /// The last line and the column after the last character.
+    pub end_line: u32,
+    pub end_column: u32,
 }
 
 /// Turns spans into workspace locations, and records the workspace files that facts point into
@@ -71,6 +74,7 @@ impl<'tcx> Sites<'tcx> {
             span.source_callsite()
         };
         let loc = source_map.lookup_char_pos(effective.lo());
+        let end = source_map.lookup_char_pos(effective.hi());
         let abs = self.cached_file_path(&loc.file)?;
         let rel = relative_path(&self.ws_root, &abs)?;
         if !self.known.contains(&rel) {
@@ -88,6 +92,8 @@ impl<'tcx> Sites<'tcx> {
             file: rel,
             line: one_based(loc.line),
             column: one_based(loc.col_display + 1),
+            end_line: one_based(end.line),
+            end_column: one_based(end.col_display + 1),
         })
     }
 

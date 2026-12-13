@@ -123,6 +123,8 @@ pub struct ClockUse {
     pub file: FileId,
     pub line: u32,
     pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
     pub holder: Option<ItemId>,
     pub call: &'static str,
 }
@@ -132,8 +134,13 @@ pub struct SwallowedError {
     pub file: FileId,
     pub line: u32,
     pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
     pub holder: Option<ItemId>,
-    pub kind: String,
+    /// The discard as written, on one line (`let _pending = fallible()`).
+    pub code: String,
+    /// The discarded error type, by path.
+    pub error: String,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +148,8 @@ pub struct BlockingCall {
     pub file: FileId,
     pub line: u32,
     pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
     pub holder: Option<ItemId>,
     pub call: String,
     pub in_async: bool,
@@ -187,6 +196,8 @@ pub struct LogSwallow {
     pub file: FileId,
     pub line: u32,
     pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
     pub holder: Option<ItemId>,
     pub shape: String,
     pub error: String,
@@ -203,6 +214,8 @@ pub struct SourceErasure {
     pub file: FileId,
     pub line: u32,
     pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
     pub holder: Option<ItemId>,
     pub error: String,
     pub call: Option<String>,
@@ -219,6 +232,8 @@ pub struct DetachedTask {
     pub file: FileId,
     pub line: u32,
     pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
     pub holder: Option<ItemId>,
     pub spawner: String,
     pub output: String,

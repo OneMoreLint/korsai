@@ -42,14 +42,18 @@ impl Tie {
         self.written
             .values()
             .min()
-            .map(|(file, line, column)| Location {
-                file: file.clone(),
-                line: *line,
-                column: *column,
-            })
+            .map(|(file, line, column)| Location::at(file.clone(), *line, *column))
     }
 
-    fn note(&self, program: &Program, verb: &str, (from, to): &(String, String)) -> String {
+    /// The tie in words, with where it is written unless it is `here`, at the finding's
+    /// location.
+    fn note(
+        &self,
+        program: &Program,
+        verb: &str,
+        (from, to): &(String, String),
+        here: bool,
+    ) -> String {
         let site = self.site();
         let firsts: BTreeSet<&(String, u32, u32)> = self.written.values().collect();
         let elsewhere: Vec<String> = firsts
@@ -67,6 +71,7 @@ impl Tie {
         };
         let at = site
             .as_ref()
+            .filter(|_| !here)
             .map_or_else(String::new, |site| format!("{}: ", clickable(site)));
         format!(
             "{at}`{from}` {verb} `{to}` by {}: {}{also}",
@@ -98,10 +103,12 @@ pub fn circle_report(
     mut ties: Vec<((String, String), &Tie)>,
 ) -> Circle {
     ties.sort_by(|(a, tie_a), (b, tie_b)| (tie_a.cost(), a).cmp(&(tie_b.cost(), b)));
+    // The first tie is the thinnest and the finding's location.
     let mut notes: Vec<String> = ties
         .iter()
         .take(HELD_IN_MIND)
-        .map(|(names, tie)| tie.note(program, verb, names))
+        .enumerate()
+        .map(|(index, (names, tie))| tie.note(program, verb, names, index == 0))
         .collect();
     if ties.len() > HELD_IN_MIND {
         notes.push(format!(
@@ -203,17 +210,18 @@ pub fn clickable(location: &Location) -> String {
 
 pub fn item_location(program: &Program, id: ItemId) -> Option<Location> {
     let item = program.item(id);
-    item.file.map(|f| Location {
-        file: program.file(f).path.clone(),
-        line: item.line,
-        column: item.column,
-    })
+    item.file
+        .map(|f| Location::at(program.file(f).path.clone(), item.line, item.column))
 }
 
 pub struct Site<'a> {
     pub line: u32,
     pub column: u32,
+    pub end: (u32, u32),
+    /// The code at the site, as the message lists it.
     pub label: &'a str,
+    /// The evidence for the site the finding points at, which needs no location of its own.
+    pub here: String,
 }
 
 pub struct SiteSummary {
@@ -222,12 +230,21 @@ pub struct SiteSummary {
     pub notes: Vec<String>,
 }
 
+/// The finding's location is the first site; its evidence is that site's `here`, then the
+/// other sites by location.
 pub fn summarize_sites(path: &str, mut sites: Vec<Site<'_>>, more_noun: &str) -> SiteSummary {
-    sites.sort_by_key(|site| (site.line, site.column, site.label));
+    sites.sort_by(|a, b| (a.line, a.column, a.label).cmp(&(b.line, b.column, b.label)));
     let mut notes: Vec<String> = sites
         .iter()
         .take(HELD_IN_MIND)
-        .map(|site| format!("{path}:{}:{}: `{}`", site.line, site.column, site.label))
+        .enumerate()
+        .map(|(index, site)| {
+            if index == 0 {
+                site.here.clone()
+            } else {
+                format!("{path}:{}:{}: `{}`", site.line, site.column, site.label)
+            }
+        })
         .collect();
     if sites.len() > HELD_IN_MIND {
         notes.push(format!(
@@ -252,6 +269,7 @@ pub fn summarize_sites(path: &str, mut sites: Vec<Site<'_>>, more_noun: &str) ->
         file: path.to_owned(),
         line: site.line,
         column: site.column,
+        end: Some(site.end),
     });
     SiteSummary {
         location,

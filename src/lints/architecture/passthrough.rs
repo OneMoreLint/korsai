@@ -120,11 +120,9 @@ fn is_facade(program: &Program, forwarders: &[&RawLayerFn]) -> bool {
 fn location(program: &Program, layer: &WireLayer, functions: &[&RawLayerFn]) -> Option<Location> {
     let defined = match layer {
         WireLayer::Type(key) => program.layer_types.get(key).and_then(|own| {
-            own.file.clone().map(|file| Location {
-                file,
-                line: own.line,
-                column: own.column,
-            })
+            own.file
+                .clone()
+                .map(|file| Location::at(file, own.line, own.column))
         }),
         WireLayer::Module { .. } => program
             .layer_modules
@@ -134,11 +132,10 @@ fn location(program: &Program, layer: &WireLayer, functions: &[&RawLayerFn]) -> 
     };
     defined.or_else(|| {
         functions.iter().find_map(|function| {
-            function.file.clone().map(|file| Location {
-                file,
-                line: function.line,
-                column: function.column,
-            })
+            function
+                .file
+                .clone()
+                .map(|file| Location::at(file, function.line, function.column))
         })
     })
 }

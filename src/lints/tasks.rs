@@ -58,6 +58,7 @@ fn report(program: &Program, task: &DetachedTask) -> Diagnostic {
             file: path.clone(),
             line: task.line,
             column: task.column,
+            end: Some(task.end),
         }),
         evidence,
         fix,

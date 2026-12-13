@@ -47,7 +47,12 @@ fn report_silent(
         .map(|entry| Site {
             line: entry.line,
             column: entry.column,
-            label: entry.kind.as_str(),
+            end: entry.end,
+            label: entry.code.as_str(),
+            here: format!(
+                "`{}` drops a `{}` without returning, logging or explaining it",
+                entry.code, entry.error
+            ),
         })
         .collect();
     let summary = summarize_sites(path, sites, "more site");

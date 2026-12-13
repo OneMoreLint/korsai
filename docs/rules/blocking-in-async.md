@@ -26,8 +26,8 @@ error[blocking-in-async]: `prec_async::boxed_direct` runs on the async executor 
   --> src/main.rs:14:27
    |
 14 |     Box::pin(async move { std::fs::read_to_string(&p).map(|s| s.len()).unwrap_or(0) })
-   |                           ^^^^^^^^^^^^^^^^^^^^^^^
-   = evidence: src/main.rs:14:27: `std::fs::read_to_string`
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = evidence: `std::fs::read_to_string` holds the executor thread until it returns, so other tasks on it wait
    = fix: in `prec_async::boxed_direct`, use the async versions (`std::fs::read_to_string` → `tokio::fs::read_to_string`) or move the blocking calls into `tokio::task::spawn_blocking`
    = legit if: the calls cannot block for long, such as reading a small local file, or this code runs on a thread set aside for blocking work; then add `// korsai-ignore[blocking-in-async]: <reason>`
 ```

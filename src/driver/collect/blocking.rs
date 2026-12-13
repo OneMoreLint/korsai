@@ -28,13 +28,16 @@ impl<'tcx> Collector<'tcx> for BlockingCalls {
         else {
             return;
         };
-        let Some(site) = cx.position(call.span) else {
+        // From the callee to the closing parenthesis.
+        let Some(site) = cx.position(call.span.to(call.expr.span)) else {
             return;
         };
         self.calls.push(RawBlockingCall {
             file: site.file,
             line: site.line,
             column: site.column,
+            end_line: site.end_line,
+            end_column: site.end_column,
             module: scope.module(),
             holder: scope.holder(),
             call: name,

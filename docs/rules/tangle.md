@@ -21,7 +21,7 @@ warning[tangle]: 2 things know each other in a circle, across 2 modules
    |                ^^^
    = evidence: members: boot::kernel::tasks::Tasks, boot::kernel::timers::Timers
    = evidence: written in: boot::kernel::tasks, boot::kernel::timers
-   = evidence: src/kernel/tasks.rs:19:16: `boot::kernel::tasks::Tasks` knows `boot::kernel::timers::Timers` by 1 item: Timers::arm
+   = evidence: `boot::kernel::tasks::Tasks` knows `boot::kernel::timers::Timers` by 1 item: Timers::arm
    = evidence: src/kernel/timers.rs:19:23: `boot::kernel::timers::Timers` knows `boot::kernel::tasks::Tasks` by 1 item: Tasks::wake
    = evidence: circle: boot::kernel::tasks::Tasks -> boot::kernel::timers::Timers, boot::kernel::timers::Timers -> boot::kernel::tasks::Tasks
    = fix: cut the circle where it is thinnest: `boot::kernel::tasks::Tasks` knows `boot::kernel::timers::Timers` only through `Timers::arm`, so move that, or invert the dependency behind a trait or a callback

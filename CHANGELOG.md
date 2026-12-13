@@ -14,6 +14,13 @@ All notable changes to `korsai` are documented here. The format follows
 - Rule options in `korsai.toml` under `[rules.<name>]`, checked like every other key. `enabled` is now optional there, so a table can set options without changing the selection. The first option is `single-impl-trait`'s `count_test_impls` (default `true`); `false` counts only production implementations, so a trait with one production implementation and a test double is reported too.
 - `--color auto|always|never` colors text output with tsuka's palette. `auto`, the default, colors only when standard output is a terminal and `NO_COLOR` is unset or empty; plain output is unchanged.
 
+### Changed
+
+- `silent-error` quotes the discard as written (`let _pending = fallible()`, `fetch().ok()`, `Err(_) => return Ok(0)`) instead of a template (`let _x = <Result>`), and its evidence names the error type it drops.
+- Carets underline the whole construct a finding is about: the discard, the call with its arguments, the `match` arm, the `match` or `if let` head, the spawn call or the conversion, to the end of its first line. They used to stop after the first word. JSON `end_line`/`end_column` and SARIF `endLine`/`endColumn` follow; findings about a name still underline the name.
+- Evidence no longer repeats the location in `-->`: the site there gets a sentence of its own (`` `std::fs::read` holds the executor thread until it returns ``), and only other sites keep their locations.
+- Fingerprints and the JSON shape are unchanged. The facts format is at version 4, so the first run after updating rebuilds the facts cache.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

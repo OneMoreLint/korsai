@@ -196,16 +196,17 @@ fn diagnostic(
     let home = tree.display(graph.thing(thing).home);
     let type_name = &program.item(owner_type).name;
     let field_name = &program.item(field).name;
+    // The first place is the finding's location, so it needs none of its own.
     let mut evidence: Vec<String> = sites
         .iter()
         .take(HELD_IN_MIND)
-        .map(|((file, line), (column, user))| {
-            let at = Location {
-                file: file.clone(),
-                line: *line,
-                column: *column,
-            };
-            format!("{}: {user}", clickable(&at))
+        .enumerate()
+        .map(|(index, ((file, line), (column, user)))| {
+            if index == 0 {
+                return format!("used here by {user}");
+            }
+            let at = Location::at(file.clone(), *line, *column);
+            format!("{}: used by {user}", clickable(&at))
         })
         .collect();
     if sites.len() > HELD_IN_MIND {
@@ -232,11 +233,7 @@ fn diagnostic(
         ),
         location: sites
             .first_key_value()
-            .map(|((file, line), (column, _))| Location {
-                file: file.clone(),
-                line: *line,
-                column: *column,
-            }),
+            .map(|((file, line), (column, _))| Location::at(file.clone(), *line, *column)),
         evidence,
         fix: format!(
             "make `{field_name}` private and move the code in {} that uses it into methods of `{type_name}`",

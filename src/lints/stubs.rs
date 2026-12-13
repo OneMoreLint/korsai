@@ -51,11 +51,11 @@ fn report(program: &Program, stub: &StubFn) -> Diagnostic {
             unused.join(", "),
             stub.returns
         ),
-        location: Some(Location {
-            file: program.file(stub.file).path.clone(),
-            line: stub.line,
-            column: stub.column,
-        }),
+        location: Some(Location::at(
+            program.file(stub.file).path.clone(),
+            stub.line,
+            stub.column,
+        )),
         evidence,
         fix: format!(
             "implement `{name}` so that it uses {}; until then, make the placeholder fail loudly with `todo!()` or an error",

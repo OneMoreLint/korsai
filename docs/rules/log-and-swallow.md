@@ -55,7 +55,7 @@ warning[log-and-swallow]: `swallow_log::load_config` logs the `std::io::Error` f
   --> src/lib.rs:45:16
    |
 45 |     let text = match fs::read_to_string(path) {
-   |                ^^^^^
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = evidence: the `Err` arm only calls `log::warn!`, then returns `Ok(Config::default())`
    = evidence: it returns `Result`, so `?` could have passed the error on
    = fix: in `swallow_log::load_config`, return the `std::io::Error` from `std::fs::read_to_string` with `?` (add context with `.context(..)` or a variant of your error type) instead of logging it, or handle it

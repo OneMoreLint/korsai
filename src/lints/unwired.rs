@@ -433,10 +433,15 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
             } else {
                 String::new()
             };
-            format!(
-                "{}:{}:{}: `{}`{tested}",
-                place.path, place.line, place.column, place.name
-            )
+            // The lead is the finding's location.
+            if *id == lead {
+                format!("here: `{}`{tested}", place.name)
+            } else {
+                format!(
+                    "{}:{}:{}: `{}`{tested}",
+                    place.path, place.line, place.column, place.name
+                )
+            }
         })
         .collect();
     if members.len() > HELD_IN_MIND {

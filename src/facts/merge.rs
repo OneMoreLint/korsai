@@ -641,6 +641,7 @@ fn merge_crate_clocks(
                 file: file_id,
                 line: clock.line,
                 column: clock.column,
+                end: (clock.end_line, clock.end_column),
                 holder,
                 call,
             });
@@ -691,13 +692,15 @@ fn merge_errors_and_blocking(
             if raw.in_test {
                 continue;
             }
-            if seen_errors.insert((file_id, raw.line, holder, raw.kind.clone())) {
+            if seen_errors.insert((file_id, raw.line, holder, raw.code.clone())) {
                 program.swallowed_errors.push(SwallowedError {
                     file: file_id,
                     line: raw.line,
                     column: raw.column,
+                    end: (raw.end_line, raw.end_column),
                     holder,
-                    kind: raw.kind.clone(),
+                    code: raw.code.clone(),
+                    error: raw.error.clone(),
                 });
             }
         }
@@ -721,6 +724,7 @@ fn merge_errors_and_blocking(
                     file: file_id,
                     line: raw.line,
                     column: raw.column,
+                    end: (raw.end_line, raw.end_column),
                     holder,
                     call: raw.call.clone(),
                     in_async: raw.in_async,
@@ -1023,6 +1027,7 @@ fn merge_swallows(
                     file,
                     line: raw.line,
                     column: raw.column,
+                    end: (raw.end_line, raw.end_column),
                     holder,
                     shape: raw.shape.clone(),
                     error: raw.error.clone(),
@@ -1051,6 +1056,7 @@ fn merge_swallows(
                     file,
                     line: raw.line,
                     column: raw.column,
+                    end: (raw.end_line, raw.end_column),
                     holder,
                     error: raw.error.clone(),
                     call: raw.call.clone(),
@@ -1098,6 +1104,7 @@ fn merge_tasks_and_stubs(
                     file,
                     line: raw.line,
                     column: raw.column,
+                    end: (raw.end_line, raw.end_column),
                     holder,
                     spawner: raw.spawner.clone(),
                     output: raw.output.clone(),

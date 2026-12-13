@@ -41,6 +41,7 @@ fn report_swallow(program: &Program, site: &LogSwallow) -> Diagnostic {
         file: program.file(site.file).path.clone(),
         line: site.line,
         column: site.column,
+        end: Some(site.end),
     };
     let what = site.call.as_deref().unwrap_or(&site.error);
     Diagnostic {
@@ -76,6 +77,7 @@ fn report_erasure(program: &Program, site: &SourceErasure) -> Diagnostic {
         file: program.file(site.file).path.clone(),
         line: site.line,
         column: site.column,
+        end: Some(site.end),
     };
     let what = site.call.as_deref().unwrap_or(&site.error);
     let origin = origin(&site.error, site.call.as_deref());

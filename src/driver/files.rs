@@ -92,6 +92,46 @@ pub fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<Str
     (file, one_based(loc.line), one_based(loc.col_display + 1))
 }
 
+/// The code of `span` (its macro call site for an expansion) on one line: comments go,
+/// whitespace runs become one space, a line that starts a method call (`.unwrap()`) joins the
+/// one before it, and text longer than `max` characters is cut with `…`. `None` without
+/// source.
+pub fn one_line(tcx: TyCtxt<'_>, span: Span, max: usize) -> Option<String> {
+    let text = tcx
+        .sess
+        .source_map()
+        .span_to_snippet(span.source_callsite())
+        .ok()?;
+    let (code, _) = crate::errors::split_comments(&text);
+    let mut flat = String::with_capacity(code.len());
+    for line in code.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        if !flat.is_empty() && !words[0].starts_with(['.', '?']) {
+            flat.push(' ');
+        }
+        flat.push_str(&words.join(" "));
+    }
+    if let Some((cut, _)) = flat.char_indices().nth(max) {
+        flat.truncate(cut);
+        flat.truncate(flat.trim_end().len());
+        flat.push('…');
+    }
+    Some(flat)
+}
+
+/// Where `span` ends, at its macro call site for an expansion: its last line and the
+/// 1-based column after its last character.
+pub fn span_end(tcx: TyCtxt<'_>, span: Span) -> (u32, u32) {
+    let loc = tcx
+        .sess
+        .source_map()
+        .lookup_char_pos(span.source_callsite().hi());
+    (one_based(loc.line), one_based(loc.col_display + 1))
+}
+
 /// A 1-based source position as `u32`, saturating and never 0.
 pub fn one_based(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX).max(1)

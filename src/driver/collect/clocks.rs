@@ -80,7 +80,8 @@ impl<'tcx> Collector<'tcx> for Clocks {
         if clock::waits_zero(call.args) {
             return;
         }
-        let Some(site) = cx.position(call.span) else {
+        // From the callee to the closing parenthesis.
+        let Some(site) = cx.position(call.span.to(call.expr.span)) else {
             return;
         };
         self.timed.push(Timed {
@@ -160,6 +161,8 @@ impl<'tcx> Collector<'tcx> for Clocks {
                     file: timed.site.file,
                     line: timed.site.line,
                     column: timed.site.column,
+                    end_line: timed.site.end_line,
+                    end_column: timed.site.end_column,
                     module: timed.module,
                     holder: timed.holder,
                     call: timed.call.to_owned(),

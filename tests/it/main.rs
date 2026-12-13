@@ -1152,26 +1152,23 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         .collect();
     let expected = [
         ("default_on_failure", "Err(_) => return Default::default()"),
-        ("dropped", "drop(<Result>)"),
+        ("dropped", "drop(fallible())"),
         ("empty_err_arm", "Err(_) => {}"),
         (
             "if_let_without_else",
-            "if let Ok(..) = <Result> without else",
+            "if let Ok(text) = std::fs::read_to_string(\"config.toml\")",
         ),
         // A suppression without a reason is ignored; with one, the finding is suppressed.
-        ("korsai_allow_without_reason", "let _ = <Result>"),
-        ("korsai_ignore_without_reason", "let _ = <Result>"),
-        ("lookalike_flush", "let _ = <Result>"),
-        ("lookalike_send_error", "let _ = <Result>"),
-        ("lookalike_sender", "let _ = <Result>"),
-        ("narrating_comment_above", "let _ = <Result>"),
-        ("narrating_comment_after", "let _ = <Result>"),
-        ("narrating_comment_in_arm", "Err(_) => {}"),
-        ("success_on_failure", "Err(_) => return Ok(..)"),
-        (
-            "unused_underscore_binding",
-            "let _x = <Result> (never used)",
-        ),
+        ("korsai_allow_without_reason", "let _ = fallible()"),
+        ("korsai_ignore_without_reason", "let _ = fallible()"),
+        ("lookalike_flush", "let _ = tx.flush()"),
+        ("lookalike_send_error", "let _ = local_send()"),
+        ("lookalike_sender", "let _ = tx.send(1)"),
+        ("narrating_comment_above", "let _ = fallible()"),
+        ("narrating_comment_after", "let _ = fallible()"),
+        ("narrating_comment_in_arm", "Err(_) => { }"),
+        ("success_on_failure", "Err(_) => return Ok(0)"),
+        ("unused_underscore_binding", "let _pending = fallible()"),
     ]
     .map(|(name, kind)| {
         let key = format!("prec_errors::{name}");
@@ -1737,6 +1734,59 @@ fn col_locations_point_at_names_calls_and_arms() {
 }
 
 #[test]
+fn constructs_are_underlined_to_their_end_and_quoted_in_evidence() {
+    // Constructs end where the driver measured them, and their evidence quotes them without
+    // repeating the location; names are measured by the output instead.
+    let report = korsai::check(&Configuration {
+        root: workspace("col_locations", None),
+        ..Configuration::default()
+    })
+    .unwrap();
+    let ends: BTreeSet<(String, String, String)> = report
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| {
+            let (line, column) = diagnostic.location.as_ref()?.end?;
+            Some((
+                diagnostic.key.clone(),
+                format!("{line}:{column}"),
+                diagnostic.evidence[0].clone(),
+            ))
+        })
+        .collect();
+    let drops = |code: &str| {
+        format!("`{code}` drops a `FetchError` without returning, logging or explaining it")
+    };
+    let expected = [
+        (
+            "col_locations::arm_dropped",
+            "28:44",
+            drops("Err(_) => return Default::default()"),
+        ),
+        (
+            "col_locations::chained",
+            "35:29",
+            drops("fetch().map(|value| value + 1).unwrap_or_default()"),
+        ),
+        ("col_locations::discarded_ok", "39:17", drops("fetch().ok()")),
+        (
+            "col_locations::blocking",
+            "43:43",
+            "`std::fs::read` holds the executor thread until it returns, so other tasks on it wait"
+                .to_owned(),
+        ),
+        (
+            "col_locations::tests::waits",
+            "74:64",
+            "`std::thread::sleep` waits in real time, so the test takes that long and races what it waits for"
+                .to_owned(),
+        ),
+    ]
+    .map(|(key, end, evidence)| (key.to_owned(), end.to_owned(), evidence));
+    assert_eq!(ends, BTreeSet::from(expected));
+}
+
+#[test]
 fn persisted_hashes_are_pinned() {
     // FNV-1a's published value for "a": the hash does not depend on the Rust release.
     assert_eq!(
@@ -2241,6 +2291,18 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
                 "{name} {}: no evidence",
                 diagnostic.key
             );
+            // `-->` shows the location already; evidence does not repeat it.
+            if let Some(at) = &diagnostic.location {
+                let here = format!("{}:{}:{}", at.file, at.line, at.column);
+                assert!(
+                    !diagnostic
+                        .evidence
+                        .iter()
+                        .any(|line| line.starts_with(&here)),
+                    "{name}: {:?}",
+                    diagnostic.evidence
+                );
+            }
             // The fix names the code involved, and the legit-if says how to keep it.
             assert!(diagnostic.fix.contains('`'), "{name}: {}", diagnostic.fix);
             assert!(
