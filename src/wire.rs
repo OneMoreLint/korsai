@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 14;
+pub const WIRE_VERSION: u32 = 15;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -842,6 +842,11 @@ pub struct RawLayerFn {
     /// constructor, returns `Option` or `Result` of `Self`.
     #[serde(default)]
     pub validates: bool,
+    /// The body is more than one expression over a field of `self`: it has control flow or a
+    /// closure, calls a function or method that is neither on such a field nor a constructor
+    /// of `Self`, or reads `self` itself, a parameter, a local or a static.
+    #[serde(default)]
+    pub own_work: bool,
 }
 
 /// A workspace struct or enum that holds inherent functions, as a `pass-through-layer` candidate.

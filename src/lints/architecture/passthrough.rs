@@ -114,11 +114,8 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics
 }
 
-/// Expressions a method of a newtype may hold and still not count as work of its own:
-/// `self.0.len() == 0` holds 6.
-const TRIVIAL_EXPRESSIONS: u32 = 8;
-
-/// One-field tuple structs whose visible methods forward to the field or are trivial, with at
+/// One-field tuple structs whose visible methods forward to the field or do no work of their
+/// own (`RawLayerFn::own_work`), with at
 /// least one forwarder; that some construction builds without a check; and that no function
 /// of theirs checks its input.
 fn forwarding_wrappers(
@@ -192,8 +189,6 @@ fn forwarding_wrappers(
 /// What `forwarding-wrapper` reads about methods.
 struct Methods<'a> {
     forwarders: HashMap<ItemId, &'a Forwarder>,
-    /// Expressions in each production function body.
-    sizes: HashMap<ItemId, u32>,
 }
 
 impl<'a> Methods<'a> {
@@ -204,16 +199,11 @@ impl<'a> Methods<'a> {
                 .iter()
                 .map(|forwarder| (forwarder.item, forwarder))
                 .collect(),
-            sizes: program
-                .body_hashes
-                .iter()
-                .map(|body| (body.item, body.size))
-                .collect(),
         }
     }
 
     /// The visible methods that forward to `field`, written as `name → callee`; `None` when
-    /// there is none, or when another visible method does more than a trivial step.
+    /// there is none, or when another visible method does work of its own.
     fn forwarded(
         &self,
         program: &Program,
@@ -237,11 +227,7 @@ impl<'a> Methods<'a> {
                     };
                     pairs.push(format!("`{}` → `{callee}`", function.item.name));
                 }
-                _ if self
-                    .sizes
-                    .get(&item)
-                    .is_none_or(|&size| size > TRIVIAL_EXPRESSIONS) =>
-                {
+                _ if function.own_work => {
                     return None;
                 }
                 _ => {}

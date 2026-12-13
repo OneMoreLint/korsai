@@ -19,4 +19,7 @@ fn main() {
     let hidden = ids::hidden().len();
     let line = ids::Polyline(vec![1.0]);
     let _ = (port, total, code, hidden, line.len(), line.length());
+    let mask = ids::Mask(5);
+    let level = ids::Level(-1.0);
+    let _ = (mask.bits(), mask.phase(), level.abs(), level.scaled(2.0));
 }

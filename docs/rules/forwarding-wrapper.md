@@ -36,10 +36,17 @@ A type is reported when all of these hold:
   the method's parameters on unchanged. The call can go to any function,
   `Vec::len` included. `.clone()`, an `as` cast to the same type and `+ 0` do
   not hide a forwarder.
-- Every other visible method, constructors left out, is trivial: its body has
-  at most 8 expressions (`self.0.len() == 0` has 6). One method of its own
-  such as `is_empty` does not make the type more than a wrapper; how many
-  trivial methods it has does not count either.
+- Every other visible method, constructors left out, does no work of its
+  own: its body is one expression over the field. Literals, constants,
+  operators, casts, a constructor of `Self`, and chains of field reads and
+  method calls that start at `self.0` may appear in it: `self.0.len() == 0`,
+  `(self.0.first(), self.0.last())`. A method does work of its own when its
+  body has more than one statement, control flow (`if`, `match`, a loop, `?`)
+  or a closure; when it calls a function or method that is not on `self.0`
+  and not a constructor of `Self`, such as `norm(&self.0)` or
+  `self.bits() & 3`; or when it combines the field with other state, such as
+  a parameter (`self.0 * by`), `self` itself, a local or a static. How many
+  methods without work of their own the type has does not count.
 - At least one way to build it takes any value: a visible field, a visible
   constructor without a check, or an `impl From<_>` without a check, in any
   crate of the workspace.
@@ -114,6 +121,9 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
   the meaning a name gives. Such types are what `legit if` is for.
 - A trait impl does not count as work of its own, so a newtype that exists to
   implement a trait for its field is reported when it also forwards.
+- A method that calls another method of the type counts as work of its own,
+  even when that method only forwards: `(self.bits() & 3) as u8` keeps the
+  type out.
 - A check inside a function that a method calls, rather than in the method's
   own body, is not seen.
 - A constructor written as a free function, or a struct literal inside the

@@ -2433,8 +2433,9 @@ fn impl_away_from_type() {
 fn forwarding_wrapper() {
     // A newtype over a workspace type that forwards its whole API is this rule's finding, not
     // also `pass-through-layer`'s. A check in a constructor, `TryFrom` in another crate, a
-    // method of its own beyond a trivial step, no forwarder or no construction seen keeps a
-    // newtype out; a trivial method of its own does not.
+    // method that calls a free function or another method of `self`, or that combines the
+    // field with a parameter, no forwarder or no construction seen keeps a newtype out; a
+    // method that is one expression over the field does not.
     check(&[
         case(
             "forwarding_wrapper_pos",

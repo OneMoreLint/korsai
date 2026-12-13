@@ -57,6 +57,34 @@ impl Polyline {
     }
 
     pub fn length(&self) -> f64 {
-        self.0.iter().map(|step| step * step).sum::<f64>().sqrt()
+        norm(&self.0)
+    }
+}
+
+fn norm(steps: &[f64]) -> f64 {
+    steps.iter().map(|step| step * step).sum::<f64>().sqrt()
+}
+
+pub struct Mask(pub u128);
+
+impl Mask {
+    pub fn bits(&self) -> u128 {
+        self.0.reverse_bits()
+    }
+
+    pub fn phase(&self) -> u8 {
+        (self.bits() & 3) as u8
+    }
+}
+
+pub struct Level(pub f64);
+
+impl Level {
+    pub fn abs(&self) -> f64 {
+        self.0.abs()
+    }
+
+    pub fn scaled(&self, by: f64) -> f64 {
+        self.0 * by
     }
 }

@@ -94,6 +94,7 @@ pub fn extract<'tcx>(
             column,
             sig_types: sig_types(tcx, keys, owner),
             validates: checks_input(tcx, owner) || (constructor && is_fallible(tcx, owner)),
+            own_work: does_own_work(tcx, owner, adt),
         });
     }
     facts.layer_types = types.into_values().collect();
@@ -192,6 +193,109 @@ impl<'tcx> Visitor<'tcx> for InputCheck<'tcx> {
             _ => false,
         };
         intravisit::walk_expr(self, expr);
+    }
+}
+
+/// Whether the body is more than one expression over a field of `self`, as in
+/// [`RawLayerFn::own_work`]. `adt` is the type of the inherent impl.
+fn does_own_work(tcx: TyCtxt<'_>, owner: LocalDefId, adt: Option<DefId>) -> bool {
+    let body = tcx.hir_body_owned_by(owner);
+    let ExprKind::Block(block, _) = body.value.kind else {
+        return true;
+    };
+    let expr = match (block.stmts, block.expr) {
+        ([], Some(tail)) => tail,
+        ([statement], None) => match statement.kind {
+            StmtKind::Expr(expr) | StmtKind::Semi(expr) => expr,
+            StmtKind::Let(_) | StmtKind::Item(_) => return true,
+        },
+        _ => return true,
+    };
+    let is_method = tcx.def_kind(owner) == DefKind::AssocFn
+        && tcx.associated_item(owner.to_def_id()).is_method();
+    let reader = FieldExpr {
+        typeck: tcx.typeck(owner),
+        receiver: is_method
+            .then(|| body.params.first())
+            .flatten()
+            .map(|param| param.pat.hir_id),
+        tcx,
+        adt,
+    };
+    !reader.is_trivial(expr)
+}
+
+/// Reads one expression for [`does_own_work`].
+struct FieldExpr<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    /// The `self` parameter, for a method.
+    receiver: Option<hir::HirId>,
+    adt: Option<DefId>,
+}
+
+impl<'tcx> FieldExpr<'tcx> {
+    /// Literals, constants, operators and casts over chains on a field of `self`, and
+    /// constructors of `Self` over them.
+    fn is_trivial(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        match expr.kind {
+            ExprKind::Lit(_) => true,
+            ExprKind::Binary(_, lhs, rhs) => self.is_trivial(lhs) && self.is_trivial(rhs),
+            ExprKind::Unary(_, inner)
+            | ExprKind::Cast(inner, _)
+            | ExprKind::AddrOf(_, _, inner)
+            | ExprKind::DropTemps(inner) => self.is_trivial(inner),
+            ExprKind::Tup(parts) | ExprKind::Array(parts) => {
+                parts.iter().all(|part| self.is_trivial(part))
+            }
+            ExprKind::Field(..) | ExprKind::MethodCall(..) => self.is_on_field(expr),
+            ExprKind::Call(callee, args) => {
+                self.is_self_ctor(callee) && args.iter().all(|arg| self.is_trivial(arg))
+            }
+            ExprKind::Path(ref qpath) => matches!(
+                self.typeck.qpath_res(qpath, expr.hir_id),
+                Res::Def(
+                    DefKind::Const | DefKind::AssocConst | DefKind::Ctor(_, CtorKind::Const),
+                    _
+                )
+            ),
+            _ => false,
+        }
+    }
+
+    /// A field of `self`, or a chain of field reads and method calls with trivial arguments
+    /// that starts at one: `self.0`, `self.0.len()`, `self.0.iter().count()`.
+    fn is_on_field(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        match expr.kind {
+            ExprKind::Field(base, _) => self.is_receiver(base) || self.is_on_field(base),
+            ExprKind::MethodCall(_, receiver, args, _) => {
+                self.is_on_field(receiver) && args.iter().all(|arg| self.is_trivial(arg))
+            }
+            ExprKind::Unary(UnOp::Deref, inner) | ExprKind::AddrOf(_, _, inner) => {
+                self.is_on_field(inner)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_receiver(&self, expr: &Expr<'_>) -> bool {
+        let ExprKind::Path(hir::QPath::Resolved(None, path)) = expr.kind else {
+            return false;
+        };
+        matches!(path.res, Res::Local(id) if Some(id) == self.receiver)
+    }
+
+    fn is_self_ctor(&self, callee: &Expr<'_>) -> bool {
+        let ExprKind::Path(ref qpath) = callee.kind else {
+            return false;
+        };
+        match self.typeck.qpath_res(qpath, callee.hir_id) {
+            Res::SelfCtor(_) => true,
+            Res::Def(DefKind::Ctor(CtorOf::Struct, _), ctor) => {
+                Some(self.tcx.parent(ctor)) == self.adt
+            }
+            _ => false,
+        }
     }
 }
 
