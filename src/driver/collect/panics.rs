@@ -111,6 +111,7 @@ impl<'tcx> Collector<'tcx> for Panics {
             || (Bounds {
                 tcx: cx.tcx,
                 typeck,
+                at: expr,
             })
             .index_fits(base, index)
         {

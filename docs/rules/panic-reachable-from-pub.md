@@ -92,6 +92,34 @@ array[..8].copy_from_slice(&lo.to_le_bytes()) // both have 8 elements
 A constant range of a fixed-size array (`array[..8]`) has a fixed length too,
 so `copy_from_slice` between it and an array of that length is not a panic.
 
+The same bounds apply to the length that a slice, an array or a `Vec` has at
+the index, `remove`, `swap_remove`, `insert`, `split_at`, `split_off` or
+`drain`. The rule knows that a value is below the length, or up to it, when:
+
+- it is `v.len()` (up to the length), or a value plus or minus a constant;
+- it is the item of `for i in 0..v.len()`, of `(0..v.len()).filter(|&i| ..)`
+  (and `map`, `any`, `all`, `find`, `position`, `for_each` and the like), or
+  the index that `enumerate()` gives over `v.iter()`, `v.iter_mut()` or
+  `v.into_iter()`;
+- a condition that guards the use compares it with such a value: `i <
+  v.len() && v[i]`, `if i < n { v.remove(i) }` with `let n = v.len()`, or the
+  `else` branch of `if i >= v.len()`.
+
+A range does not start after its end when its start is `0`, its end is its
+start plus a value, or a guard compares the two (`if from > base && from <=
+items.len() { items.drain(base..from); }`). Between the point where the rule
+reads a length or a guard and the use, no code changes the collection or the
+compared value, by the rules for a search. A loop or a closure around the use
+that does not hold the read is checked as a whole, because it can run the
+use again after a change later in its body. A `String` and a `str` are not
+covered.
+
+```rust
+for at in 0..values.len() { values[at] += 1; }
+(0..climate.len()).filter(|&slot| climate[slot] < 0.15)
+for (at, slot) in decoded.iter_mut().enumerate() { .. decoded[..at] .. }
+```
+
 The roots are the exported functions of library targets. Crates that only
 `[dev-dependencies]` name are not roots. The calls run from a root to the
 function with the panic. A trait method call counts when the type checker
@@ -159,13 +187,17 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
   implements `Index` (a `Vec3`, an `Rgba` pixel) is reported even when the
   type has as many fields as the index can reach, because the rule does not
   read the `Index` implementation.
-- The rule proves a bound only for the searches above. An index from a
-  function that wraps a search, from arithmetic on the result (`at + 1`) or
-  from a check such as `if at < v.len()` is reported. A non-empty check
-  covers only the first element, and an early `return` on an empty
-  receiver (`if v.is_empty() { return; }`) is not followed.
-- Between the search and the call, a `&mut` use of the receiver that does
-  not change its length (`get_mut`) still makes the index unproven. A change
+- The rule proves a bound only for the searches, checks and guards above.
+  An index from a function that wraps a search is reported. A guard is a
+  condition of an `if` or the left side of `&&` or `||`; an early `return`
+  (`if v.is_empty() { return; }`, `if i >= v.len() { return; }`) is not
+  followed. A loop item counts only for a range or an `enumerate()`
+  directly in the loop head or as the receiver of the closure's method; a
+  `rev()`, `zip()` or `find_map` in between is not followed.
+- Between the search and the call, a `&mut` use of the receiver counts as a
+  change unless it is indexing or a method of a slice or an array, which do
+  not change the length, and a value passed to a function by `&mut` counts
+  as a change of that value. A change
   of the receiver through another path, such as a raw pointer, is not seen.
   Code in another arm of the same `match` or `if` does not count.
 - A trait method that only code outside the workspace calls is not a root

@@ -139,3 +139,42 @@ pub fn short_copy(lo: u64) -> [u8; 16] {
     array[..4].copy_from_slice(&lo.to_le_bytes());
     array
 }
+
+pub fn popped_in_loop(values: &mut Vec<u8>) -> u8 {
+    let mut sum = 0;
+    for at in 0..values.len() {
+        sum += values[at];
+        values.pop();
+    }
+    sum
+}
+
+pub fn other_guard(values: &[u8], other: &[u8], at: usize) -> u8 {
+    if at < other.len() { values[at] } else { 0 }
+}
+
+pub fn cleared_after_guard(values: &mut Vec<u8>, at: usize) -> u8 {
+    if at < values.len() {
+        values.clear();
+        return values[at];
+    }
+    0
+}
+
+pub fn inclusive_guard(values: &[u8], at: usize) -> u8 {
+    if at <= values.len() { values[at] } else { 0 }
+}
+
+pub fn unordered_drain(items: &mut Vec<u8>, base: usize, from: usize) {
+    if from <= items.len() {
+        items.drain(base..from);
+    }
+}
+
+pub fn other_enumerate(values: &[u8], other: &[u8]) -> u8 {
+    other.iter().enumerate().map(|(at, _)| values[at]).sum()
+}
+
+pub fn either_guard(values: &[u8], at: usize) -> bool {
+    at < values.len() || values[at] > 0
+}

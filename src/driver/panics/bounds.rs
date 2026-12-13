@@ -3,17 +3,20 @@ use rustc_attr_ir::LangItem;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::{
     BinOpKind, BindingMode, ByRef, Expr, ExprKind, HirId, MatchSource, Mutability, Node, PatKind,
+    UnOp,
 };
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::sym;
 
-use super::places::immutable_let_init;
+use super::places::{Place, dominating, immutable_let_init, length_of, stable_between};
 use crate::paths;
 
-/// What the code around a value shows about how large it can be.
+/// What the code around a value shows about how large it can be at `at`, the expression that
+/// uses the value.
 pub struct Bounds<'a, 'tcx> {
     pub tcx: TyCtxt<'tcx>,
     pub typeck: &'a TypeckResults<'tcx>,
+    pub at: &'tcx Expr<'tcx>,
 }
 
 /// The ends of a range expression, as written.
@@ -32,6 +35,40 @@ pub enum Range<'tcx> {
     BetweenInclusive(&'tcx Expr<'tcx>, &'tcx Expr<'tcx>),
 }
 
+/// The largest value an expression may have.
+#[derive(Clone, Copy)]
+enum Limit<'p> {
+    Value(u128),
+    /// The length of the place at `at`, less the second value.
+    Len(&'p Place, u128),
+}
+
+impl Limit<'_> {
+    /// The limit on `x` when `x + by` keeps within this one.
+    fn less(self, by: u128) -> Option<Self> {
+        match self {
+            Limit::Value(value) => value.checked_sub(by).map(Limit::Value),
+            Limit::Len(place, less) => less.checked_add(by).map(|less| Limit::Len(place, less)),
+        }
+    }
+
+    /// The limit on `x` when `x - by` keeps within this one. For a length, one that can be
+    /// tighter.
+    fn more(self, by: u128) -> Option<Self> {
+        match self {
+            Limit::Value(value) => value.checked_add(by).map(Limit::Value),
+            Limit::Len(place, less) => Some(Limit::Len(place, less.saturating_sub(by))),
+        }
+    }
+}
+
+/// `small < large` when `strict`, else `small <= large`, between unsigned integers.
+struct Order<'tcx> {
+    small: &'tcx Expr<'tcx>,
+    large: &'tcx Expr<'tcx>,
+    strict: bool,
+}
+
 /// Calls that convert an integer to a wider one without changing it.
 const WIDENING: &[&str] = &["core::convert::From::from"];
 
@@ -42,43 +79,141 @@ const ELEMENTS: &[&str] = &[
     "core::iter::IntoIterator::into_iter",
 ];
 
+/// Iterator methods that call their closure with each item, or a reference to it, as the
+/// first argument.
+const ITEM_CLOSURES: &[&str] = &[
+    "core::iter::Iterator::all",
+    "core::iter::Iterator::any",
+    "core::iter::Iterator::filter",
+    "core::iter::Iterator::filter_map",
+    "core::iter::Iterator::find",
+    "core::iter::Iterator::find_map",
+    "core::iter::Iterator::flat_map",
+    "core::iter::Iterator::for_each",
+    "core::iter::Iterator::inspect",
+    "core::iter::Iterator::map",
+    "core::iter::Iterator::position",
+    "core::iter::Iterator::skip_while",
+    "core::iter::Iterator::take_while",
+];
+
 impl<'tcx> Bounds<'_, 'tcx> {
     /// `index` reads inside `receiver`: an integer index below its length, or a range that
     /// ends within it and does not start after its end. The length is the one a fixed-size
-    /// array has by its type.
+    /// array has by its type, or the one a slice, an array or a `Vec` has at `at`.
     pub fn index_fits(&self, receiver: &'tcx Expr<'tcx>, index: &'tcx Expr<'tcx>) -> bool {
-        let Some(len) = self.fixed_len(receiver) else {
-            return false;
+        self.fits(receiver, index, 1)
+    }
+
+    /// `position` is at most the length of `receiver`, as [`Bounds::index_fits`] finds it.
+    pub fn position_fits(&self, receiver: &'tcx Expr<'tcx>, position: &'tcx Expr<'tcx>) -> bool {
+        self.fits(receiver, position, 0)
+    }
+
+    fn fits(&self, receiver: &'tcx Expr<'tcx>, index: &'tcx Expr<'tcx>, past: u128) -> bool {
+        let place = Place::of(receiver);
+        let len = match (self.fixed_len(receiver), &place) {
+            (Some(len), _) => Limit::Value(len),
+            (None, Some(place)) if self.has_positions(receiver) => Limit::Len(place, 0),
+            _ => return false,
         };
         match self.range(index) {
             Some(range) => self.range_fits(range, len),
             None => len
-                .checked_sub(1)
-                .is_some_and(|last| self.at_most(index, last, 0)),
+                .less(past)
+                .is_some_and(|limit| self.at_most(index, limit, 0)),
         }
     }
 
-    fn range_fits(&self, range: Range<'tcx>, len: u128) -> bool {
-        let last = len.checked_sub(1);
+    /// A slice, an array or a `Vec`, behind any references.
+    fn has_positions(&self, expr: &Expr<'_>) -> bool {
+        match self.typeck.expr_ty(expr).peel_refs().kind() {
+            ty::Slice(_) | ty::Array(..) => true,
+            ty::Adt(adt, _) => self.tcx.is_diagnostic_item(sym::Vec, adt.did()),
+            _ => false,
+        }
+    }
+
+    fn range_fits(&self, range: Range<'tcx>, len: Limit<'_>) -> bool {
+        let last = |end| len.less(1).is_some_and(|last| self.at_most(end, last, 0));
         match range {
             Range::Full => true,
             Range::From(start) => self.at_most(start, len, 0),
             Range::To(end) => self.at_most(end, len, 0),
-            Range::ToInclusive(end) => last.is_some_and(|last| self.at_most(end, last, 0)),
+            Range::ToInclusive(end) => last(end),
             Range::Between(start, end) => self.at_most(end, len, 0) && self.not_after(start, end),
-            Range::BetweenInclusive(start, end) => {
-                last.is_some_and(|last| self.at_most(end, last, 0)) && self.not_after(start, end)
-            }
+            Range::BetweenInclusive(start, end) => last(end) && self.not_after(start, end),
         }
     }
 
-    /// `start <= end`, from their values.
-    fn not_after(&self, start: &Expr<'_>, end: &Expr<'_>) -> bool {
+    /// `start <= end`, from their values, from `end` being `start` plus a value, or from a
+    /// condition that holds at `at`.
+    fn not_after(&self, start: &'tcx Expr<'tcx>, end: &'tcx Expr<'tcx>) -> bool {
         match (self.constant(start), self.constant(end)) {
-            (Some(0), _) => true,
-            (Some(start), Some(end)) => start <= end,
-            _ => false,
+            (Some(0), _) => return true,
+            (Some(start), Some(end)) => return start <= end,
+            _ => {}
         }
+        let (Some(first), Some(last)) = (Place::of(start), Place::of(end)) else {
+            return Place::of(start).is_some_and(|first| {
+                matches!(end.kind, ExprKind::Binary(op, left, _)
+                    if op.node == BinOpKind::Add && Place::of(left).as_ref() == Some(&first))
+            });
+        };
+        self.orders(self.at).any(|order| {
+            Place::of(order.small).as_ref() == Some(&first)
+                && Place::of(order.large).as_ref() == Some(&last)
+                && stable_between(self.tcx, self.typeck, &first, order.small, start)
+                && stable_between(self.tcx, self.typeck, &last, order.large, end)
+        })
+    }
+
+    /// The comparisons that hold whenever `expr` runs, from the conditions that guard it.
+    fn orders(&self, expr: &Expr<'_>) -> impl Iterator<Item = Order<'tcx>> {
+        let mut orders = Vec::new();
+        for (condition, holds) in dominating(self.tcx, expr.hir_id) {
+            self.collect_orders(condition, holds, &mut orders);
+        }
+        orders.into_iter()
+    }
+
+    fn collect_orders(&self, condition: &'tcx Expr<'tcx>, holds: bool, out: &mut Vec<Order<'tcx>>) {
+        match condition.kind {
+            ExprKind::DropTemps(inner) => self.collect_orders(inner, holds, out),
+            ExprKind::Unary(UnOp::Not, inner) => self.collect_orders(inner, !holds, out),
+            ExprKind::Binary(op, left, right) => {
+                let order = |small, large, strict| Order {
+                    small,
+                    large,
+                    strict,
+                };
+                match (op.node, holds) {
+                    (BinOpKind::And, true) | (BinOpKind::Or, false) => {
+                        self.collect_orders(left, holds, out);
+                        self.collect_orders(right, holds, out);
+                    }
+                    _ if !self.is_unsigned(left) || !self.is_unsigned(right) => {}
+                    (BinOpKind::Lt, true) | (BinOpKind::Ge, false) => {
+                        out.push(order(left, right, true));
+                    }
+                    (BinOpKind::Le, true) | (BinOpKind::Gt, false) => {
+                        out.push(order(left, right, false));
+                    }
+                    (BinOpKind::Gt, true) | (BinOpKind::Le, false) => {
+                        out.push(order(right, left, true));
+                    }
+                    (BinOpKind::Ge, true) | (BinOpKind::Lt, false) => {
+                        out.push(order(right, left, false));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_unsigned(&self, expr: &Expr<'_>) -> bool {
+        matches!(self.typeck.expr_ty(expr).kind(), ty::Uint(_))
     }
 
     /// The range that `expr` builds, when it is a range literal.
@@ -182,13 +317,29 @@ impl<'tcx> Bounds<'_, 'tcx> {
         }
     }
 
-    /// `expr <= limit`, following at most two immutable locals.
-    fn at_most(&self, expr: &'tcx Expr<'tcx>, limit: u128, hops: usize) -> bool {
+    /// `expr <= limit`, following at most two locals or conditions.
+    fn at_most(&self, expr: &'tcx Expr<'tcx>, limit: Limit<'_>, hops: usize) -> bool {
         if let Some(value) = self.constant(expr) {
-            return value <= limit;
+            return matches!(limit, Limit::Value(limit) if value <= limit);
+        }
+        if let Limit::Len(place, 0) = limit
+            && length_of(self.tcx, self.typeck, expr).as_ref() == Some(place)
+        {
+            return stable_between(self.tcx, self.typeck, place, expr, self.at);
         }
         match expr.kind {
             ExprKind::DropTemps(inner) => self.at_most(inner, limit, hops),
+            ExprKind::Binary(op, left, right) => {
+                let Some(by) = self.constant(right) else {
+                    return false;
+                };
+                let limit = match op.node {
+                    BinOpKind::Add => limit.less(by),
+                    BinOpKind::Sub => limit.more(by),
+                    _ => None,
+                };
+                limit.is_some_and(|limit| self.at_most(left, limit, hops))
+            }
             ExprKind::Cast(inner, _) => self.widened_at_most(expr, inner, limit, hops),
             ExprKind::Call(callee, [arg]) => {
                 let ExprKind::Path(qpath) = &callee.kind else {
@@ -201,16 +352,37 @@ impl<'tcx> Bounds<'_, 'tcx> {
                     && self.widened_at_most(expr, arg, limit, hops)
             }
             ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) if hops < 2 => {
+                if let Res::Local(local) = path.res
+                    && let Some(init) = immutable_let_init(self.tcx, local)
+                {
+                    return self.at_most(init, limit, hops + 1);
+                }
                 let Res::Local(local) = path.res else {
                     return false;
                 };
-                if let Some(init) = immutable_let_init(self.tcx, local) {
-                    return self.at_most(init, limit, hops + 1);
-                }
-                self.loop_item_at_most(local, limit, hops + 1)
+                self.item_at_most(local, limit, hops + 1) || self.guarded(expr, limit, hops + 1)
             }
+            ExprKind::Field(..) if hops < 2 => self.guarded(expr, limit, hops + 1),
             _ => false,
         }
+    }
+
+    /// A condition that guards `expr` compares it with a value within `limit`, and the place
+    /// that `expr` reads has not changed since.
+    fn guarded(&self, expr: &'tcx Expr<'tcx>, limit: Limit<'_>, hops: usize) -> bool {
+        let Some(place) = Place::of(expr) else {
+            return false;
+        };
+        self.orders(expr).any(|order| {
+            let limit = if order.strict {
+                limit.more(1)
+            } else {
+                Some(limit)
+            };
+            Place::of(order.small).as_ref() == Some(&place)
+                && stable_between(self.tcx, self.typeck, &place, order.small, expr)
+                && limit.is_some_and(|limit| self.at_most(order.large, limit, hops))
+        })
     }
 
     /// `outer`, which converts `inner` to a wider unsigned type, is at most `limit`: by the
@@ -220,7 +392,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
         &self,
         outer: &Expr<'_>,
         inner: &'tcx Expr<'tcx>,
-        limit: u128,
+        limit: Limit<'_>,
         hops: usize,
     ) -> bool {
         let (Some(outer_max), from) = (
@@ -230,12 +402,14 @@ impl<'tcx> Bounds<'_, 'tcx> {
             return false;
         };
         if let Some(largest) = self.enum_max(from) {
-            return largest <= limit;
+            return matches!(limit, Limit::Value(limit) if largest <= limit);
         }
         let Some(inner_max) = self.type_max(from) else {
             return false;
         };
-        inner_max <= outer_max && (inner_max <= limit || self.at_most(inner, limit, hops))
+        inner_max <= outer_max
+            && (matches!(limit, Limit::Value(limit) if inner_max <= limit)
+                || self.at_most(inner, limit, hops))
     }
 
     /// The largest value of an unsigned integer type or of `bool`.
@@ -271,23 +445,29 @@ impl<'tcx> Bounds<'_, 'tcx> {
         Some(largest)
     }
 
-    /// The item of a `for` loop is at most `limit`: the loop runs over a range whose end is,
-    /// or `local` is the index that `enumerate` gives over each element of a fixed-size array.
-    fn loop_item_at_most(&self, local: HirId, limit: u128, hops: usize) -> bool {
-        let Some((head, position)) = for_loop_head(self.tcx, local) else {
+    /// `local` takes the items of an iterator that are at most `limit`: a range whose end is,
+    /// or the index that `enumerate` gives over each element of a collection whose length is.
+    fn item_at_most(&self, local: HirId, limit: Limit<'_>, hops: usize) -> bool {
+        let Some((items, position)) = self.items_of(local) else {
             return false;
         };
-        match (position, self.range(head)) {
+        match (position, self.range(items)) {
             (None, Some(Range::Between(_, end) | Range::To(end))) => limit
-                .checked_add(1)
+                .more(1)
                 .is_some_and(|limit| self.at_most(end, limit, hops)),
             (None, Some(Range::BetweenInclusive(_, end) | Range::ToInclusive(end))) => {
                 self.at_most(end, limit, hops)
             }
-            (Some(0), None) => self
-                .enumerated(head)
-                .and_then(|elements| self.fixed_len(elements))
-                .is_some_and(|count| count.checked_sub(1).is_none_or(|last| last <= limit)),
+            (Some(0), None) => self.enumerated(items).is_some_and(|elements| {
+                match (limit.more(1), self.fixed_len(elements)) {
+                    (Some(Limit::Value(limit)), Some(count)) => count <= limit,
+                    (Some(Limit::Len(place, 0)), None) => {
+                        Place::of(elements).as_ref() == Some(place)
+                            && stable_between(self.tcx, self.typeck, place, elements, self.at)
+                    }
+                    _ => false,
+                }
+            }),
             _ => false,
         }
     }
@@ -311,48 +491,92 @@ impl<'tcx> Bounds<'_, 'tcx> {
         paths::lookup(self.tcx, def_id, ELEMENTS, |path| path)?;
         Some(elements)
     }
-}
 
-/// The iterated expression of the `for` loop whose pattern binds `local`, and where `local`
-/// sits in a tuple pattern (`None` when it is the whole pattern). The binding is immutable.
-fn for_loop_head(tcx: TyCtxt<'_>, local: HirId) -> Option<(&Expr<'_>, Option<usize>)> {
-    let Node::Pat(binding) = tcx.hir_node(local) else {
-        return None;
-    };
-    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind else {
-        return None;
-    };
-    let mut pattern = binding;
-    let mut position = None;
-    if let Some(outer) = outer_pattern(tcx, pattern.hir_id)
-        && let PatKind::Tuple(items, dots) = outer.kind
-        && dots.as_opt_usize().is_none()
-    {
-        position = items.iter().position(|item| item.hir_id == pattern.hir_id);
-        pattern = outer;
-    }
-    let some = outer_pattern(tcx, pattern.hir_id)?;
-    let Node::Arm(arm) = tcx.parent_hir_node(some.hir_id) else {
-        return None;
-    };
-    let Node::Expr(Expr {
-        kind: ExprKind::Match(_, _, MatchSource::ForLoopDesugar),
-        ..
-    }) = tcx.parent_hir_node(arm.hir_id)
-    else {
-        return None;
-    };
-    let next = tcx.parent_hir_id(arm.hir_id);
-    tcx.hir_parent_iter(next).find_map(|(_, node)| match node {
-        Node::Expr(Expr {
-            kind: ExprKind::Match(scrutinee, _, MatchSource::ForLoopDesugar),
+    /// The iterator whose items the immutable binding `local` takes, and where `local` sits in
+    /// a tuple pattern (`None` when it is the whole item): the iterated expression of a `for`
+    /// loop, or the receiver of an iterator method that calls a closure with each item.
+    fn items_of(&self, local: HirId) -> Option<(&'tcx Expr<'tcx>, Option<usize>)> {
+        let tcx = self.tcx;
+        let Node::Pat(binding) = tcx.hir_node(local) else {
+            return None;
+        };
+        let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind
+        else {
+            return None;
+        };
+        let mut pattern = binding;
+        let mut position = None;
+        if let Some(outer) = outer_pattern(tcx, pattern.hir_id)
+            && let PatKind::Tuple(items, dots) = outer.kind
+            && dots.as_opt_usize().is_none()
+        {
+            position = items.iter().position(|item| item.hir_id == pattern.hir_id);
+            pattern = outer;
+        }
+        if let Node::Pat(outer) = tcx.parent_hir_node(pattern.hir_id)
+            && let PatKind::Ref(..) = outer.kind
+        {
+            pattern = outer;
+        }
+        if let Node::Param(param) = tcx.parent_hir_node(pattern.hir_id) {
+            return self.closure_items(param).map(|items| (items, position));
+        }
+        let some = outer_pattern(tcx, pattern.hir_id)?;
+        let Node::Arm(arm) = tcx.parent_hir_node(some.hir_id) else {
+            return None;
+        };
+        let Node::Expr(Expr {
+            kind: ExprKind::Match(_, _, MatchSource::ForLoopDesugar),
             ..
-        }) => match scrutinee.kind {
-            ExprKind::Call(_, [head]) => Some((head, position)),
+        }) = tcx.parent_hir_node(arm.hir_id)
+        else {
+            return None;
+        };
+        let next = tcx.parent_hir_id(arm.hir_id);
+        let head = tcx.hir_parent_iter(next).find_map(|(_, node)| match node {
+            Node::Expr(Expr {
+                kind: ExprKind::Match(scrutinee, _, MatchSource::ForLoopDesugar),
+                ..
+            }) => match scrutinee.kind {
+                ExprKind::Call(_, [head]) => Some(head),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    })
+        })?;
+        Some((head, position))
+    }
+
+    /// The receiver of the iterator method that calls the closure whose first parameter is
+    /// `param` with each item.
+    fn closure_items(&self, param: &rustc_hir::Param<'_>) -> Option<&'tcx Expr<'tcx>> {
+        let Node::Expr(
+            closure @ Expr {
+                kind: ExprKind::Closure(inner),
+                ..
+            },
+        ) = self.tcx.parent_hir_node(param.hir_id)
+        else {
+            return None;
+        };
+        if self.tcx.hir_body(inner.body).params.first()?.hir_id != param.hir_id {
+            return None;
+        }
+        let Node::Expr(
+            call @ Expr {
+                kind: ExprKind::MethodCall(_, receiver, [argument], _),
+                ..
+            },
+        ) = self.tcx.parent_hir_node(closure.hir_id)
+        else {
+            return None;
+        };
+        if argument.hir_id != closure.hir_id {
+            return None;
+        }
+        let def_id = self.typeck.type_dependent_def_id(call.hir_id)?;
+        paths::lookup(self.tcx, def_id, ITEM_CLOSURES, |path| path)?;
+        Some(receiver)
+    }
 }
 
 /// The pattern that holds a pattern, also as a field of a struct pattern such as `Some(..)`.

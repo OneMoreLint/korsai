@@ -187,3 +187,46 @@ pub fn seed(lo: u64, hi: u64) -> [u8; 16] {
     array[8..16].copy_from_slice(&hi.to_le_bytes());
     array
 }
+
+pub fn move_down(items: &mut Vec<u8>, base: usize, from: usize) {
+    if from > base && from <= items.len() {
+        items.drain(base..from);
+    }
+}
+
+pub fn guarded(values: &mut Vec<u8>, at: usize) -> u8 {
+    let first = if at < values.len() && values[at] > 0 { values[at] } else { 0 };
+    if at >= values.len() || values[..=at].is_empty() {
+        return first;
+    }
+    let last = values.len();
+    if at < last {
+        values.remove(at);
+    }
+    first
+}
+
+pub fn walk(values: &mut Vec<u8>) -> u8 {
+    let mut sum = 0;
+    for at in 0..values.len() {
+        values[at] = values[at].wrapping_add(1);
+        sum += values[at];
+    }
+    for (at, value) in values.iter().enumerate() {
+        sum += *value + values[..at].len() as u8;
+    }
+    (0..values.len()).filter(|&at| values[at] > 1).count() as u8 + sum
+}
+
+pub fn decode<const N: usize>(decoded: &mut [u8; N], input: &[u8]) -> bool {
+    for (at, slot) in decoded.iter_mut().enumerate() {
+        match input.get(at) {
+            Some(&byte) => *slot = byte,
+            None => {
+                decoded[..at].fill(0);
+                return false;
+            }
+        }
+    }
+    true
+}
