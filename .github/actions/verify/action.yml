@@ -1,5 +1,5 @@
 name: Verify
-description: Clippy pedantic, the test suite, and korsai checking itself (`just check`).
+description: Runs `just check`, the same checks as locally.
 
 runs:
   using: composite
@@ -14,7 +14,6 @@ runs:
       with:
         tool: just
 
-    # The same recipe as `just check` locally: clippy, tests, and korsai checking itself.
-    - name: Clippy, tests and dogfood
+    - name: just check
       shell: bash
       run: just check
