@@ -97,7 +97,8 @@ fn report_erasure(program: &Program, site: &SourceErasure) -> Diagnostic {
                 site.via
             ),
             format!(
-                "`map_err` only uses the error through {} to build the `{}`",
+                "{} only uses the error through {} to build the `{}`",
+                site.shape,
                 site.via,
                 site.target
             ),

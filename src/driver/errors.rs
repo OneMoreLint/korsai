@@ -243,6 +243,80 @@ pub fn result_err_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> 
 /// Standard-library crates (`std` re-exports items defined in `core` and `alloc`).
 pub(crate) const STD: [&str; 3] = ["std", "core", "alloc"];
 
+/// Crates whose macros log.
+const LOG_CRATES: [&str; 3] = ["log", "tracing", "tracing_core"];
+
+/// Standard-library printing macros, by diagnostic item.
+const PRINT_MACROS: [&str; 5] = [
+    "eprintln_macro",
+    "eprint_macro",
+    "println_macro",
+    "print_macro",
+    "dbg_macro",
+];
+
+/// The outermost logging macro `span` was expanded from: a macro of `log` or `tracing`, or
+/// std's `eprintln!` / `println!` / `eprint!` / `print!` / `dbg!`. With `problems_only`, only
+/// `warn!` / `error!` and the printing macros count: `debug!` / `info!` / `trace!` say the
+/// outcome is expected, and `log!` / `event!` carry their level as an argument.
+pub fn logging_macro(tcx: TyCtxt<'_>, mut span: Span, problems_only: bool) -> Option<String> {
+    let mut found = None;
+    for _ in 0..16 {
+        if !span.from_expansion() {
+            break;
+        }
+        let expn = span.ctxt().outer_expn_data();
+        if let Some(did) = expn.macro_def_id {
+            let krate = tcx.crate_name(did.krate);
+            if LOG_CRATES.contains(&krate.as_str()) {
+                let name = tcx.item_name(did);
+                found = (!problems_only || matches!(name.as_str(), "warn" | "error"))
+                    .then(|| format!("{krate}::{name}!"));
+            } else if PRINT_MACROS
+                .iter()
+                .any(|item| tcx.is_diagnostic_item(Symbol::intern(item), did))
+            {
+                found = Some(format!("{}!", tcx.item_name(did)));
+            }
+        }
+        span = expn.call_site;
+    }
+    found
+}
+
+/// A closure whose body logs at any level (`|e| warn!("{e}")`): the error it is handed is
+/// not dropped silently.
+pub fn closure_logs(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
+    struct Logs<'tcx> {
+        tcx: TyCtxt<'tcx>,
+        found: bool,
+    }
+    impl<'tcx> Visitor<'tcx> for Logs<'tcx> {
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            self.found |= logging_macro(self.tcx, expr.span, false).is_some();
+            if !self.found {
+                intravisit::walk_expr(self, expr);
+            }
+        }
+    }
+    let ExprKind::Closure(closure) = expr.kind else {
+        return false;
+    };
+    let mut logs = Logs { tcx, found: false };
+    logs.visit_expr(tcx.hir_body(closure.body).value);
+    logs.found
+}
+
+/// `r.map_err(|e| warn!(..))` / `r.inspect_err(|e| warn!(..))`: a `Result` whose error was
+/// logged before it is dropped (`log-and-swallow`'s, not `silent-error`'s).
+pub fn logged_result(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
+    matches!(
+        peel_await_and_drop(expr).kind,
+        ExprKind::MethodCall(seg, _, [closure], _)
+            if matches!(seg.ident.as_str(), "map_err" | "inspect_err") && closure_logs(tcx, closure)
+    )
+}
+
 /// Crates whose channel `send`/`try_send`/`try_recv` errors only mean "the other side is gone".
 const CHANNELS: [&str; 8] = [
     "std",
@@ -334,6 +408,7 @@ fn discarded_result<'tcx>(
         && result_err_ty(tcx, typeck.expr_ty_adjusted(expr))
             .is_some_and(|err_ty| !is_ignored_err_type(tcx, err_ty))
         && !is_benign_discarded_expr(tcx, typeck, expr)
+        && !logged_result(tcx, expr)
 }
 
 fn detect_stmt<'tcx>(
@@ -387,8 +462,12 @@ pub fn detect_expr<'tcx>(
                 return None;
             }
             let err_ty = result_err_ty(tcx, typeck.expr_ty_adjusted(receiver))?;
+            // `.map_err(|e| warn!(..)).unwrap_or_default()` and
+            // `.unwrap_or_else(|_| { warn!(..); x })` log the error: `log-and-swallow`'s.
             if is_ignored_err_type(tcx, err_ty)
                 || is_benign_fallback_receiver(tcx, typeck, receiver)
+                || logged_result(tcx, receiver)
+                || (name == "unwrap_or_else" && args.first().is_some_and(|arg| closure_logs(tcx, arg)))
             {
                 return None;
             }

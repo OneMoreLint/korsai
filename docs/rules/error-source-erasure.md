@@ -4,25 +4,42 @@ Profile: `slop` (on by default) · Severity: error.
 
 ## What it catches
 
-A `.map_err(|e| ..)` closure that only uses the error as text to build an
-error type that could have kept it as its source:
+Code that only uses an error as text to build an error type that could have
+kept it as its source:
 
 ```rust
 fs::read_to_string(path).map_err(|e| anyhow!("failed to read config: {e}"))?;
 fs::read_to_string(path).map_err(|e| AppError::Parse(e.to_string()))?;
 text.parse::<u16>().map_err(|e| io::Error::other(e.to_string()))?;
+
+match connect(url).await {
+    Ok(socket) => Ok(socket),
+    Err(e) => Err(anyhow!("connect: {e}")), // also `return Err(..)`, `bail!("{e}")`
+}
 ```
 
-The text is `e.to_string()`, `format!` / `anyhow!` / `eyre!` arguments (any
+It looks at `.map_err(|e| ..)` closures, `Err(e)` arms of a `match` and
+`if let Err(e)` branches. In a branch, the text must go into an `Err(..)` the
+branch builds (directly, through `return`, or through `bail!`). The text is
+`e.to_string()`, `format!` / `anyhow!` / `eyre!` / `bail!` arguments (any
 `format_args!` expansion) or `anyhow::Error::msg`, recognized by their
-definitions. The error is reported when:
+definitions. A method that gives back an error is followed: in
+`anyhow!("at {path}: {}", e.into_inner())` the inner error is formatted. Using
+the error in a logging macro beside the conversion does not keep it.
+
+The error is reported when:
 
 - it implements `std::error::Error` (or is `anyhow::Error`, `eyre::Report`,
   `Box<dyn Error>`), and is `Send + Sync + 'static`, so a chain-keeping
   container could take it;
 - the target is `anyhow::Error` / `eyre::Report`, `std::io::Error`,
-  `Box<dyn Error>`, or a workspace type with a variant or field holding an
-  error (`Io(io::Error)`, `source: Box<dyn Error>`, `anyhow::Error`).
+  `Box<dyn Error>`, a workspace type with a variant or field holding an error
+  (`Io(io::Error)`, `source: Box<dyn Error>`, `anyhow::Error`), or a type whose
+  constructor from text has a sibling that takes the error itself: an associated
+  function of the same type, without `self`, whose one parameter is bounded by
+  `std::error::Error` or `Into<Box<dyn Error ..>>` and that returns the same type
+  (alloy's `TransportErrorKind::custom_str(&format!("{e}"))` beside
+  `TransportErrorKind::custom(e)`).
 
 ## Why it matters
 
@@ -35,10 +52,13 @@ can downcast it, match on its kind, or see its own causes. Coding agents write
 ## How to fix
 
 - With `anyhow` / `eyre`: `.context("failed to read config")` or
-  `.with_context(|| format!(..))`.
+  `.with_context(|| format!(..))`; in an `Err(e)` arm,
+  `Err(anyhow::Error::new(e).context("connect"))`.
 - With a typed error: a variant that holds the error (`#[source]` / `#[from]`
   with `thiserror`) and `.map_err(AppError::Io)` or `?`.
 - With `std::io::Error`: `io::Error::other(e)` instead of `e.to_string()`.
+- With a foreign type that has one: its constructor that takes the error
+  (`TransportErrorKind::custom(e)`).
 
 ## How to suppress
 
@@ -47,25 +67,33 @@ can downcast it, match on its kind, or see its own causes. Coding agents write
 ```
 
 on the reported line or the line above. A comment stating the intent (`//
-intentionally drop the error: ...`) on the line above or inside the closure
-also keeps the rule quiet. See [`silent-error`](silent-error.md#how-to-suppress)
+intentionally drop the error: ...`) on the line above or inside the closure or
+branch also keeps the rule quiet. See [`silent-error`](silent-error.md#how-to-suppress)
 for `korsai.toml` and baselines.
 
 ## Precision
 
-On agent-written workspaces (five private repositories, ~255 KLOC) 10 of 11
-findings were conversions that `.context(..)` would have kept (the other
-redacts the message on purpose); on `bstr`, `serde_json`, `regex-automata`,
-`clap_builder`, `jiff` and the review's repro workspaces it reports nothing.
+On agent-written workspaces (five private repositories, ~255 KLOC) all 26
+findings were conversions that `.context(..)` or a source-keeping constructor
+would have kept, and the rule found every instance a manual search did. On
+`bstr`, `serde_json`, `regex-automata`, `clap_builder` and `jiff` it reports
+nothing.
 
 ## Known limitations
 
-- Only `map_err` closures are checked: `Err(e) => return Err(X(e.to_string()))`
-  in a `match` is not.
 - `map_err(|_| X::Something)` is not reported: on the corpus it replaced
   low-information errors with a user-facing message, or kept secrets out of a
   message, every time.
-- Foreign target types other than `anyhow`, `eyre` and `std::io::Error` count as
-  text-only boundaries (`serde::de::Error::custom`, `tonic::Status`, `PyErr`).
-- A closure that passes the error to any function (`report(&e)`) is assumed to
-  keep it.
+- Text passed through a function before it becomes the error
+  (`anyhow!("{}", redact(&e.to_string()))`) is not reported: the message is
+  being worked on (secrets removed, cut short), and the error itself might leak
+  what was removed.
+- Foreign target types without a constructor that takes the error count as
+  text-only boundaries (`serde::de::Error::custom`, `PyErr`, `JsValue`). A
+  constructor taking a concrete `Box<dyn Error>` (`tonic::Status::from_error`)
+  is not recognized.
+- A closure or branch that passes the error to any function (`report(&e)`) or
+  reads a field of it (`e.path`) is assumed to keep it; a method that reads data
+  off it (`e.kind()`, `e.path()`) is not a use as text.
+- In an `Err(e)` branch, text first stored in a local
+  (`let msg = e.to_string(); Err(X(msg))`) is not followed.

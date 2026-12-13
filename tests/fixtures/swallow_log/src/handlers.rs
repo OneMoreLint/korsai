@@ -8,7 +8,7 @@ pub struct Response {
     pub status: u16,
 }
 
-/// A handler that answers 200 although the work failed.
+/// A handler that answers 200 either way.
 pub fn handle_upload(path: &Path, body: &[u8]) -> Result<Response> {
     if let Err(err) = std::fs::write(path, body) {
         tracing::error!(%err, "upload failed");

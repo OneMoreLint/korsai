@@ -1100,6 +1100,7 @@ fn merge_swallows(
                     target: raw.target.clone(),
                     via: raw.via.clone(),
                     holds: raw.holds.clone(),
+                    shape: raw.shape.clone(),
                 });
             }
         }
