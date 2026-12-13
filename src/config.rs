@@ -30,7 +30,8 @@ Rule selection:
                  tuple-return-indexed, forwarding-wrapper,
                  panic-reachable-from-pub, single-instantiation-generic
 
-  korsai.toml at the workspace root sets the same choices; flags override it.
+  korsai.toml at the workspace root, or [workspace.metadata.korsai] in its
+  Cargo.toml, sets the same choices; flags override it.
 
 Findings:
   --baseline <file>        hide findings recorded in <file>, report new ones

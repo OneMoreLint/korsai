@@ -206,6 +206,39 @@ fn korsai_toml_selects_rules_and_excludes_paths() {
 }
 
 #[test]
+fn cargo_toml_metadata_holds_the_settings() {
+    let root = workspace("ux_mixed", None);
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let with = |table: &str, text: &str| {
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("{manifest}\n[{table}]\n{text}"),
+        )
+        .unwrap();
+    };
+    with("workspace.metadata.korsai", "profile = \"architecture\"\n");
+    assert_eq!(keys(&root, &[]), set(&[CYCLE]));
+    with("package.metadata.korsai", "profile = \"slop\"\n");
+    assert_eq!(keys(&root, &[]), set(&UNWIRED));
+
+    with("workspace.metadata.korsai", "profiles = \"slop\"\n");
+    let message = cli(&root, &[]).unwrap_err().to_string();
+    assert!(
+        message.contains("[workspace.metadata.korsai]")
+            && message.contains("unknown field `profiles`"),
+        "{message}"
+    );
+
+    with("workspace.metadata.korsai", "profile = \"slop\"\n");
+    write_toml(&root, "profile = \"architecture\"\n");
+    let message = cli(&root, &[]).unwrap_err().to_string();
+    assert!(
+        message.contains("korsai.toml") && message.contains("keep one"),
+        "{message}"
+    );
+}
+
+#[test]
 fn korsai_toml_mistakes_are_errors() {
     let root = workspace("ux_mixed", None);
     let error = |text: &str| {

@@ -197,7 +197,19 @@ fn included_files() {
 
 #[test]
 fn xtask_package_is_skipped() {
-    check(&[case("xtask_skipped", None, &["silent-error lib::clean"])]);
+    check(&[
+        case("xtask_skipped", None, &["silent-error lib::clean"]),
+        case(
+            "xtask_skipped",
+            Some("included"),
+            &[
+                "bool-literal-argument xtask::dist::run(release)",
+                "silent-error lib::clean",
+                "silent-error xtask::dist::run",
+                "stringly-error xtask::dist::run",
+            ],
+        ),
+    ]);
 }
 
 #[test]

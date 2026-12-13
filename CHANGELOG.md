@@ -6,6 +6,11 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Settings can live in the root `Cargo.toml` under `[workspace.metadata.korsai]` (`[package.metadata.korsai]` in a single package), with the keys of `korsai.toml`; settings in both places are an error
+- `include_xtask = true` in the settings reports findings in the `xtask` package again
+
 ### Changed
 
 - Findings in the workspace's `xtask` package are dropped as if `exclude_paths` listed its directory: by the cargo-xtask convention it holds the workspace's own build and release scripts. It is still analyzed, so an item that only `xtask` uses is not reported as unused

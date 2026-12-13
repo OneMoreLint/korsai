@@ -1,5 +1,5 @@
-//! korsai.toml at the workspace root, and the rule selection that the
-//! command line and the file make together.
+//! The settings in korsai.toml or the `[workspace.metadata.korsai]` table of the root
+//! `Cargo.toml`, and the rule selection that the command line and they make together.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,6 +25,9 @@ struct File {
     exclude_paths: Vec<String>,
     #[serde(default)]
     generated: Vec<String>,
+    /// Report findings in the workspace's `xtask` package too.
+    #[serde(default)]
+    include_xtask: bool,
     #[serde(default)]
     rules: BTreeMap<String, toml::Table>,
 }
@@ -107,40 +110,35 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Reads korsai.toml, if the workspace has one, under `configuration`.
+    /// Reads the settings of the workspace, if it has any, under `configuration`.
     /// `workspace` is Cargo's workspace root (`cargo metadata`); findings under `xtask`, the
-    /// directory of the workspace's `xtask` package, are dropped like those under `exclude_paths`.
+    /// directory of the workspace's `xtask` package, are dropped like those under
+    /// `exclude_paths` unless the settings set `include_xtask`.
     ///
     /// # Errors
     ///
-    /// Returns a message for an unreadable or malformed korsai.toml, an unknown
-    /// key, rule or profile in it, or `profile` and `only` set together.
+    /// Returns a message for an unreadable or malformed korsai.toml or root `Cargo.toml`,
+    /// settings in both, an unknown key, rule or profile in them, or `profile` and `only`
+    /// set together.
     pub fn load(
         configuration: &Configuration,
         workspace: &Path,
         xtask: Option<String>,
     ) -> Result<Settings, Error> {
         let workspace = workspace.to_path_buf();
-        let path = workspace.join(FILE_NAME);
-        let file = match fs::read_to_string(&path) {
-            Ok(text) => toml::from_str::<File>(&text)
-                .map_err(|error| format!("{}: {error}", path.display()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => File::default(),
-            Err(error) => {
-                return Err(Error::new(format!(
-                    "cannot read {}: {error}",
-                    path.display()
-                )));
-            }
-        };
-        let in_file = |error: Error| Error::new(format!("{}: {error}", path.display()));
+        let (file, source) = read(&workspace)?;
+        let in_file = |error: Error| Error::new(format!("{source}: {error}"));
         let (switches, options) = rule_tables(&file.rules).map_err(in_file)?;
         let selected = select(configuration, &file, &switches).map_err(in_file)?;
         Ok(Settings {
             workspace,
             selected,
             options,
-            exclude_paths: file.exclude_paths.into_iter().chain(xtask).collect(),
+            exclude_paths: file
+                .exclude_paths
+                .into_iter()
+                .chain(xtask.filter(|_| !file.include_xtask))
+                .collect(),
             generated: file.generated,
         })
     }
@@ -173,6 +171,57 @@ impl Settings {
     #[must_use]
     pub fn out_of_scope(&self, file: &str) -> bool {
         self.excluded(file) || self.generated(file)
+    }
+}
+
+/// The settings of the workspace and where they come from: korsai.toml, or the
+/// `[workspace.metadata.korsai]` (or `[package.metadata.korsai]`) table of the root
+/// `Cargo.toml`. Neither is the default settings; both is an error.
+fn read(workspace: &Path) -> Result<(File, String), Error> {
+    let path = workspace.join(FILE_NAME);
+    let own = text(&path)?
+        .map(|text| {
+            toml::from_str::<File>(&text).map_err(|error| format!("{}: {error}", path.display()))
+        })
+        .transpose()?;
+    let manifest = workspace.join("Cargo.toml");
+    let table = match text(&manifest)? {
+        Some(text) => toml::from_str::<toml::Table>(&text)
+            .map_err(|error| format!("{}: {error}", manifest.display()))?,
+        None => toml::Table::new(),
+    };
+    let section = ["workspace", "package"].into_iter().find_map(|owner| {
+        let value = table.get(owner)?.get("metadata")?.get("korsai")?;
+        Some((
+            format!("{} [{owner}.metadata.korsai]", manifest.display()),
+            value.clone(),
+        ))
+    });
+    match (own, section) {
+        (Some(_), Some((source, _))) => Err(Error::new(format!(
+            "korsai settings are in both {} and {source}: keep one",
+            path.display()
+        ))),
+        (Some(file), None) => Ok((file, path.display().to_string())),
+        (None, Some((source, value))) => {
+            let file = value
+                .try_into::<File>()
+                .map_err(|error| format!("{source}: {error}"))?;
+            Ok((file, source))
+        }
+        (None, None) => Ok((File::default(), path.display().to_string())),
+    }
+}
+
+/// The text of the file at `path`, or `None` when there is none.
+fn text(path: &Path) -> Result<Option<String>, Error> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::new(format!(
+            "cannot read {}: {error}",
+            path.display()
+        ))),
     }
 }
 

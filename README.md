@@ -148,9 +148,9 @@ korsai check --baseline korsai-baseline.json
 
 `korsai` exits with **`0`** when clean, **`1`** when findings are reported, and **`2`** on build or CLI errors — ready for CI and coding-agent verification loops out of the box. The workspace must compile: when it does not, `korsai` prints rustc's errors and exits with `2`. It never modifies the workspace: its build cache and its copy of `Cargo.lock` live in `target/korsai`.
 
-### 3. Configure with `korsai.toml`
+### 3. Configure with `korsai.toml` or `Cargo.toml`
 
-Put `korsai.toml` next to the workspace's root `Cargo.toml`. Every key is optional; unknown keys, rules and profiles are errors.
+Put `korsai.toml` next to the workspace's root `Cargo.toml`, or put the same keys in that `Cargo.toml` under `[workspace.metadata.korsai]` (`[package.metadata.korsai]` in a single package without `[workspace]`); Cargo leaves the table alone. Settings in both places are an error. Every key is optional; unknown keys, rules and profiles are errors.
 
 ```toml
 # Profiles to run: "slop", "architecture" or "all" (the default).
@@ -164,10 +164,12 @@ ignore = ["long-file"]
 
 # Drop findings located under these paths (globs relative to the workspace
 # root; `*` and `?` match within a path segment, `**` across segments).
-# The workspace's `xtask` package is excluded this way without being listed:
-# it holds the workspace's own build scripts. It is still analyzed, so what
-# only it uses counts as used.
 exclude_paths = ["crates/legacy", "src/generated/**"]
+
+# The workspace's `xtask` package is excluded the same way without being
+# listed: it holds the workspace's own build scripts. It is still analyzed, so
+# what only it uses counts as used. Report its findings too:
+# include_xtask = true
 
 # Generated files, same globs. Findings located in them are dropped, and so is an
 # `impl-away-from-type` finding for a hand-written `impl` of a type declared in one.
