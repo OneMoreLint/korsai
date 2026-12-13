@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use rustc_attr_ir::{Attribute, AttributeKind};
@@ -14,8 +14,8 @@ use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::{
-    CanonicalKey, CrateFacts, RawAccessor, RawBlockingCall, RawClock, RawFile, RawForwarder,
-    RawItem, RawModule, RawRef, RawSwallowedError, RawTraitImpl, RawTraitInfo, Role, TargetInfo,
+    CanonicalKey, CrateFacts, RawAccessor, RawBlockingCall, RawClock, RawCrateAllow, RawFile,
+    RawForwarder, RawItem, RawModule, RawRef, RawSwallowedError, RawTraitImpl, RawTraitInfo, Role, TargetInfo,
     WireAccess, WireFieldFacts, WireItemKind, WorkspacePlan,
 };
 
@@ -34,7 +34,7 @@ pub fn extract(
     target: &TargetInfo,
     is_test_harness: bool,
 ) -> CrateFacts {
-    let keys = KeyBuilder::new(tcx, plan, &target.package);
+    let keys = KeyBuilder::new(tcx, plan, target);
     let ws_root = Path::new(&plan.workspace_root);
     let current_manifest_dir = plan
         .packages
@@ -88,7 +88,7 @@ pub fn extract(
         measured: HashSet::new(),
         measured_locals: HashSet::new(),
         context: WalkContext {
-            module: Vec::new(),
+            module: keys.root_path(),
             holder: None,
             test: target.role != Role::Normal,
             in_async: false,
@@ -99,7 +99,7 @@ pub fn extract(
         current_typeck: None,
     };
 
-    let mut derive_used: HashSet<CanonicalKey> = HashSet::new();
+    let mut derive_used: BTreeSet<CanonicalKey> = BTreeSet::new();
     let crate_items = tcx.hir_crate_items(());
     for item_id in crate_items.free_items() {
         let item = tcx.hir_item(item_id);
@@ -152,7 +152,7 @@ fn collect_modules(
     let root_path = Path::new(&target.src_path);
     let (root_lines, root_generated) = file_stats(root_path);
     facts.modules.push(RawModule {
-        path: Vec::new(),
+        path: keys.root_path(),
         file: root_rel,
         lines: root_lines,
         generated: root_generated,
@@ -412,6 +412,7 @@ fn base_raw_item(
         from_macro,
         is_cli_dto: false,
         field: None,
+        crate_allow: None,
         key,
     }
 }
@@ -436,6 +437,7 @@ fn collect_item<'tcx>(
     let exported = tcx.effective_visibilities(()).is_reachable(local_did);
     let allow_dead_code = errors::has_unjustified_allow_dead_code(tcx, local_did);
     let dead_code_justified = errors::has_justified_allow_dead_code(tcx, local_did);
+    let crate_allow = crate_allow(tcx, ws_root, local_did);
     let is_cli_dto = cli_dto_types.contains(&def_id);
     let vis_is_public = tcx.visibility(local_did).is_public();
     let from_macro = is_non_include_macro(item.span);
@@ -448,6 +450,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Type;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 raw.is_entry_or_ffi = errors::is_entry_or_ffi(tcx, local_did, false, &key.name, item.span);
                 raw.is_cli_dto = is_cli_dto;
                 push_item(items, item_parents, raw);
@@ -460,6 +463,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Type;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 raw.is_entry_or_ffi = errors::is_entry_or_ffi(tcx, local_did, false, &key.name, item.span);
                 raw.is_cli_dto = is_cli_dto;
                 push_item(items, item_parents, raw);
@@ -487,6 +491,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Type;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 push_item(items, item_parents, raw);
                 for ti_ref in *trait_items {
                     let ti = tcx.hir_trait_item(*ti_ref);
@@ -504,6 +509,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Type;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 push_item(items, item_parents, raw);
             }
         }
@@ -514,6 +520,7 @@ fn collect_item<'tcx>(
                 raw.kind = WireItemKind::Constant;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 raw.is_entry_or_ffi = ffi;
                 push_item(items, item_parents, raw);
             }
@@ -533,6 +540,7 @@ fn collect_item<'tcx>(
                 raw.own_test = own_test;
                 raw.allow_dead_code = allow_dead_code;
                 raw.dead_code_justified = dead_code_justified;
+                raw.crate_allow.clone_from(&crate_allow);
                 raw.is_entry_or_ffi = ffi;
                 raw.is_async = is_async;
                 raw.async_like = async_like;
@@ -558,6 +566,16 @@ fn collect_item<'tcx>(
         }
         _ => {}
     }
+}
+
+fn crate_allow(tcx: TyCtxt<'_>, ws_root: &Path, local_did: LocalDefId) -> Option<RawCrateAllow> {
+    let (attr_span, allowed) = errors::crate_root_dead_code_allow(tcx, local_did)?;
+    let (file, line) = span_location(tcx, ws_root, attr_span);
+    Some(RawCrateAllow {
+        file,
+        line,
+        lint: allowed,
+    })
 }
 
 fn push_item(
@@ -611,6 +629,7 @@ fn collect_fields<'tcx>(
                     from_macro: is_non_include_macro(field.span),
                     is_cli_dto: false,
                     field: Some(WireFieldFacts { shape, may_escape }),
+                    crate_allow: None,
                     key: field_key,
                 },
             );
@@ -661,6 +680,7 @@ fn collect_impl<'tcx>(
             from_macro: impl_from_macro,
             is_cli_dto: false,
             field: None,
+            crate_allow: None,
             key: impl_key.clone(),
         },
     );
@@ -682,19 +702,15 @@ fn collect_impl<'tcx>(
         let allow_dead_code = errors::has_unjustified_allow_dead_code(tcx, ii_local);
         let dead_code_justified = errors::has_justified_allow_dead_code(tcx, ii_local);
         let from_macro = impl_from_macro || is_non_include_macro(ii.span);
-        let (takes_self, is_async, is_extern) = match &ii.kind {
-            ImplItemKind::Fn(sig, _) => (
+        let (takes_self, is_async, is_extern, async_like) = match &ii.kind {
+            ImplItemKind::Fn(sig, body) => (
                 sig.decl.implicit_self().has_implicit_self(),
                 sig.header.is_async(),
                 !matches!(sig.header.abi, rustc_abi::ExternAbi::Rust),
+                !sig.header.is_async()
+                    && blocking::is_async_like(tcx, ii_local, tcx.hir_body(*body)),
             ),
-            _ => (false, false, false),
-        };
-        let async_like = match &ii.kind {
-            ImplItemKind::Fn(_, body) => {
-                !is_async && blocking::is_async_like(tcx, ii_local, tcx.hir_body(*body))
-            }
-            _ => false,
+            _ => (false, false, false, false),
         };
         let ffi = errors::is_entry_or_ffi(tcx, ii_local, is_extern, ii.ident.as_str(), ii.span)
             || is_wasm_bindgen_export(wasm_bindgen_exports, ii.ident.as_str());
@@ -726,6 +742,7 @@ fn collect_impl<'tcx>(
                 from_macro,
                 is_cli_dto: false,
                 field: None,
+                crate_allow: crate_allow(tcx, ws_root, ii_local),
                 key: ii_key,
             },
         );
@@ -759,7 +776,7 @@ struct MacroUseVisitor<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     typeck: Option<&'tcx TypeckResults<'tcx>>,
-    used: &'a mut HashSet<CanonicalKey>,
+    used: &'a mut BTreeSet<CanonicalKey>,
 }
 
 impl MacroUseVisitor<'_, '_> {
@@ -915,7 +932,7 @@ fn collect_macro_uses<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
     item: &'tcx hir::Item<'tcx>,
-    used: &mut HashSet<CanonicalKey>,
+    used: &mut BTreeSet<CanonicalKey>,
 ) {
     let mut visitor = MacroUseVisitor {
         tcx,
@@ -1369,12 +1386,14 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
         access: WireAccess,
         result: Option<WireAccess>,
     ) {
-        if self.written_by_another_package(span) {
-            return;
-        }
+        // A reference expanded from another package's macro (`common::log_event!` expanding to
+        // `$crate::telemetry::emit(..)`) still keeps its target alive; it is recorded at the
+        // user's call site and flagged so structural rules can ignore it.
+        let foreign_macro = self.written_by_another_package(span);
         let Some(item) = self.keys.key_for_def(def_id) else {
             return;
         };
+        let span = if foreign_macro { span.source_callsite() } else { span };
         let Some((file, line)) = self.position(span) else {
             return;
         };
@@ -1388,6 +1407,7 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
             result,
             test: self.context.test,
             offloaded: self.context.in_offload,
+            foreign_macro,
         });
     }
 

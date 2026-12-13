@@ -113,7 +113,7 @@ fn uses(program: &Program, thing_of: &[Option<ThingId>]) -> Vec<Use> {
     let is_wrapper = |id: ItemId| program.wrappers.contains_key(&id);
     let mut uses = Vec::new();
     for (index, reference) in program.references.iter().enumerate() {
-        if reference.test || reference.holder.is_some_and(is_wrapper) {
+        if reference.test || reference.foreign_macro || reference.holder.is_some_and(is_wrapper) {
             continue;
         }
         let from = reference.holder.and_then(|holder| thing_of[holder.index()]);

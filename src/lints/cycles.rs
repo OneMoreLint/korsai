@@ -8,7 +8,7 @@ use crate::graph::circles;
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let tree = &program.tree;
     let mut ties: BTreeMap<NodeId, BTreeMap<(NodeId, NodeId), Tie>> = BTreeMap::new();
-    for reference in program.references.iter().filter(|r| !r.test) {
+    for reference in program.references.iter().filter(|r| !r.test && !r.foreign_macro) {
         let item = program.item(reference.item);
         if item.in_test_scope() || item.kind == ItemKind::Type {
             continue;

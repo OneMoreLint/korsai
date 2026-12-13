@@ -10,6 +10,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 - `silent-error`: report `let _x = <Result>` when `_x` is never used, `drop(<Result>)`, `Err(_) => return Ok(..)` / `return Default::default()` (success on failure), and `if let Ok(..) = <Result>` without `else` when the error is an I/O, parse, network or database error (except `read_dir`, where a missing directory means nothing to walk), each under its own kind.
 - `blocking-in-async`: report `Path::{exists,try_exists,is_file,is_dir,metadata,symlink_metadata,read_dir,read_link,canonicalize}`, `fs::{OpenOptions::open,read_link,hard_link,set_permissions,exists}`, `Child::{wait,wait_with_output}`, `mpsc::Receiver::{recv,recv_timeout}`, `JoinHandle::join`, `Barrier::wait`, `Condvar::wait*`, `ToSocketAddrs::to_socket_addrs`, `futures::executor::block_on`, `tokio::runtime::{Runtime,Handle}::block_on`, `reqwest::blocking`, `ureq` and `rusqlite` calls, and `std::io::{Read,Write,BufRead,Seek}` methods on a `std::fs::File`; treat `async || {}` closures as async, and start the transitive search from functions that return a future built from an `async` block (`-> impl Future`, `-> Pin<Box<dyn Future>>`, `#[async_trait]`).
+- `unwired-code`: a bare crate-root `#![allow(dead_code)]` / `#![allow(unused)]` (no `reason`, not through `cfg_attr`) is reported once at the attribute when it hides production-unreferenced items, listing up to 10 of them; the hidden items are not reported one by one.
 
 ### Changed
 
@@ -33,6 +34,11 @@ All notable changes to `korsai` are documented here. The format follows
 - `time-in-test`: a `tokio::time::pause()` outside any item no longer silences every clock in the crate, a pause inside a helper the test calls is recognized, pausing no longer hides `std::thread::sleep`, and `start_paused = true` is read from the attribute's tokens.
 - `wide-directory`: skip `src/bin/` and directories whose members are different workspace packages (`crates/` in a monorepo).
 - Add `preserve_rpath` to the generated Homebrew formula so macOS installs do not fail Mach-O dylib ID relocation on bundled `rustc` libraries.
+- Item identity across targets: a binary, example, test, bench or build script that declares a module with the same path as the library's (`src/bin/tool/util.rs` vs `src/util.rs`) no longer merges with it, which produced false `module-cycle`s and merged dead items. Such a target's items are keyed under a target segment and shown as `app::bin:tool::util::helper` (`bin:`, `example:`, `test:`, `bench:`, `build-script:`); targets that only share files with the library (`#[path]`, `include!`, `mod` compiled twice) or define nothing conflicting keep plain names.
+- Impl identity: impl keys include the generic arguments of the trait and of the self type, so `impl Handler<u8> for Svc` and `impl Handler<u16> for Svc` (or `impl Wrap<u8>` and `impl Wrap<u16>`) stay distinct. `single-impl-trait` counts each of them as an implementation and no longer reports a generic trait implemented by one type at several instantiations.
+- `unwired-code`: references written inside another workspace package's `macro_rules!` (`common::log_event!` expanding to `$crate::telemetry::emit(..)`) now keep their target alive; they are positioned at the call site and ignored by `module-cycle`, `tangle`, `field-leak` and `shallow-module`.
+- `unwired-code`: `dead_code` suppression follows the compiler's effective lint level. Module-level `#![allow(dead_code)]`, `#[cfg_attr(.., allow(dead_code))]`, `allow`/`expect` with a `reason`, and command-line allows count as justified; a bare item-level (or enclosing `impl`) `#[allow(dead_code)]` or `#[expect(dead_code)]` is still reported as suppressed.
+- Facts are byte-identical across runs (`derive_used` and test clock grouping were emitted in hash order), and diagnostics are sorted by lint, key, location and message.
 
 ## [0.1.0] - 2026-12-13
 

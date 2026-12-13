@@ -146,6 +146,17 @@ pub struct RawItem {
     #[serde(default)]
     pub is_cli_dto: bool,
     pub field: Option<WireFieldFacts>,
+    /// The bare crate-root `#![allow(dead_code)]` that silences this item, if any.
+    #[serde(default)]
+    pub crate_allow: Option<RawCrateAllow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RawCrateAllow {
+    pub file: Option<String>,
+    pub line: u32,
+    /// Lint name the attribute allows: `dead_code`, `unused` or `warnings`.
+    pub lint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +171,10 @@ pub struct RawRef {
     pub test: bool,
     #[serde(default)]
     pub offloaded: bool,
+    /// Written inside a `macro_rules!` body (or other expansion) of another package; positioned
+    /// at the user's call site. Counts for liveness and call graphs, not for module structure.
+    #[serde(default)]
+    pub foreign_macro: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

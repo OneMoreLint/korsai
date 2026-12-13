@@ -4,18 +4,21 @@ use rustc_hir::def::{CtorOf, DefKind};
 use rustc_hir::def_id::DefId;
 use rustc_middle::ty::{self, TyCtxt};
 
-use korsai::wire::{CanonicalKey, WireItemKind, WorkspacePlan};
+use korsai::wire::{CanonicalKey, TargetInfo, WireItemKind, WorkspacePlan};
 
 use super::types;
 
 pub struct KeyBuilder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     current_package: &'a str,
+    /// Leading module segment for items defined in this target, `None` for the package's
+    /// primary target (see [`target_segment`]).
+    target_segment: Option<String>,
     lib_crate_to_package: HashMap<String, String>,
 }
 
 impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>, plan: &'a WorkspacePlan, current_package: &'a str) -> Self {
+    pub fn new(tcx: TyCtxt<'tcx>, plan: &'a WorkspacePlan, target: &'a TargetInfo) -> Self {
         let mut lib_crate_to_package = HashMap::new();
         for pkg in &plan.packages {
             if let Some(lib_crate) = &pkg.lib_crate {
@@ -24,9 +27,16 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         }
         Self {
             tcx,
-            current_package,
+            current_package: &target.package,
+            target_segment: target_segment(target),
             lib_crate_to_package,
         }
+    }
+
+    /// Module path of this target's crate root: empty for the primary target, otherwise the
+    /// target discriminator segment.
+    pub fn root_path(&self) -> Vec<String> {
+        self.target_segment.iter().cloned().collect()
     }
 
     pub fn package_for_def(&self, def_id: DefId) -> Option<String> {
@@ -43,6 +53,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
 
     pub fn module_path(&self, def_id: DefId) -> Vec<String> {
         let mut path = Vec::new();
+        let local = def_id.is_local();
         let mut cursor = if matches!(self.tcx.def_kind(def_id), DefKind::Mod) {
             Some(def_id)
         } else {
@@ -53,6 +64,9 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
                 path.push(self.tcx.item_name(id).as_str().to_owned());
             }
             cursor = self.tcx.opt_parent(id);
+        }
+        if local && let Some(segment) = &self.target_segment {
+            path.push(segment.clone());
         }
         path.reverse();
         path
@@ -192,6 +206,13 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         self.key_for_def(adt_def.did())
     }
 
+    /// Returns `(assoc item prefix, impl item name)` for an impl block.
+    ///
+    /// Generic arguments of the trait and of the self type are part of the name, so
+    /// `impl Handler<u8> for Svc` and `impl Handler<u16> for Svc` stay apart
+    /// (`<Svc as Handler<u8>>`, `<Svc as Handler<u16>>`), as do `impl Foo<u8>` and `impl Foo<u16>`.
+    /// Lifetimes are left out. An inherent impl over the type's own parameters keeps the bare
+    /// type name as prefix (`Foo::new`), a concrete instantiation spells it out (`Foo<u8>::new`).
     fn impl_names(&self, impl_did: DefId) -> (String, String) {
         let self_ty = types::peel_refs(
             self.tcx
@@ -199,22 +220,106 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
                 .instantiate_identity()
                 .skip_normalization(),
         );
-        let type_name = match self_ty.kind() {
-            ty::Adt(adt_def, _) => self.tcx.item_name(adt_def.did()).as_str().to_owned(),
-            _ => types::text(self.tcx, self_ty),
-        };
-        let trait_name = self.tcx.impl_opt_trait_ref(impl_did).map(|tr| {
-            self.tcx
-                .item_name(tr.instantiate_identity().skip_normalization().def_id)
-                .as_str()
-                .to_owned()
-        });
-        if let Some(tr) = trait_name {
-            let prefix = format!("<{type_name} as {tr}>");
+        let type_text = self.ty_text(self_ty);
+        if let Some(tr) = self.tcx.impl_opt_trait_ref(impl_did) {
+            let trait_ref = tr.instantiate_identity().skip_normalization();
+            let trait_name = self.tcx.item_name(trait_ref.def_id);
+            let args = self.args_text(trait_ref.args.iter().skip(1));
+            let prefix = format!("<{type_text} as {trait_name}{args}>");
             (prefix.clone(), prefix)
         } else {
-            let impl_name = format!("impl {type_name}");
-            (type_name, impl_name)
+            let assoc_prefix = match self_ty.kind() {
+                ty::Adt(adt_def, args)
+                    if args.types().all(|arg| matches!(arg.kind(), ty::Param(_)))
+                        && args.consts().all(|arg| matches!(arg.kind(), ty::ConstKind::Param(_))) =>
+                {
+                    self.tcx.item_name(adt_def.did()).as_str().to_owned()
+                }
+                _ => type_text.clone(),
+            };
+            (assoc_prefix, format!("impl {type_text}"))
         }
     }
+
+    /// Stable text for a type in an impl key: item names instead of paths, no lifetimes, no hashes.
+    fn ty_text(&self, ty: ty::Ty<'tcx>) -> String {
+        match ty.kind() {
+            ty::Adt(adt_def, args) => format!(
+                "{}{}",
+                self.tcx.item_name(adt_def.did()),
+                self.args_text(args.iter())
+            ),
+            ty::Ref(_, inner, mutbl) => {
+                let prefix = if mutbl.is_mut() { "&mut " } else { "&" };
+                format!("{prefix}{}", self.ty_text(inner))
+            }
+            ty::RawPtr(inner, mutbl) => {
+                let prefix = if mutbl.is_mut() { "*mut " } else { "*const " };
+                format!("{prefix}{}", self.ty_text(inner))
+            }
+            ty::Slice(inner) => format!("[{}]", self.ty_text(inner)),
+            ty::Array(inner, len) => format!("[{}; {}]", self.ty_text(inner), self.const_text(len)),
+            ty::Tuple(fields) => {
+                let rendered: Vec<String> = fields.iter().map(|field| self.ty_text(field)).collect();
+                if rendered.len() == 1 {
+                    format!("({},)", rendered[0])
+                } else {
+                    format!("({})", rendered.join(", "))
+                }
+            }
+            ty::Param(param) => param.name.as_str().to_owned(),
+            _ => {
+                let erased = self.tcx.erase_and_anonymize_regions(ty);
+                let _no_trimmed = ty::print::NoTrimmedGuard::new();
+                let _no_visible = ty::print::NoVisibleGuard::new();
+                erased.to_string()
+            }
+        }
+    }
+
+    fn const_text(&self, ct: ty::Const<'tcx>) -> String {
+        let _no_trimmed = ty::print::NoTrimmedGuard::new();
+        let _no_visible = ty::print::NoVisibleGuard::new();
+        self.tcx.erase_and_anonymize_regions(ct).to_string()
+    }
+
+    /// `<A, B>` for the type and const arguments, empty when there are none.
+    fn args_text(&self, args: impl Iterator<Item = ty::GenericArg<'tcx>>) -> String {
+        let rendered: Vec<String> = args
+            .filter_map(|arg| match arg.kind() {
+                ty::GenericArgKind::Type(ty) => Some(self.ty_text(ty)),
+                ty::GenericArgKind::Const(ct) => Some(self.const_text(ct)),
+                ty::GenericArgKind::Lifetime(_) => None,
+            })
+            .collect();
+        if rendered.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", rendered.join(", "))
+        }
+    }
+}
+
+/// Leading module segment for the items of a non-library target.
+///
+/// Every target of a package shares the package name, and module paths start at each crate
+/// root, so `src/bin/tool/util.rs` (`mod util;` in the bin) and `src/util.rs` (`mod util;` in the
+/// lib) would otherwise get the same keys and merge. The library (compiled normally or with
+/// `--test`) keeps plain paths; every other target gets `bin:<name>`, `build-script:<name>`,
+/// `example:<name>`, `test:<name>` or `bench:<name>` in front. Items a target uses from the
+/// library through the extern crate are not local and keep the library's keys. Phase 2
+/// (`facts::merge`) folds a target back into the plain namespace when none of its items
+/// disagrees with one the package already has, so the segment only shows up in diagnostics
+/// (`app::bin:tool::util::helper`) when it is needed to tell two definitions apart.
+fn target_segment(target: &TargetInfo) -> Option<String> {
+    let kind = match target.rank {
+        0 => return None,
+        1 => "bin",
+        2 => "build-script",
+        3 => "example",
+        4 => "test",
+        5 => "bench",
+        _ => "target",
+    };
+    Some(format!("{kind}:{}", target.crate_name))
 }

@@ -1060,3 +1060,147 @@ fn wide_directory_skips_workspace_package_and_bin_directories() {
         .collect();
     assert_eq!(wide, BTreeSet::new());
 }
+
+#[test]
+fn ident_non_lib_targets_keep_their_own_modules() {
+    // `src/bin/tool/{net,util}.rs` must not merge with the library's `src/{net,util}.rs`: no
+    // module cycle across them, and each `lib_dead` is its own item. The library compiled with
+    // `--test` still unifies with the normal library (`only_tested` is only test-referenced).
+    // `src/main.rs` and the library both compile `src/shared.rs`: one item, plain name.
+    // References written by `common::log_event!` keep `common::telemetry::emit` alive.
+    check(&[case(
+        "ident_targets",
+        None,
+        &[
+            "unwired-code app::bin:tool::util::lib_dead",
+            "unwired-code app::only_tested",
+            "unwired-code app::shared::shared_dead",
+            "unwired-code app::util::lib_dead",
+            "unwired-code common::telemetry::never_emitted",
+        ],
+    )]);
+}
+
+#[test]
+fn ident_impls_keep_generic_arguments_apart() {
+    // `Handler<u8>` and `Handler<u16>` on one type are two implementations; `Codec<u8>` alone is
+    // one; `Wrap<u8>::widen` being used does not keep `Wrap<u16>::widen` alive.
+    check(&[case(
+        "ident_impls",
+        None,
+        &[
+            "single-impl-trait impls::Codec",
+            "unwired-code impls::Wrap<u16>::widen",
+        ],
+    )]);
+}
+
+#[test]
+fn ident_dead_code_suppression_follows_lint_levels() {
+    let configuration = Configuration {
+        root: workspace("ident_dead_code", None),
+        ..Configuration::default()
+    };
+    let found: BTreeSet<(String, bool)> = run(&configuration)
+        .unwrap()
+        .into_iter()
+        .map(|diagnostic| {
+            let suppressed = diagnostic.message.contains("suppressed with `#[allow(dead_code)]`");
+            (format!("{} {}", diagnostic.lint.name(), diagnostic.key), suppressed)
+        })
+        .collect();
+    let expected: BTreeSet<(String, bool)> = [
+        // Nothing constructs `Engine`: dead by reachability, and its impl's allow does not cover it.
+        ("unwired-code deadcode::Engine", false),
+        ("unwired-code deadcode::Engine::idle", true),
+        ("unwired-code deadcode::bare_allow", true),
+        ("unwired-code deadcode::bare_expect", true),
+        ("unwired-code deadcode::plain_dead", false),
+    ]
+    .into_iter()
+    .map(|(key, suppressed)| (key.to_owned(), suppressed))
+    .collect();
+    assert_eq!(found, expected);
+}
+
+fn facts_snapshot(dir: &Path, into: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            facts_snapshot(&path, into);
+        } else if path.extension().is_some_and(|ext| ext == "json") {
+            into.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn ident_facts_are_byte_identical_across_clean_runs() {
+    let root = workspace("ident_targets", None);
+    let analyse = || {
+        let target = root.join("target").join("korsai");
+        let _ = fs::remove_dir_all(&target);
+        let configuration = Configuration {
+            root: root.clone(),
+            ..Configuration::default()
+        };
+        run(&configuration).unwrap();
+        let mut facts = std::collections::BTreeMap::new();
+        facts_snapshot(&target.join("facts"), &mut facts);
+        facts
+    };
+    let first = analyse();
+    let second = analyse();
+    assert!(first.len() > 1, "no facts written: {:?}", first.keys());
+    let differing: Vec<&PathBuf> = first
+        .iter()
+        .filter(|(path, bytes)| second.get(*path) != Some(*bytes))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>());
+    assert!(differing.is_empty(), "facts differ between runs: {differing:?}");
+}
+
+#[test]
+fn ident_crate_root_allow_is_reported_once_at_the_attribute() {
+    // A bare crate-root `#![allow(dead_code)]` / `#![allow(unused)]` keeps the items out of
+    // `unwired-code` one by one, but is reported once at the attribute when it hides any
+    // production-unreferenced item. A reason, `cfg_attr`, or a non-root module-level allow stays
+    // silent, and a bare root allow that hides nothing is not reported.
+    let configuration = Configuration {
+        root: workspace("ident_crate_allow", None),
+        ..Configuration::default()
+    };
+    let diagnostics = run(&configuration).unwrap();
+    let found: BTreeSet<String> = diagnostics
+        .iter()
+        .map(|diagnostic| format!("{} {}", diagnostic.lint.name(), diagnostic.key))
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "unwired-code bare/src/lib.rs#![allow(dead_code)]".to_owned(),
+            "unwired-code tool/src/main.rs#![allow(dead_code)]".to_owned(),
+        ])
+    );
+    let bare = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.key.starts_with("bare/"))
+        .unwrap();
+    assert_eq!(
+        bare.message,
+        "crate-level `#![allow(dead_code)]` without a reason hides 12 unreferenced items"
+    );
+    let location = bare.location.as_ref().unwrap();
+    assert_eq!((location.file.as_str(), location.line), ("bare/src/lib.rs", 1));
+    let hidden: Vec<&String> = bare.notes.iter().filter(|note| note.starts_with("hidden: ")).collect();
+    assert_eq!(hidden.len(), 10);
+    assert_eq!(hidden[0], "hidden: `bare::dead_00`");
+    assert!(bare.notes.contains(&"and 2 more".to_owned()));
+    assert!(!bare.notes.iter().any(|note| note.contains("module_level")));
+    let tool = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.key.starts_with("tool/"))
+        .unwrap();
+    assert_eq!(tool.notes[0], "hidden: `tool::leftover`");
+}

@@ -8,12 +8,8 @@ use crate::facts::{ItemId, ItemKind, Program};
 /// (entry points, exported API of publishable libraries, dev-only packages, items the
 /// rule never judges) along production references, and each dead group is reported once.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let trait_ids: HashSet<ItemId> = program.traits.iter().map(|t| t.item).collect();
     let refs = collect_refs(program);
-    let judged: Vec<bool> = (0..program.items.len())
-        .map(|index| is_judged(program, &trait_ids, ItemId::new(index)))
-        .collect();
-    let alive = sweep(program, &refs, &judged);
+    let (judged, alive) = liveness(program, &refs, false);
 
     let dead = |id: ItemId| judged[id.index()] && !alive[id.index()];
     let mut diagnostics = Vec::new();
@@ -67,6 +63,31 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// Which items the rule judges and which of them production reaches. With
+/// `judge_crate_allowed`, items silenced only by a bare crate-root `#![allow(dead_code)]` are
+/// judged too instead of acting as roots (what the allow hides, for `crate_allow`).
+fn liveness(program: &Program, refs: &Refs, judge_crate_allowed: bool) -> (Vec<bool>, Vec<bool>) {
+    let trait_ids: HashSet<ItemId> = program.traits.iter().map(|t| t.item).collect();
+    let judged: Vec<bool> = (0..program.items.len())
+        .map(|index| is_judged(program, &trait_ids, ItemId::new(index), judge_crate_allowed))
+        .collect();
+    let alive = sweep(program, refs, &judged);
+    (judged, alive)
+}
+
+/// Items a bare crate-root `#![allow(dead_code)]` keeps out of this rule although production
+/// does not reach them.
+pub fn hidden_by_crate_allow(program: &Program) -> Vec<bool> {
+    let refs = collect_refs(program);
+    let (judged, alive) = liveness(program, &refs, true);
+    program
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| item.crate_allow.is_some() && judged[index] && !alive[index])
+        .collect()
+}
+
 struct Refs {
     /// Production references, by holder.
     uses: Vec<Vec<ItemId>>,
@@ -117,7 +138,12 @@ fn collect_refs(program: &Program) -> Refs {
 
 /// Items the rule may report: production functions, types and constants with a real
 /// workspace location that no exemption covers. Everything else it never reports is a root.
-fn is_judged(program: &Program, trait_ids: &HashSet<ItemId>, id: ItemId) -> bool {
+fn is_judged(
+    program: &Program,
+    trait_ids: &HashSet<ItemId>,
+    id: ItemId,
+    judge_crate_allowed: bool,
+) -> bool {
     let item = program.item(id);
     if item.is_test()
         || !matches!(
@@ -137,7 +163,7 @@ fn is_judged(program: &Program, trait_ids: &HashSet<ItemId>, id: ItemId) -> bool
     }
     if item.is_entry_or_ffi
         || item.from_macro
-        || item.dead_code_justified
+        || (item.dead_code_justified && !(judge_crate_allowed && item.crate_allow.is_some()))
         || item
             .name
             .rsplit("::")

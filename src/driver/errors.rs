@@ -1,11 +1,16 @@
-use rustc_attr_ir::lint::LintCheckKind;
+extern crate rustc_lint_defs;
+
 use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    Arm, Block, Expr, ExprKind, HirId, MatchSource, Node, Pat, PatKind, QPath, Stmt, StmtKind,
+    Arm, Block, Expr, ExprKind, HirId, Item, ItemKind, MatchSource, Node, Pat, PatKind, QPath,
+    Stmt, StmtKind,
 };
+use rustc_lint_defs::Level;
+use rustc_lint_defs::builtin::DEAD_CODE;
+use rustc_middle::lint::LintLevelSource;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 use rustc_structures::CrateType;
@@ -23,43 +28,97 @@ pub fn is_drop_impl(tcx: TyCtxt<'_>, impl_did: DefId) -> bool {
 }
 
 pub fn has_unjustified_allow_dead_code(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
-    let hir_id = tcx.local_def_id_to_hir_id(local_did);
-    let attrs = tcx.hir_attrs(hir_id);
-    if has_cfg_attr(attrs) {
-        return false;
-    }
-    attrs.iter().any(|attr| match attr {
-        Attribute::Parsed(AttributeKind::LintCheck(checks)) => checks.iter().any(|check| {
-            matches!(check.kind, LintCheckKind::Allow)
-                && check.reason.is_none()
-                && check.lint_name_normalized.tool.is_none()
-                && matches!(
-                    check.lint_name_normalized.name.as_str(),
-                    "dead_code" | "unused"
-                )
-        }),
-        _ => false,
-    })
+    dead_code_suppression(tcx, local_did) == DeadCodeSuppression::Bare
 }
 
 pub fn has_justified_allow_dead_code(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
+    matches!(
+        dead_code_suppression(tcx, local_did),
+        DeadCodeSuppression::Justified | DeadCodeSuppression::CrateRoot { .. }
+    )
+}
+
+/// The crate-root `#![allow(..)]` without a reason that silences `dead_code` at this item, as the
+/// attribute's span and the lint name it allows (`dead_code`, `unused`, `warnings`).
+pub fn crate_root_dead_code_allow(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Option<(Span, String)> {
+    match dead_code_suppression(tcx, local_did) {
+        DeadCodeSuppression::CrateRoot { span, lint } => Some((span, lint.as_str().to_owned())),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeadCodeSuppression {
+    /// `dead_code` is not allowed here.
+    None,
+    /// A bare `#[allow(dead_code)]` / `#[expect(dead_code)]` (or `unused`, `warnings`) on the item
+    /// itself or on an enclosing impl, trait or type, with no reason.
+    Bare,
+    /// Allowed with a `reason`, through `cfg_attr(..)`, on a `#[cfg(..)]`-gated item, at module
+    /// level, or on the command line.
+    Justified,
+    /// A bare crate-root `#![allow(dead_code)]` (no reason, not through `cfg_attr`): the item is
+    /// not reported on its own, the attribute is reported once for all the items it hides.
+    CrateRoot { span: Span, lint: Symbol },
+}
+
+/// Classifies the effective `dead_code` level at an item, the way the compiler resolves it.
+fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCodeSuppression {
     let hir_id = tcx.local_def_id_to_hir_id(local_did);
-    let attrs = tcx.hir_attrs(hir_id);
-    let has_cfg = has_cfg_attr(attrs);
+    let spec = tcx.lint_level_spec_at_node(DEAD_CODE, hir_id);
+    if !matches!(spec.level(), Level::Allow | Level::Expect) {
+        return DeadCodeSuppression::None;
+    }
+    let (span, reason, lint) = match spec.src {
+        LintLevelSource::Default => return DeadCodeSuppression::None,
+        LintLevelSource::CommandLine(..) => return DeadCodeSuppression::Justified,
+        LintLevelSource::Node { span, reason, name } => (span, reason, name.name),
+    };
+    if reason.is_some() {
+        return DeadCodeSuppression::Justified;
+    }
+    let holder = std::iter::once(hir_id)
+        .chain(tcx.hir_parent_id_iter(hir_id))
+        .find(|&id| declares_lint_at(tcx.hir_attrs(id), span));
+    let Some(holder) = holder else {
+        // The level comes from an attribute we cannot place (e.g. one a macro wrote).
+        return DeadCodeSuppression::Justified;
+    };
+    let attrs = tcx.hir_attrs(holder);
+    let crate_root = matches!(tcx.hir_node(holder), Node::Crate(_));
+    let module_level = matches!(
+        tcx.hir_node(holder),
+        Node::Item(Item { kind: ItemKind::Mod(..), .. })
+    );
+    let from_cfg_attr = attrs.iter().any(|attr| match attr {
+        Attribute::Parsed(AttributeKind::CfgAttrTrace(traces)) => {
+            traces.iter().any(|(_, trace)| trace.contains(span))
+        }
+        _ => false,
+    });
+    if crate_root && !from_cfg_attr {
+        DeadCodeSuppression::CrateRoot { span, lint }
+    } else if crate_root
+        || module_level
+        || from_cfg_attr
+        || (holder == hir_id && has_cfg_attr(attrs))
+    {
+        DeadCodeSuppression::Justified
+    } else {
+        DeadCodeSuppression::Bare
+    }
+}
+
+fn declares_lint_at(attrs: &[Attribute], span: Span) -> bool {
     attrs.iter().any(|attr| match attr {
-        Attribute::Parsed(AttributeKind::LintCheck(checks)) => checks.iter().any(|check| {
-            matches!(check.kind, LintCheckKind::Allow)
-                && check.lint_name_normalized.tool.is_none()
-                && matches!(
-                    check.lint_name_normalized.name.as_str(),
-                    "dead_code" | "unused"
-                )
-                && (check.reason.is_some() || has_cfg)
-        }),
+        Attribute::Parsed(AttributeKind::LintCheck(checks)) => {
+            checks.iter().any(|check| check.lint_span == span)
+        }
         _ => false,
     })
 }
 
+/// Whether the item is gated by `#[cfg(..)]`.
 fn has_cfg_attr(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
