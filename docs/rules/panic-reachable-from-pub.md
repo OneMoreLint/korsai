@@ -124,6 +124,21 @@ change between that read and the call. A length read before an append
 (`let old = text.len(); text.push_str(..); text.truncate(old)`) is still
 reported, and so is the length of a `trim_start*` result.
 
+`Duration::from_secs_f32` and `from_secs_f64` are not a panic when the
+number of seconds is a float literal or a named float constant that is
+finite, not negative and below `1.8e19`, or such a value divided by
+`f64::from(n)` or `n as f64` of an unsigned `n` that is not zero
+(`1.0 / f64::from(rate.get())` with a `NonZeroU32`). A value that a
+function computes, such as `seconds.max(0.05)`, is still reported.
+
+`unwrap` and `expect` of an `Option` or a `Result` are not a panic when a
+condition that holds at the call checks the same place with `is_some`,
+`is_some_and`, `is_ok` or `is_ok_and` (also through `as_ref()` or
+`as_mut()`): the left side of `&&`, or the condition of an `if` around the
+call. The unwrapped value can be the place, or its `as_ref()`, `as_mut()`
+or `take()`. The place must not change between the check and the call. An
+early `return` on `is_none()` is not followed.
+
 The same bounds apply to the length that a slice, an array or a `Vec` has at
 the index, `remove`, `swap_remove`, `insert`, `split_at`, `split_off` or
 `drain`. The rule knows that a value is below the length, or up to it, when:

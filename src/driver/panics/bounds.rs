@@ -86,6 +86,35 @@ const CHECKED_ADD: &[&str] = &["core::num::checked_add"];
 /// The lengths of a string in bytes.
 const STRING_LENS: &[&str] = &["core::str::len", "alloc::string::String::len"];
 
+/// The methods that return an `Option` or a `Result` that holds a value exactly when the
+/// receiver holds one.
+const CHECK_VIEWS: &[&str] = &[
+    "core::option::Option::as_ref",
+    "core::option::Option::as_mut",
+    "core::result::Result::as_ref",
+    "core::result::Result::as_mut",
+];
+
+/// The methods that return what the receiver held, as [`CHECK_VIEWS`] do or by taking it.
+const UNWRAP_VIEWS: &[&str] = &[
+    "core::option::Option::as_ref",
+    "core::option::Option::as_mut",
+    "core::option::Option::take",
+    "core::result::Result::as_ref",
+    "core::result::Result::as_mut",
+];
+
+/// The checks that an `Option` or a `Result` holds a value.
+const HOLDS_VALUE: &[&str] = &[
+    "core::option::Option::is_some",
+    "core::option::Option::is_some_and",
+    "core::result::Result::is_ok",
+    "core::result::Result::is_ok_and",
+];
+
+/// A bound below the largest number of seconds that a `Duration` holds.
+const MAX_SECONDS: f64 = 1.8e19;
+
 /// The methods that return a prefix of a string, which ends on a character boundary.
 const END_TRIMS: &[&str] = &[
     "core::str::trim_end",
@@ -510,6 +539,113 @@ impl<'tcx> Bounds<'_, 'tcx> {
         };
         Place::of(receiver).as_ref() == Some(&place)
             && stable_between(self.tcx, self.typeck, &place, text, self.at)
+    }
+
+    /// `value` is an `Option` or a `Result`, or a view or a `take()` of one, that a condition
+    /// which holds at `at` found to hold a value, and the place has not changed since.
+    pub fn checked(&self, value: &'tcx Expr<'tcx>) -> bool {
+        let Some(place) = Place::of(self.viewed(value, UNWRAP_VIEWS)) else {
+            return false;
+        };
+        dominating(self.tcx, self.at.hir_id)
+            .any(|(condition, holds)| holds && self.holds_value(condition, &place))
+    }
+
+    /// `condition` is true only when `place` holds a value.
+    fn holds_value(&self, condition: &'tcx Expr<'tcx>, place: &Place) -> bool {
+        match condition.kind {
+            ExprKind::DropTemps(inner) => self.holds_value(inner, place),
+            ExprKind::Binary(op, left, right) if op.node == BinOpKind::And => {
+                self.holds_value(left, place) || self.holds_value(right, place)
+            }
+            ExprKind::MethodCall(_, receiver, ..) if self.calls(condition, HOLDS_VALUE) => {
+                let checked = self.viewed(receiver, CHECK_VIEWS);
+                Place::of(checked).as_ref() == Some(place)
+                    && stable_between(self.tcx, self.typeck, place, checked, self.at)
+            }
+            _ => false,
+        }
+    }
+
+    /// The receiver under a chain of the methods `views` on `expr`.
+    fn viewed(&self, mut expr: &'tcx Expr<'tcx>, views: &[&str]) -> &'tcx Expr<'tcx> {
+        while let ExprKind::MethodCall(_, inner, [], _) = expr.kind
+            && self.calls(expr, views)
+        {
+            expr = inner;
+        }
+        expr
+    }
+
+    /// `seconds` is finite, not negative and below [`MAX_SECONDS`]: a constant, or a quotient
+    /// of such a value by an unsigned integer that is not zero.
+    pub fn valid_seconds(&self, seconds: &'tcx Expr<'tcx>) -> bool {
+        match seconds.kind {
+            ExprKind::DropTemps(inner) => self.valid_seconds(inner),
+            ExprKind::Binary(op, left, right) if op.node == BinOpKind::Div => {
+                self.valid_seconds(left) && self.at_least_one(right)
+            }
+            _ => self
+                .float(seconds)
+                .is_some_and(|value| (0.0..MAX_SECONDS).contains(&value)),
+        }
+    }
+
+    /// `expr` converts an unsigned integer that is not zero to a float.
+    fn at_least_one(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        let integer = match expr.kind {
+            ExprKind::Cast(inner, _) => inner,
+            ExprKind::Call(callee, [arg])
+                if self
+                    .callee(callee)
+                    .and_then(|def_id| paths::lookup(self.tcx, def_id, WIDENING, |path| path))
+                    .is_some() =>
+            {
+                arg
+            }
+            _ => return false,
+        };
+        matches!(self.typeck.expr_ty(integer).kind(), ty::Uint(_)) && self.non_zero(integer, 0)
+    }
+
+    /// The value of a float literal or a named float constant.
+    fn float(&self, expr: &Expr<'_>) -> Option<f64> {
+        let ty::Float(width) = self.typeck.expr_ty(expr).kind() else {
+            return None;
+        };
+        match expr.kind {
+            ExprKind::Lit(lit) => {
+                let LitKind::Float(symbol, _) = lit.node else {
+                    return None;
+                };
+                match width {
+                    ty::FloatTy::F32 => symbol.as_str().parse::<f32>().ok().map(f64::from),
+                    ty::FloatTy::F64 => symbol.as_str().parse().ok(),
+                    _ => None,
+                }
+            }
+            ExprKind::Path(ref qpath) => {
+                let Res::Def(DefKind::Const | DefKind::AssocConst, def_id) =
+                    self.typeck.qpath_res(qpath, expr.hir_id)
+                else {
+                    return None;
+                };
+                let bits = self
+                    .tcx
+                    .const_eval_poly(def_id)
+                    .ok()?
+                    .try_to_scalar_int()?
+                    .to_bits_unchecked();
+                match width {
+                    ty::FloatTy::F32 => u32::try_from(bits)
+                        .ok()
+                        .map(|bits| f64::from(f32::from_bits(bits))),
+                    ty::FloatTy::F64 => u64::try_from(bits).ok().map(f64::from_bits),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// `call` is a method call to one of `paths`.

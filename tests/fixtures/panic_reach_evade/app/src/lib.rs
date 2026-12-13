@@ -302,3 +302,30 @@ pub fn replaced_after_trim(mut text: String, other: String) -> String {
     text.truncate(kept);
     text
 }
+
+pub fn clamped_seconds(seconds: f32) -> core::time::Duration {
+    core::time::Duration::from_secs_f32(seconds.max(0.05))
+}
+
+pub fn signed_rate(rate: core::num::NonZeroI32) -> core::time::Duration {
+    core::time::Duration::from_secs_f64(1.0 / f64::from(rate.get()))
+}
+
+pub const HUGE_SECONDS: f64 = 1e30;
+
+pub fn huge_seconds() -> core::time::Duration {
+    core::time::Duration::from_secs_f64(HUGE_SECONDS)
+}
+
+pub fn checked_other(first: Option<u8>, second: Option<u8>) -> u8 {
+    if first.is_some() { second.unwrap() } else { 0 }
+}
+
+pub fn cleared_after_check(mut slot: Option<u8>) -> u8 {
+    if slot.is_some() {
+        slot = None;
+        slot.unwrap()
+    } else {
+        0
+    }
+}

@@ -313,3 +313,22 @@ pub fn trimmed(mut text: String) -> String {
     text.truncate(kept);
     text
 }
+
+pub const POLL_SECONDS: f32 = 0.5;
+
+pub fn poll() -> core::time::Duration {
+    core::time::Duration::from_secs_f32(POLL_SECONDS)
+}
+
+pub fn tick(rate: core::num::NonZeroU32) -> core::time::Duration {
+    core::time::Duration::from_secs_f64(1.0 / f64::from(rate.get()))
+}
+
+pub fn finish(slot: &mut Option<Result<u8, ()>>) -> Option<u8> {
+    if slot.as_ref().is_some_and(Result::is_ok)
+        && let Ok(value) = slot.take().unwrap()
+    {
+        return Some(value);
+    }
+    None
+}

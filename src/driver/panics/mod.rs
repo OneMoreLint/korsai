@@ -27,22 +27,22 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
     (
         "core::option::Option::unwrap",
         WirePanicKind::Unwrap,
-        Spared::Never,
+        Spared::Checked,
     ),
     (
         "core::option::Option::expect",
         WirePanicKind::Unwrap,
-        Spared::Never,
+        Spared::Checked,
     ),
     (
         "core::result::Result::unwrap",
         WirePanicKind::Unwrap,
-        Spared::Never,
+        Spared::Checked,
     ),
     (
         "core::result::Result::expect",
         WirePanicKind::Unwrap,
-        Spared::Never,
+        Spared::Checked,
     ),
     (
         "core::result::Result::unwrap_err",
@@ -129,12 +129,12 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
     (
         "core::time::Duration::from_secs_f32",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::ValidSeconds,
     ),
     (
         "core::time::Duration::from_secs_f64",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::ValidSeconds,
     ),
     (
         "alloc::vec::Vec::remove",
@@ -219,6 +219,11 @@ enum Spared {
     SameLengthArray,
     /// Called on a string with a length that ends on one of its character boundaries.
     CharBoundary,
+    /// Called on an `Option` or a `Result` that a condition before the call found to hold a
+    /// value.
+    Checked,
+    /// Called with a number of seconds that is finite, not negative and not too large.
+    ValidSeconds,
     /// Called with an index below the length that a search over the same receiver returned.
     SearchedBelow,
     /// Called with an index up to the length that a search over the same receiver returned.
@@ -256,18 +261,20 @@ pub fn panicking_call<'tcx>(
         _ => (None, None),
     };
     let type_of = |expr: &Expr<'_>| typeck.map(|typeck| typeck.expr_ty(expr));
-    let call_parts = match (typeck, receiver, first) {
-        (Some(typeck), Some(receiver), Some(arg)) => Some((
+    let on_receiver = typeck.zip(receiver).map(|(typeck, receiver)| {
+        (
             Bounds {
                 tcx,
                 typeck,
                 at: call,
             },
             receiver,
-            arg,
-        )),
-        _ => None,
-    };
+        )
+    });
+    let call_parts = on_receiver
+        .as_ref()
+        .zip(first)
+        .map(|((bounds, receiver), arg)| (bounds, *receiver, arg));
     let fits = |past_last: Bound| {
         call_parts.as_ref().is_some_and(|(bounds, receiver, arg)| {
             searched_index(tcx, bounds.typeck, receiver, arg, past_last)
@@ -304,6 +311,12 @@ pub fn panicking_call<'tcx>(
         Spared::CharBoundary => call_parts
             .as_ref()
             .is_some_and(|(bounds, receiver, len)| bounds.char_boundary(receiver, len)),
+        Spared::Checked => on_receiver
+            .as_ref()
+            .is_some_and(|(bounds, value)| bounds.checked(value)),
+        Spared::ValidSeconds => on_receiver
+            .as_ref()
+            .is_some_and(|(bounds, seconds)| bounds.valid_seconds(seconds)),
         Spared::SearchedBelow => fits(Bound::Below),
         Spared::SearchedUpTo => fits(Bound::UpTo),
     };
