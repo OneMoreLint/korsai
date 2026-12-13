@@ -6,13 +6,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
+use rustc_attr_ir::LangItem;
 use rustc_hir::def::DefKind;
-use rustc_hir::def_id::DefId;
+use rustc_hir::def_id::{CrateNum, DefId};
 use rustc_hir::{self as hir, Expr, ExprKind, ItemKind};
 use rustc_middle::ty::adjustment::{Adjust, PointerCoercion};
 use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{
-    self, AssocKind, Clause, GenericArgs, GenericParamDef, GenericParamDefKind, Ty,
+    self, AssocKind, Clause, GenericArgs, GenericParamDef, GenericParamDefKind, Ty, TyCtxt,
     TypeVisitableExt,
 };
 use rustc_span::Span;
@@ -80,12 +81,15 @@ impl Instances {
                 continue;
             };
             let (file, line, column) = cx.sites.definition(cx.tcx.def_span(param.def_id));
+            let (closure_output, forwarded_only) = function_use(cx.tcx, def_id, param.index);
             self.params.push(RawGenericParam {
                 param: wire,
                 name: param.name.to_string(),
                 file,
                 line,
                 column,
+                closure_output,
+                forwarded_only,
             });
         }
     }
@@ -409,6 +413,130 @@ impl Instances {
             test: cx.scope.test,
         }
     }
+}
+
+/// How a function uses its type parameter `index`: as the return type of an `Fn*` bound and
+/// nowhere in the inputs, or as a type argument of types of other crates only.
+fn function_use(tcx: TyCtxt<'_>, def_id: DefId, index: u32) -> (bool, bool) {
+    let Some(local) = def_id.as_local() else {
+        return (false, false);
+    };
+    if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
+        return (false, false);
+    }
+    let sig = tcx.instantiate_bound_regions_with_erased(
+        tcx.fn_sig(def_id)
+            .instantiate_identity()
+            .skip_normalization(),
+    );
+    let in_inputs = sig
+        .inputs()
+        .iter()
+        .any(|&ty| uses_param(tcx, def_id.krate, ty, index, ForeignArgs::Skip));
+    let mut closure_output = false;
+    let mut bare_bounds_only = true;
+    for &(clause, _) in tcx.clauses_of(def_id).clauses {
+        if let Some(projection) = clause.as_projection_clause() {
+            let projection = projection.skip_binder();
+            let is_output = tcx.is_lang_item(projection.def_id(), LangItem::FnOnceOutput);
+            let names_param = projection
+                .term
+                .as_type()
+                .is_some_and(|ty| matches!(ty.kind(), ty::Param(param) if param.index == index));
+            if is_output && names_param {
+                closure_output = true;
+            } else if projection
+                .projection_term
+                .args
+                .types()
+                .any(|arg| uses_param(tcx, def_id.krate, arg, index, ForeignArgs::Count))
+                || projection
+                    .term
+                    .as_type()
+                    .is_some_and(|ty| uses_param(tcx, def_id.krate, ty, index, ForeignArgs::Count))
+            {
+                bare_bounds_only = false;
+            }
+        } else if let Some(bound) = clause.as_trait_clause() {
+            let bound = bound.skip_binder();
+            let on_param =
+                matches!(bound.self_ty().kind(), ty::Param(param) if param.index == index);
+            let lang = tcx.is_lang_item(bound.def_id(), LangItem::Sized)
+                || tcx.is_lang_item(bound.def_id(), LangItem::Copy);
+            let in_args = bound
+                .trait_ref
+                .args
+                .types()
+                .any(|arg| uses_param(tcx, def_id.krate, arg, index, ForeignArgs::Count));
+            if (on_param && !lang) || (!on_param && in_args) {
+                bare_bounds_only = false;
+            }
+        }
+    }
+    let closure_output = closure_output && !in_inputs;
+    let in_signature = |foreign| {
+        sig.inputs_and_output
+            .iter()
+            .any(|ty| uses_param(tcx, def_id.krate, ty, index, foreign))
+    };
+    let forwarded_only = bare_bounds_only
+        && in_signature(ForeignArgs::Count)
+        && !in_signature(ForeignArgs::Skip)
+        && !tcx
+            .typeck(local)
+            .node_types()
+            .items_in_stable_order()
+            .iter()
+            .any(|&(_, ty)| uses_param(tcx, def_id.krate, *ty, index, ForeignArgs::Skip));
+    (closure_output, forwarded_only)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForeignArgs {
+    Count,
+    Skip,
+}
+
+/// Whether `ty` names the type parameter `index`. With `Skip`, the arguments of a type that
+/// another crate than the standard library and `own` defines do not count.
+fn uses_param<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    own: CrateNum,
+    ty: Ty<'tcx>,
+    index: u32,
+    foreign: ForeignArgs,
+) -> bool {
+    let mut walk = ty.walk();
+    while let Some(arg) = walk.next() {
+        let Some(part) = arg.as_type() else {
+            continue;
+        };
+        match part.kind() {
+            ty::Param(param) if param.index == index => return true,
+            ty::Adt(adt, _) if foreign == ForeignArgs::Skip && other_crate(tcx, own, adt.did()) => {
+                walk.skip_current_subtree();
+            }
+            ty::Closure(..) | ty::CoroutineClosure(..) if foreign == ForeignArgs::Skip => {
+                walk.skip_current_subtree();
+            }
+            ty::Alias(_, alias)
+                if foreign == ForeignArgs::Skip
+                    && matches!(alias.kind, ty::Opaque { def_id } if other_crate(tcx, own, def_id)) =>
+            {
+                walk.skip_current_subtree();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn other_crate(tcx: TyCtxt<'_>, own: CrateNum, def_id: DefId) -> bool {
+    def_id.krate != own && !is_std(tcx, def_id.krate)
+}
+
+fn is_std(tcx: TyCtxt<'_>, krate: CrateNum) -> bool {
+    matches!(tcx.crate_name(krate).as_str(), "core" | "alloc" | "std")
 }
 
 /// A type that code cannot write down, so no parameter can be replaced by it.

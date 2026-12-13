@@ -1677,6 +1677,8 @@ fn merge_instantiations(
                         .and_then(|file| file_ids.get(file).copied()),
                     line: raw.line,
                     column: raw.column,
+                    closure_output: raw.closure_output,
+                    forwarded_only: raw.forwarded_only,
                 });
             }
         }

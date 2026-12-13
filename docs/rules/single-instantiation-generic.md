@@ -104,6 +104,15 @@ The comment covers the next line of code (past blank lines, comments and attribu
 
 To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.single-instantiation-generic] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
+## What the rule skips
+
+- A parameter that only names the return type of an `Fn*` bound of the function
+  (`fn corners<B>(f: impl FnMut(u8) -> B) -> [B; 8]`).
+- A parameter that a workspace trait with two or more production implementations
+  bounds: the generic is the dispatch point of the trait.
+- A parameter with no bound beyond `Sized` and `Copy` that only fills a type
+  argument of a type of another crate, and that the body never names.
+
 ## Known limitations
 
 - An argument that contains a parameter of the generic item around it

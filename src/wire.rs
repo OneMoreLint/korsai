@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 20;
+pub const WIRE_VERSION: u32 = 21;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -487,6 +487,13 @@ pub struct RawGenericParam {
     pub line: u32,
     /// 1-based character column of `line`.
     pub column: u32,
+    /// The parameter of a function is only the return type of an `Fn*` bound of the function.
+    #[serde(default)]
+    pub closure_output: bool,
+    /// The parameter of a function has no bound beyond `Sized` and `Copy`, and appears only
+    /// as a type argument of a type of another crate, in the signature and in the body.
+    #[serde(default)]
+    pub forwarded_only: bool,
 }
 
 /// A type parameter: the workspace item that declares it and its index in the generics of

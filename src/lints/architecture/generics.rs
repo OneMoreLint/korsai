@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::facts::{GenericParam, InstanceArg, ItemKind, ParamDecl, Program};
+use crate::facts::{BoundKind, GenericParam, InstanceArg, ItemId, ItemKind, ParamDecl, Program};
 use crate::lints::report::{counted, handwritten, item_display, legit};
 use crate::lints::{Diagnostic, Lint, Location};
 
@@ -14,11 +14,41 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     for instantiation in &program.instantiations {
         *direct.entry(instantiation.param).or_default() += 1;
     }
+    let dispatch = DispatchPoints::new(program);
     program
         .generic_params
         .iter()
-        .filter_map(|(&param, decl)| report(program, param, decl, &direct))
+        .filter_map(|(&param, decl)| report(program, param, decl, &direct, &dispatch))
         .collect()
+}
+
+/// The parameters that a trait with several production implementors bounds: the generic is
+/// the dispatch point of that trait.
+struct DispatchPoints(HashSet<GenericParam>);
+
+impl DispatchPoints {
+    fn new(program: &Program) -> Self {
+        let mut implementors: HashMap<ItemId, usize> = HashMap::new();
+        for imp in program.trait_impls.iter().filter(|imp| !imp.test) {
+            *implementors.entry(imp.trait_item).or_default() += 1;
+        }
+        Self(
+            program
+                .bound_sites
+                .iter()
+                .filter_map(|site| match site.kind {
+                    BoundKind::Param(param)
+                        if implementors
+                            .get(&site.trait_item)
+                            .is_some_and(|&count| count >= 2) =>
+                    {
+                        Some(param)
+                    }
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
 }
 
 fn report(
@@ -26,7 +56,11 @@ fn report(
     param: GenericParam,
     decl: &ParamDecl,
     direct: &HashMap<GenericParam, usize>,
+    dispatch: &DispatchPoints,
 ) -> Option<Diagnostic> {
+    if decl.closure_output || decl.forwarded_only || dispatch.0.contains(&param) {
+        return None;
+    }
     let owner = program.item(param.owner)?;
     if !matches!(owner.kind, ItemKind::Function | ItemKind::Type)
         || !handwritten(program, owner)

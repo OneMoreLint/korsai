@@ -430,6 +430,8 @@ pub struct ParamDecl {
     pub file: Option<FileId>,
     pub line: u32,
     pub column: u32,
+    pub closure_output: bool,
+    pub forwarded_only: bool,
 }
 
 /// An argument of a type parameter; fields as in `WireTyArg`.
