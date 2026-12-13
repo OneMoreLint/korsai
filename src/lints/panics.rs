@@ -13,7 +13,7 @@ enum Subject<'p> {
     Macro(&'p str),
 }
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
+pub fn check(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
     let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
     for site in &program.panic_sites {
         if program
@@ -39,10 +39,23 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     sites
         .into_iter()
         .filter_map(|((subject, file), found)| {
-            let path = found
+            let paths: Vec<Vec<ItemId>> = found
                 .iter()
                 .filter_map(|site| path_to(&reached, site.holder?))
-                .min_by_key(|path| (path.len(), path.last().copied()))?;
+                .collect();
+            let by_hand = |path: &Vec<ItemId>| {
+                matches!(subject, Subject::Function(_))
+                    || path
+                        .last()
+                        .is_some_and(|&holder| !in_generated_file(program, holder, &generated))
+            };
+            let shortest = |hand_only: bool| {
+                paths
+                    .iter()
+                    .filter(|path| !hand_only || by_hand(path))
+                    .min_by_key(|path| (path.len(), path.last().copied()))
+            };
+            let path = shortest(true).or_else(|| shortest(false))?.clone();
             let mut found = found;
             let written_in = match subject {
                 Subject::Function(_) => None,
@@ -59,6 +72,14 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             report(program, file, &path, &found, written_in)
         })
         .collect()
+}
+
+fn in_generated_file(program: &Program, id: ItemId, generated: &impl Fn(&str) -> bool) -> bool {
+    program
+        .item(id)
+        .and_then(|item| item.file)
+        .and_then(|file| program.file(file))
+        .is_some_and(|file| file.generated || generated(&file.path))
 }
 
 fn is_production_fn(program: &Program, id: ItemId) -> bool {

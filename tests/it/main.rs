@@ -2781,6 +2781,19 @@ fn tuple_return_indexed() {
 }
 
 #[test]
+fn panic_in_macro_names_a_handwritten_caller_as_root() {
+    let found = diagnostics(workspace("panic_reach_macro_root", None));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].key, "dep::must!");
+    assert!(
+        found[0].message.contains("into 2 functions")
+            && found[0].message.contains("the public `app::plain`"),
+        "{}",
+        found[0].message
+    );
+}
+
+#[test]
 fn panic_reachable_from_pub() {
     check(&[
         case(

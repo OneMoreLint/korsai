@@ -27,7 +27,7 @@ pub fn check(
 ) -> Vec<Diagnostic> {
     let graph = Graph::new(program);
     let liveness = unwired::Liveness::new(program);
-    let mut diagnostics = architecture::check(program, &graph, options, generated);
+    let mut diagnostics = architecture::check(program, &graph, options, &generated);
     diagnostics.extend(clocks::check(program));
     diagnostics.extend(errors::check(program));
     diagnostics.extend(blocking::check(program));
@@ -41,7 +41,7 @@ pub fn check(
     diagnostics.extend(duplicates::check(program));
     diagnostics.extend(duplicates::bodies(program));
     diagnostics.extend(test_api::check(program));
-    diagnostics.extend(panics::check(program));
+    diagnostics.extend(panics::check(program, &generated));
     diagnostics.sort_by(|a, b| {
         (&a.lint, &a.key, &a.location, &a.message).cmp(&(&b.lint, &b.key, &b.location, &b.message))
     });

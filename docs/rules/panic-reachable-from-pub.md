@@ -184,7 +184,8 @@ that the body of a workspace `macro_rules!` writes is the exception: it gets
 one finding at the macro body, keyed by the crate and the name of the macro
 (`dep::must!`), when the public API reaches any function that calls the
 macro. The finding counts these functions, and the generated files among
-them count too. A `korsai-ignore` comment above the line in the macro body
+them count too. The finding names a caller outside the generated files as the
+root when there is one. A `korsai-ignore` comment above the line in the macro body
 silences it. A panic in code that the caller passes to the macro
 (`must!(value.unwrap())`) stays with the caller.
 
