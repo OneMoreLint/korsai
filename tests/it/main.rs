@@ -1451,7 +1451,8 @@ fn build_failure_is_an_error_even_with_facts_of_an_earlier_run() {
     assert_ne!(facts_files(&root), Vec::<PathBuf>::new());
 
     fs::write(&lib, "pub fn helper() -> u32 {\n    \"one\"\n}\n").unwrap();
-    let error = failure(&configuration);
+    // rustc writes paths with the platform's separator.
+    let error = failure(&configuration).replace('\\', "/");
     assert!(error.contains("cargo check failed"), "{error}");
     assert!(error.contains("error[E0308]: mismatched types"), "{error}");
     assert!(error.contains("src/lib.rs:2:5"), "{error}");
@@ -1537,7 +1538,7 @@ fn excluded_packages_need_not_compile() {
         root,
         ..Configuration::default()
     };
-    let error = failure(&configuration);
+    let error = failure(&configuration).replace('\\', "/");
     assert!(error.contains("broken/src/lib.rs"), "{error}");
     configuration.exclude = vec!["broken".to_owned()];
     assert_eq!(
@@ -1793,14 +1794,15 @@ fn persisted_hashes_are_pinned() {
         korsai::wire::StableHash::new().bytes(b"a").finish(),
         0xaf63_dc4c_8601_ec8c
     );
-    // korsai and korsai-driver name facts files alike, across builds.
+    // korsai and korsai-driver name facts files alike, across builds. Relative, so that the
+    // root, `/` or `\`, does not make the name differ by platform.
     assert_eq!(
         korsai::wire::facts_file_name(
             "app",
-            Path::new("/work/target/korsai/debug/deps"),
+            Path::new("work/target/korsai/debug/deps"),
             "1a2b3c4d5e6f7a8b"
         ),
-        "app-6a19723b14f4e2fc.json"
+        "app-8e65dc65643ad0a0.json"
     );
 }
 

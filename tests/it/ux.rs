@@ -103,17 +103,13 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
         "{text}"
     );
 
-    // Without the file-level allow, the legacy entry points are reported again.
+    // Without the file-level allow, the legacy entry points are reported again. Its line stays,
+    // with the line ending a Windows checkout gives it.
     let legacy = root.join("src/legacy.rs");
     let source = fs::read_to_string(&legacy).unwrap();
-    fs::write(
-        &legacy,
-        source.replace(
-            "// korsai-ignore-file[unwired-code]: v1 clients link these by name\n",
-            "",
-        ),
-    )
-    .unwrap();
+    let allow = "// korsai-ignore-file[unwired-code]: v1 clients link these by name";
+    assert!(source.contains(allow));
+    fs::write(&legacy, source.replace(allow, "")).unwrap();
     let (_, report) = cli(&root, &[]).unwrap();
     assert_eq!(report.suppressed, 2);
     assert!(found(&report).contains("unwired-code mixed::legacy::old_entry"));

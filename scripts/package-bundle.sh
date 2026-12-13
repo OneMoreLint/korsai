@@ -109,10 +109,14 @@ for f in \
   cp -a "$f" "$STAGE_DIR/lib/rustlib/$HOST/lib/"
 done
 
-# 4. Internal linker / helper tools (rust-lld, gcc-ld) used for build scripts & proc-macros
-if [ -d "$SYSROOT_DIR/lib/rustlib/$HOST/bin" ]; then
-  cp -a "$SYSROOT_DIR/lib/rustlib/$HOST/bin" "$STAGE_DIR/lib/rustlib/$HOST/bin"
-fi
+# 4. The linker and helpers rustc itself ships (rust-lld, gcc-ld, ...), used for build scripts
+#    and proc-macros. Not the llvm-tools component's tools next to them: rustc never runs
+#    those, and on Windows they are statically linked, half a gigabyte.
+TOOLS_DIR="$SYSROOT_DIR/lib/rustlib/$HOST/bin"
+mkdir -p "$STAGE_DIR/lib/rustlib/$HOST/bin"
+for tool in "$TOOLS_DIR"/{gcc-ld,rust-lld,rust-objcopy,wasm-component-ld}*; do
+  cp -a "$tool" "$STAGE_DIR/lib/rustlib/$HOST/bin/"
+done
 shopt -u nullglob
 
 # 5. Refuse to ship host build paths: the sysroot string anywhere in our own binaries,
@@ -172,6 +176,7 @@ else
 fi
 
 echo "Bundle size: $(du -sh "$STAGE_DIR" | awk '{print $1}') unpacked, $(du -h "$ARCHIVE" | awk '{print $1}') compressed"
-(cd "$STAGE_DIR" && du -sh bin lib/rustlib/"$HOST"/lib lib/rustlib/"$HOST"/bin lib/lib* 2>/dev/null | sort -rh | head -n 6 | sed 's/^/  /')
+# Only a breakdown to read: Windows has no lib/lib*, and du's complaint must not fail the build.
+(cd "$STAGE_DIR" && du -sh bin lib/rustlib/"$HOST"/lib lib/rustlib/"$HOST"/bin lib/lib* 2>/dev/null | sort -rh | head -n 6 | sed 's/^/  /') || true
 echo "Packaged: $ARCHIVE"
 cat "${ARCHIVE}.sha256"

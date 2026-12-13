@@ -137,6 +137,15 @@ impl Console {
     }
 }
 
+#[cfg(windows)]
+pub fn enable_ansi(enable: bool) -> io::Result<()> {
+    if enable {
+        Ok(())
+    } else {
+        Err(io::Error::other("this console always reads ANSI"))
+    }
+}
+
 #[cfg(not(windows))]
 pub fn enable_ansi(_enable: bool) -> io::Result<()> {
     // stub: only Windows consoles need this
