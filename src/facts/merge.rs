@@ -4,6 +4,7 @@ use super::program::{
     BlockingCall, ClockUse, CrateAllow, FieldFacts, File, FileId, Gate, Item, ItemId, ItemKind,
     Program, Reference, Shape, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
+use super::program::{LogSwallow, SourceErasure};
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
     CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawItem, Role, WireAccess,
@@ -198,6 +199,14 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         key(&mut raw.trait_key);
     }
     keys(&mut krate.derive_used);
+    for raw in &mut krate.log_swallows {
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.source_erasures {
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+    }
 }
 
 fn merge_modules_and_files(crates: &[CrateFacts], program: &mut Program) -> HashMap<String, FileId> {
@@ -626,6 +635,7 @@ fn merge_anti_slop_facts(
 ) {
     merge_errors_and_blocking(crates, file_ids, key_to_id, program);
     merge_traits(crates, file_ids, key_to_id, program);
+    merge_swallows(crates, file_ids, key_to_id, program);
 }
 
 fn merge_errors_and_blocking(
@@ -980,5 +990,71 @@ fn convert_field_facts(facts: WireFieldFacts) -> FieldFacts {
     FieldFacts {
         shape: convert_shape(facts.shape),
         may_escape: facts.may_escape,
+    }
+}
+
+/// `log-and-swallow` and `error-source-erasure` sites of production code, one per place.
+fn merge_swallows(
+    crates: &[CrateFacts],
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    let mut seen_swallows: HashSet<(FileId, u32, u32)> = HashSet::new();
+    let mut seen_erasures: HashSet<(FileId, u32, u32)> = HashSet::new();
+    for krate in crates {
+        if krate.role.unwrap_or(Role::Normal) != Role::Normal || krate.is_test_harness {
+            continue;
+        }
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        for raw in &krate.log_swallows {
+            let Some(&file) = file_ids.get(&raw.file) else {
+                continue;
+            };
+            let module = ensure_module(&mut program.tree, package, &raw.module);
+            let holder = raw.holder.as_ref().and_then(|key| key_to_id.get(key).copied());
+            let test = raw.in_test
+                || program.tree.is_test(module)
+                || holder.is_some_and(|h| program.item(h).is_test());
+            if !test && seen_swallows.insert((file, raw.line, raw.column)) {
+                program.log_swallows.push(LogSwallow {
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                    holder,
+                    shape: raw.shape.clone(),
+                    error: raw.error.clone(),
+                    call: raw.call.clone(),
+                    logger: raw.logger.clone(),
+                    outcome: raw.outcome.clone(),
+                    returns: raw.returns.clone(),
+                });
+            }
+        }
+        for raw in &krate.source_erasures {
+            let Some(&file) = file_ids.get(&raw.file) else {
+                continue;
+            };
+            let module = ensure_module(&mut program.tree, package, &raw.module);
+            let holder = raw.holder.as_ref().and_then(|key| key_to_id.get(key).copied());
+            let test = raw.in_test
+                || program.tree.is_test(module)
+                || holder.is_some_and(|h| program.item(h).is_test());
+            if !test && seen_erasures.insert((file, raw.line, raw.column)) {
+                program.source_erasures.push(SourceErasure {
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                    holder,
+                    error: raw.error.clone(),
+                    call: raw.call.clone(),
+                    target: raw.target.clone(),
+                    via: raw.via.clone(),
+                    holds: raw.holds.clone(),
+                });
+            }
+        }
     }
 }
