@@ -31,14 +31,17 @@ impl Engine {
 }
 ```
 
-A `#[cfg(test)]` item that is not private, when code outside its module uses
-it. The item is a test fixture of other modules that lives beside production
-code.
+A `#[cfg(test)]` item that the crate exports, when code outside its module
+uses it. The item is a test fixture of other modules that lives beside
+production code. An item that is not reachable from outside the crate (`pub`
+in a private module, `pub(crate)`, a `pub(crate)` method or field of a type of
+the crate) is white-box access for the unit tests of the crate and is not
+reported.
 
 ```rust
 // core/src/model.rs
 #[cfg(test)]
-pub(crate) fn sample() -> State {
+pub fn sample() -> State {
     State { level: 7 }
 }
 

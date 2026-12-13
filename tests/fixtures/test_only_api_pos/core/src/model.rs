@@ -3,6 +3,6 @@ pub struct State {
 }
 
 #[cfg(test)]
-pub(crate) fn sample() -> State {
+pub fn sample() -> State {
     State { level: 7 }
 }

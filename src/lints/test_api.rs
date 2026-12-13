@@ -5,7 +5,8 @@ use super::{Diagnostic, Lint, Location};
 use crate::facts::{Gate, ItemId, ItemKind, Program, Visibility};
 
 /// Library items that exist only for tests: gated by a feature that only dev-dependencies
-/// switch on, or `#[cfg(test)]` items that tests of other modules reach into.
+/// switch on, or `#[cfg(test)]` items that tests of other modules reach into. A `#[cfg(test)]`
+/// item that is not reachable from outside the crate is white-box access, not API.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let reached = reached_from_other_modules(program);
     let finding = |id: ItemId| -> Option<Finding<'_>> {
@@ -28,7 +29,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         if item.gate == Gate::Production && handwritten(program, item) {
             return program.dev_only_gate(id).map(Finding::Feature);
         }
-        if item.gate == Gate::TestItem {
+        if item.gate == Gate::TestItem && item.exported {
             return reached.get(&id).map(Finding::CfgTest);
         }
         None
