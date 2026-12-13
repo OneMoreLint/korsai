@@ -43,7 +43,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 
     let callees_of = build_sync_call_graph(program);
     for (index, item) in program.items.iter().enumerate() {
-        if item.is_test() || item.kind != ItemKind::Function || !item.is_async {
+        if item.is_test() || item.kind != ItemKind::Function || !(item.is_async || item.async_like) {
             continue;
         }
         let id = ItemId::new(index);
@@ -143,6 +143,10 @@ fn report_direct(
         Some(id) => item_display(program, id),
         None => path.clone(),
     };
+    let runs = holder.map_or_else(
+        || format!("async code in `{subject}`"),
+        |id| runs_async(program, id),
+    );
     calls.sort_by(|a, b| (a.line, &a.call).cmp(&(b.line, &b.call)));
     let site_loc = |entry: &BlockingCall| Location {
         file: path.clone(),
@@ -169,12 +173,13 @@ fn report_direct(
         .collect();
     names.sort_by(|(a, ca), (b, cb)| b.cmp(a).then_with(|| ca.cmp(cb)));
     let formatted: Vec<String> = names.iter().map(|(_, call)| format!("`{call}`")).collect();
+    notes.extend(holder.and_then(|id| startup_note(program, id)));
 
     Diagnostic {
         lint: Lint::BlockingInAsync,
         key: subject.clone(),
         message: format!(
-            "async `{subject}` calls blocking operations directly: {}",
+            "{runs} calls blocking operations directly: {}",
             listed(&formatted)
         ),
         location: calls.first().map(|entry| site_loc(entry)),
@@ -215,17 +220,44 @@ fn report_transitive(
         .collect();
     unique_calls.sort();
     unique_calls.dedup();
+    notes.extend(startup_note(program, async_fn));
 
     Diagnostic {
         lint: Lint::BlockingInAsync,
         key: subject.clone(),
         message: format!(
-            "async `{subject}` transitively calls blocking operations: {}",
+            "{} transitively calls blocking operations: {}",
+            runs_async(program, async_fn),
             listed(&unique_calls)
         ),
         location,
         notes,
     }
+}
+
+/// How the subject runs on the executor: an `async fn`, a function returning a future
+/// built from an `async` block, or a plain function holding async blocks.
+fn runs_async(program: &Program, id: ItemId) -> String {
+    let item = program.item(id);
+    let name = item_display(program, id);
+    if item.is_async {
+        format!("async `{name}`")
+    } else if item.async_like {
+        format!("`{name}` runs on the async executor and")
+    } else {
+        format!("async code in `{name}`")
+    }
+}
+
+/// `#[tokio::main] async fn main` blocking before it spawns anything stalls only startup;
+/// it is still reported, but marked so it can be told apart from request-path blocking.
+fn startup_note(program: &Program, id: ItemId) -> Option<String> {
+    let item = program.item(id);
+    (item.is_entry_or_ffi && item.name == "main").then(|| {
+        "startup code in `main`: it blocks the runtime before anything else runs; \
+         move it before the runtime starts or offload it if it is not one-off setup"
+            .to_owned()
+    })
 }
 
 fn item_display(program: &Program, id: ItemId) -> String {

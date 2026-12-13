@@ -85,8 +85,8 @@ pub fn extract(
         blocking_calls: Vec::new(),
         timed: Vec::new(),
         paused_holders: Vec::new(),
-        elapsed_holders: HashSet::new(),
-        unix_epoch_holders: HashSet::new(),
+        measured: HashSet::new(),
+        measured_locals: HashSet::new(),
         context: WalkContext {
             module: Vec::new(),
             holder: None,
@@ -407,6 +407,7 @@ fn base_raw_item(
         dead_code_justified: false,
         is_entry_or_ffi: false,
         is_async: false,
+        async_like: false,
         stringly_error: false,
         from_macro,
         is_cli_dto: false,
@@ -517,10 +518,12 @@ fn collect_item<'tcx>(
                 push_item(items, item_parents, raw);
             }
         }
-        HirItemKind::Fn { sig, .. } => {
+        HirItemKind::Fn { sig, body, .. } => {
             if let Some(key) = keys.key_for_def(def_id) {
                 let own_test = test_fns.contains(&local_did) || has_test_attr(tcx, local_did);
                 let is_async = sig.header.is_async();
+                let async_like =
+                    !is_async && blocking::is_async_like(tcx, local_did, tcx.hir_body(*body));
                 let is_extern = !matches!(sig.header.abi, rustc_abi::ExternAbi::Rust);
                 let ffi = errors::is_entry_or_ffi(tcx, local_did, is_extern, &key.name, item.span)
                     || is_wasm_bindgen_export(wasm_bindgen_exports, &key.name);
@@ -532,6 +535,7 @@ fn collect_item<'tcx>(
                 raw.dead_code_justified = dead_code_justified;
                 raw.is_entry_or_ffi = ffi;
                 raw.is_async = is_async;
+                raw.async_like = async_like;
                 raw.stringly_error = !own_test
                     && vis_is_public
                     && !ffi
@@ -602,6 +606,7 @@ fn collect_fields<'tcx>(
                     dead_code_justified: false,
                     is_entry_or_ffi: false,
                     is_async: false,
+                    async_like: false,
                     stringly_error: false,
                     from_macro: is_non_include_macro(field.span),
                     is_cli_dto: false,
@@ -651,6 +656,7 @@ fn collect_impl<'tcx>(
             dead_code_justified: false,
             is_entry_or_ffi: false,
             is_async: false,
+            async_like: false,
             stringly_error: false,
             from_macro: impl_from_macro,
             is_cli_dto: false,
@@ -684,6 +690,12 @@ fn collect_impl<'tcx>(
             ),
             _ => (false, false, false),
         };
+        let async_like = match &ii.kind {
+            ImplItemKind::Fn(_, body) => {
+                !is_async && blocking::is_async_like(tcx, ii_local, tcx.hir_body(*body))
+            }
+            _ => false,
+        };
         let ffi = errors::is_entry_or_ffi(tcx, ii_local, is_extern, ii.ident.as_str(), ii.span)
             || is_wasm_bindgen_export(wasm_bindgen_exports, ii.ident.as_str());
         let stringly = matches!(ii.kind, ImplItemKind::Fn(..))
@@ -709,6 +721,7 @@ fn collect_impl<'tcx>(
                 dead_code_justified,
                 is_entry_or_ffi: ffi,
                 is_async,
+                async_like,
                 stringly_error: stringly,
                 from_macro,
                 is_cli_dto: false,
@@ -1053,8 +1066,10 @@ struct CrateWalker<'a, 'tcx> {
     blocking_calls: Vec<RawBlockingCall>,
     timed: Vec<Timed>,
     paused_holders: Vec<Option<CanonicalKey>>,
-    elapsed_holders: HashSet<Option<CanonicalKey>>,
-    unix_epoch_holders: HashSet<Option<CanonicalKey>>,
+    /// Holders that assert on an elapsed-time measurement.
+    measured: HashSet<Option<CanonicalKey>>,
+    /// Locals holding an elapsed-time measurement, until an assertion reads them.
+    measured_locals: HashSet<hir::HirId>,
     context: WalkContext,
     current_typeck: Option<&'tcx TypeckResults<'tcx>>,
 }
@@ -1389,14 +1404,17 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
         }
     }
 
-    fn maybe_record_blocking(&mut self, span: Span, def_id: DefId) {
+    fn maybe_record_blocking(&mut self, span: Span, def_id: DefId, receiver: Option<ty::Ty<'tcx>>) {
         if self.context.test || self.context.in_offload || self.written_by_another_package(span) {
             return;
         }
         if self.keys.is_workspace_def(def_id) {
             return;
         }
-        let Some(call) = blocking::blocking_call(self.tcx, def_id) else {
+        let Some(call) = blocking::blocking_call(self.tcx, def_id)
+            .map(str::to_owned)
+            .or_else(|| receiver.and_then(|ty| blocking::blocking_file_io(self.tcx, def_id, ty)))
+        else {
             return;
         };
         let Some((file, line)) = self.position(span) else {
@@ -1407,7 +1425,7 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
             line,
             module: self.context.module.clone(),
             holder: self.context.holder.clone(),
-            call: call.to_owned(),
+            call,
             in_async: self.context.in_async,
             in_test: self.context.test,
         });
@@ -1427,7 +1445,7 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
         });
     }
 
-    fn maybe_record_clock(&mut self, span: Span, def_id: DefId, args: &[Expr<'tcx>]) {
+    fn maybe_record_clock(&mut self, span: Span, hir_id: hir::HirId, def_id: DefId, args: &[Expr<'tcx>]) {
         if self.role == Role::Bench || !(self.is_test_harness || self.role == Role::Test) {
             return;
         }
@@ -1438,12 +1456,12 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
             self.paused_holders.push(self.context.holder.clone());
             return;
         }
-        if clock::is_elapsed_call(self.tcx, def_id) {
-            self.elapsed_holders.insert(self.context.holder.clone());
-            return;
-        }
-        if clock::is_unix_epoch_duration_since(self.tcx, def_id, args) {
-            self.unix_epoch_holders.insert(self.context.holder.clone());
+        if clock::is_measurement(self.tcx, def_id, args) {
+            if clock::in_assertion(self.tcx, hir_id) {
+                self.measured.insert(self.context.holder.clone());
+            } else if let Some(binding) = clock::measured_binding(self.tcx, hir_id) {
+                self.measured_locals.insert(binding);
+            }
             return;
         }
         if self.written_by_another_package(span) {
@@ -1577,8 +1595,8 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
         if let ExprKind::Path(ref qpath) = callee.kind {
             let res = self.resolve_qpath(qpath, callee.hir_id);
             if let Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) = res {
-                self.maybe_record_clock(callee.span, def_id, args);
-                self.maybe_record_blocking(callee.span, def_id);
+                self.maybe_record_clock(callee.span, expr.hir_id, def_id, args);
+                self.maybe_record_blocking(callee.span, def_id, None);
                 is_offload = blocking::is_blocking_offload(self.tcx, def_id);
             }
             let res_access = Some(access::result(self.tcx, self.current_typeck, expr.hir_id));
@@ -1609,8 +1627,8 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
         if let Some(typeck) = self.current_typeck.filter(|t| t.hir_owner == expr.hir_id.owner)
             && let Some(def_id) = typeck.type_dependent_def_id(expr.hir_id)
         {
-            self.maybe_record_clock(span, def_id, args);
-            self.maybe_record_blocking(span, def_id);
+            self.maybe_record_clock(span, expr.hir_id, def_id, args);
+            self.maybe_record_blocking(span, def_id, Some(typeck.expr_ty_adjusted(receiver)));
             is_offload = blocking::is_blocking_offload(self.tcx, def_id);
             let mode = access::method_call(
                 self.tcx,
@@ -1636,41 +1654,53 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
     }
 
     fn settle_clocks(&mut self, out: &mut Vec<RawClock>) {
-        let fakes: Vec<Option<CanonicalKey>> = self
+        let mut paused: HashSet<CanonicalKey> = HashSet::new();
+        // A pause outside any item covers only clocks outside any item, not the whole crate.
+        let mut paused_loose = false;
+        let fakes = self
             .timed
             .iter()
             .filter(|t| t.clock == Clock::Fake)
             .map(|t| t.holder.clone())
-            .chain(self.paused_holders.drain(..))
-            .collect();
-
-        let mut real_by_holder: HashMap<(String, Option<CanonicalKey>), Vec<Timed>> = HashMap::new();
-        for timed in std::mem::take(&mut self.timed) {
-            let under_fake = fakes.iter().any(|fake| match (fake, &timed.holder) {
-                (None, _) => true,
-                (Some(fake), Some(holder)) => self.is_inside(holder, fake),
-                (Some(_), None) => false,
-            });
-            if timed.clock == Clock::Real && !under_fake {
-                real_by_holder
-                    .entry((timed.file.clone(), timed.holder.clone()))
-                    .or_default()
-                    .push(timed);
+            .chain(self.paused_holders.drain(..));
+        for fake in fakes {
+            match fake {
+                Some(holder) => {
+                    paused.insert(holder);
+                }
+                None => paused_loose = true,
             }
         }
-
-        for ((_, holder), calls) in real_by_holder {
-            // A single `Instant::now()` with no `sleep`, no second timestamp, and no `.elapsed()`
-            // is a deterministic time anchor (`let base = Instant::now(); base + Duration`), not flakiness.
-            let is_synthetic_anchor = calls.len() == 1
-                && !self.elapsed_holders.contains(&holder)
-                && (calls[0].call.ends_with("::Instant::now")
-                    || (calls[0].call == "std::time::SystemTime::now"
-                        && self.unix_epoch_holders.contains(&holder)));
-            if is_synthetic_anchor {
-                continue;
+        // A test that calls a helper which pauses the clock runs paused too.
+        for _ in 0..3 {
+            let callers: Vec<CanonicalKey> = self
+                .references
+                .iter()
+                .filter(|r| paused.contains(&r.item))
+                .filter_map(|r| r.holder.clone())
+                .filter(|holder| !paused.contains(holder))
+                .collect();
+            if callers.is_empty() {
+                break;
             }
-            for timed in calls {
+            paused.extend(callers);
+        }
+
+        for timed in std::mem::take(&mut self.timed) {
+            // Pausing fakes Tokio's clock only: `std::thread::sleep` still waits.
+            let on_paused_clock = timed.call.starts_with("tokio::time::")
+                && match &timed.holder {
+                    Some(holder) => paused.iter().any(|fake| self.is_inside(holder, fake)),
+                    None => paused_loose,
+                };
+            // Sleeping synchronizes on real time; a timestamp only matters when a test
+            // asserts on a measurement (`assert!(start.elapsed() < ..)`).
+            let flaky = match timed.clock {
+                Clock::Sleep => true,
+                Clock::Now => self.measured.contains(&timed.holder),
+                Clock::Fake => false,
+            };
+            if flaky && !on_paused_clock {
                 out.push(RawClock {
                     file: timed.file,
                     line: timed.line,
@@ -1846,14 +1876,7 @@ impl<'tcx> Visitor<'tcx> for CrateWalker<'_, 'tcx> {
 
         match &expr.kind {
             ExprKind::Closure(closure) => {
-                let is_async_closure = matches!(
-                    closure.kind,
-                    hir::ClosureKind::Coroutine(hir::CoroutineKind::Desugared(
-                        hir::CoroutineDesugaring::Async,
-                        _,
-                    ))
-                );
-                if is_async_closure {
+                if blocking::is_async_closure(closure.kind) {
                     let prev_async = self.context.in_async;
                     let prev_offload = self.context.in_offload;
                     self.context.in_async = true;
@@ -1873,6 +1896,13 @@ impl<'tcx> Visitor<'tcx> for CrateWalker<'_, 'tcx> {
                 return;
             }
             ExprKind::Path(qpath) => {
+                if let QPath::Resolved(None, path) = qpath
+                    && let Res::Local(binding) = path.res
+                    && self.measured_locals.contains(&binding)
+                    && clock::in_assertion(self.tcx, expr.hir_id)
+                {
+                    self.measured.insert(self.context.holder.clone());
+                }
                 let res = self.resolve_qpath(qpath, expr.hir_id);
                 self.record_res(expr.span, res, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);

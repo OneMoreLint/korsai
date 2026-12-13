@@ -137,6 +137,9 @@ pub struct RawItem {
     pub dead_code_justified: bool,
     pub is_entry_or_ffi: bool,
     pub is_async: bool,
+    /// Not `async`, but returns a future built from an `async` block in its body.
+    #[serde(default)]
+    pub async_like: bool,
     pub stringly_error: bool,
     #[serde(default)]
     pub from_macro: bool,

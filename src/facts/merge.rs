@@ -172,6 +172,7 @@ fn merge_items(
                     entry.dead_code_justified |= item.dead_code_justified;
                     entry.is_entry_or_ffi |= item.is_entry_or_ffi;
                     entry.is_async |= item.is_async;
+                    entry.async_like |= item.async_like;
                     entry.stringly_error |= item.stringly_error;
                     entry.from_macro |= item.from_macro;
                     entry.is_cli_dto |= item.is_cli_dto;
@@ -201,6 +202,7 @@ fn merge_items(
                 dead_code_justified: item.dead_code_justified,
                 is_entry_or_ffi: item.is_entry_or_ffi,
                 is_async: item.is_async,
+                async_like: item.async_like,
                 stringly_error: item.stringly_error,
                 from_macro: item.from_macro,
                 is_cli_dto: item.is_cli_dto,

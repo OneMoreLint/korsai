@@ -50,6 +50,7 @@ pub struct Item {
     pub dead_code_justified: bool,
     pub is_entry_or_ffi: bool,
     pub is_async: bool,
+    pub async_like: bool,
     pub stringly_error: bool,
     pub from_macro: bool,
     pub is_cli_dto: bool,
