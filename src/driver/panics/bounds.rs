@@ -74,6 +74,9 @@ enum Extent<'tcx> {
 /// The methods that take a sub-slice when it is in bounds.
 const SUBSLICES: &[&str] = &["core::slice::get", "core::slice::get_mut"];
 
+/// The methods that cut a slice in two at a position.
+const SPLITS: &[&str] = &["core::slice::split_at"];
+
 /// The methods that turn an `Option` into a `Result` with the same value.
 const OK_OR: &[&str] = &[
     "core::option::Option::ok_or",
@@ -361,7 +364,85 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 };
                 end.checked_sub(start)
             }
+            ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) => {
+                let Res::Local(local) = path.res else {
+                    return None;
+                };
+                match immutable_let_init(self.tcx, local) {
+                    Some(init) => self.fixed_len(init),
+                    None => self.split_len(local),
+                }
+            }
+            ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
+                let ExprKind::Call(_, [inner]) = scrutinee.kind else {
+                    return None;
+                };
+                self.fixed_len(inner)
+            }
+            ExprKind::MethodCall(_, receiver, args, _) => {
+                let def_id = self.typeck.type_dependent_def_id(expr.hir_id)?;
+                if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
+                    return self.fixed_len(receiver);
+                }
+                paths::lookup(self.tcx, def_id, SUBSLICES, |path| path)?;
+                let [index] = args else {
+                    return None;
+                };
+                self.constant_range_len(self.range(index)?)
+            }
             _ => None,
+        }
+    }
+
+    /// How many elements `get` returns for a range whose ends are constants.
+    fn constant_range_len(&self, range: Range<'tcx>) -> Option<u128> {
+        match range {
+            Range::To(end) => self.constant(end),
+            Range::ToInclusive(end) => self.constant(end)?.checked_add(1),
+            Range::Between(start, end) => self.constant(end)?.checked_sub(self.constant(start)?),
+            Range::BetweenInclusive(start, end) => self
+                .constant(end)?
+                .checked_add(1)?
+                .checked_sub(self.constant(start)?),
+            Range::Full | Range::From(_) => None,
+        }
+    }
+
+    /// The length of a half that `let (head, tail) = x.split_at(mid)` binds, when `mid` is a
+    /// constant and `x` has a fixed length.
+    fn split_len(&self, local: HirId) -> Option<u128> {
+        let Node::Pat(binding) = self.tcx.hir_node(local) else {
+            return None;
+        };
+        let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind
+        else {
+            return None;
+        };
+        let Node::Pat(tuple) = self.tcx.parent_hir_node(binding.hir_id) else {
+            return None;
+        };
+        let PatKind::Tuple([head, tail], dots) = tuple.kind else {
+            return None;
+        };
+        if dots.as_opt_usize().is_some() {
+            return None;
+        }
+        let Node::LetStmt(statement) = self.tcx.parent_hir_node(tuple.hir_id) else {
+            return None;
+        };
+        let ExprKind::MethodCall(_, receiver, [mid], _) = statement.init?.kind else {
+            return None;
+        };
+        let def_id = self.typeck.type_dependent_def_id(statement.init?.hir_id)?;
+        paths::lookup(self.tcx, def_id, SPLITS, |path| path)?;
+        let (mid, whole) = (self.constant(mid)?, self.fixed_len(receiver)?);
+        let tail_len = whole.checked_sub(mid)?;
+        if head.hir_id == binding.hir_id {
+            Some(mid)
+        } else if tail.hir_id == binding.hir_id {
+            Some(tail_len)
+        } else {
+            None
         }
     }
 
@@ -500,6 +581,9 @@ impl<'tcx> Bounds<'_, 'tcx> {
     /// whose range has the length of the other, or two sub-slices whose ranges have one
     /// constant or one immutable local as their length.
     pub fn same_length(&self, a: &'tcx Expr<'tcx>, b: &'tcx Expr<'tcx>) -> bool {
+        if let (Some(first), Some(second)) = (self.known_len(a), self.known_len(b)) {
+            return first == second;
+        }
         let (Some(a), Some(b)) = (self.extent(a, 0), self.extent(b, 0)) else {
             return false;
         };
@@ -514,6 +598,15 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 self.fixed(first) && self.fixed(second) && self.same_value(first, second)
             }
         }
+    }
+
+    /// The length of a slice that the types or the constant ends of its range fix.
+    fn known_len(&self, expr: &'tcx Expr<'tcx>) -> Option<u128> {
+        self.fixed_len(expr)
+            .or_else(|| match self.extent(expr, 0)? {
+                Extent::Value(value) => self.constant(value),
+                Extent::Of(_) => None,
+            })
     }
 
     /// `len` ends on a character boundary of the string `receiver` at `at`: it is the length

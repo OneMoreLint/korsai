@@ -109,6 +109,14 @@ array[..8].copy_from_slice(&lo.to_le_bytes()) // both have 8 elements
 
 A constant range of a fixed-size array (`array[..8]`) has a fixed length too,
 so `copy_from_slice` between it and an array of that length is not a panic.
+So has the sub-slice that `x.get(range)` or `x.get_mut(range)` returns when
+the ends of the range are constants (`get(4..16)`, `get(..8)`, `get(at..at + 4)`
+has the length `4`), also behind `?`, `ok_or` or `ok_or_else` and through an
+immutable local or an `if let Some(..)` binding: `get_mut(at..at + 4)?` against
+`&value.to_be_bytes()` of a `u32`, and `split_at(4)` of `bytes.get(4..16)?`
+(and of the halves of such a split, bound by `let (head, tail) = ..`) are not
+panics. An unwrap that supplies a default, an inclusive range that adds one, a
+bound that is not constant and a source of another length are still reported.
 
 `copy_from_slice` is not a panic either when both sides have one length at
 the call: one side is a place and the other is a sub-slice of length

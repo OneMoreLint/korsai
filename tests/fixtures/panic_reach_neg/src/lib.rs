@@ -365,3 +365,29 @@ pub fn tuple_third(values: &mut [u8], middle: &[u8], source: &[u8], at: usize, w
     };
     to.copy_from_slice(from);
 }
+
+const LENGTH_BYTES: usize = 4;
+
+pub fn put_length(records: &mut [u8], start: usize, length: u32) {
+    if let Some(prefix) = records.get_mut(start..start + LENGTH_BYTES) {
+        prefix.copy_from_slice(&length.to_be_bytes());
+    }
+}
+
+pub fn put_color(out: &mut [u8], offset: usize, color: u32) {
+    if let Some(pixel) = out.get_mut(offset..offset + 4) {
+        pixel.copy_from_slice(&[(color >> 16) as u8, (color >> 8) as u8, color as u8, 255]);
+    }
+}
+
+pub fn put_pair(out: &mut [u8], pair: [u8; 2]) -> Option<()> {
+    out.get_mut(..2)?.copy_from_slice(&pair);
+    Some(())
+}
+
+pub fn header_sizes(bytes: &[u8]) -> Option<(usize, usize)> {
+    let header = bytes.get(4..16)?;
+    let (kind, size) = header.split_at(4);
+    let (width, height) = size.split_at(4);
+    Some((kind.len() + width.len(), height.len()))
+}

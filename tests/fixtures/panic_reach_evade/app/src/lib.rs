@@ -408,3 +408,41 @@ pub fn tuple_rest(values: &mut [f32], column: &[f32], other: &[f32], at: usize, 
         to.copy_from_slice(from);
     }
 }
+
+pub fn put_wider(records: &mut [u8], start: usize, length: u64) {
+    if let Some(prefix) = records.get_mut(start..start + 4) {
+        prefix.copy_from_slice(&length.to_be_bytes());
+    }
+}
+
+pub fn put_inclusive(out: &mut [u8], offset: usize, color: [u8; 4]) {
+    if let Some(pixel) = out.get_mut(offset..=offset + 4) {
+        pixel.copy_from_slice(&color);
+    }
+}
+
+pub fn put_defaulted(out: &mut [u8], pair: [u8; 2]) {
+    out.get_mut(..2)
+        .unwrap_or_default()
+        .copy_from_slice(&pair);
+}
+
+pub fn header_past_end(bytes: &[u8]) -> Option<(usize, usize)> {
+    let header = bytes.get(4..16)?;
+    let (kind, size) = header.split_at(4);
+    let (width, height) = size.split_at(9);
+    Some((kind.len() + width.len(), height.len()))
+}
+
+pub fn header_unbounded(bytes: &[u8], from: usize) -> Option<usize> {
+    let header = bytes.get(from..16)?;
+    let (kind, _) = header.split_at(4);
+    Some(kind.len())
+}
+
+pub fn header_shifted(bytes: &[u8]) -> Option<usize> {
+    let header = bytes.get(4..16)?;
+    let (_, size) = header.split_at(4);
+    let (_, rest) = size.split_at(11);
+    Some(rest.len())
+}
