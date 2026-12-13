@@ -1,0 +1,48 @@
+# AGENTS.md
+
+Guidance for coding agents working in `korsai` (`OneMoreLint/korsai`).
+
+## Architecture
+
+`korsai` is a deterministic whole-workspace Rust linter built on a two-phase `rustc_driver` architecture:
+
+1. **Phase 1 — Per-crate fact extraction (`src/driver/`, binary `korsai-driver`)**:
+   - Uses `#![feature(rustc_private)]` and runs via `RUSTC_WORKSPACE_WRAPPER` during `cargo check --workspace --all-targets --keep-going --target-dir target/korsai`.
+   - Extracts resolved `TyCtxt` / HIR facts into JSON files (`src/wire.rs`) under `target/korsai/facts/`.
+2. **Phase 2 — Whole-workspace analysis (`src/facts/`, `src/lints/`, binary `korsai`)**:
+   - Loads and merges all crate facts (including production vs `--test` diffs) into `Program` (`src/facts/program.rs`) and runs all 12 rules in `src/lints/`.
+   - Target workspaces never need nightly Rust; `korsai` uses its own pinned toolchain and isolated `target/korsai` cache.
+
+## Toolchain & Distribution Invariants
+
+- **Pinned nightly**: `rust-toolchain.toml` pins the exact nightly channel with `rustc-dev` and `llvm-tools-preview`. When bumping it, update `Cargo.lock` if needed and verify `scripts/package-bundle.sh` still passes an isolated smoke test.
+- **Relocatable sysroot**: `build.rs` emits relative rpaths (`@executable_path/../lib` on macOS, `$ORIGIN/../lib` on Linux). With `KORSAI_PORTABLE_RPATH=1`, host build paths are omitted from both rpaths and `KORSAI_BUILD_SYSROOT`.
+- **Runtime resolution order** (`src/facts/load.rs`): `KORSAI_SYSROOT` → bundled sysroot next to canonicalized binary (`../lib`, works through symlinks) → `KORSAI_BUILD_SYSROOT` → `rustup run <pinned-toolchain>`.
+- **Bundle contents** (`scripts/package-bundle.sh`): nightly `std` uses split metadata, so bundles **must** include each `std` `.rlib` alongside its paired `.rmeta` file while omitting compiler-internal `rustc-dev` `.rmeta` files.
+- **Lockfile**: `Cargo.lock` is tracked; CI and release builds pass `--locked`.
+
+## Coding Rules
+
+- `unsafe_code = "forbid"`, `clippy::pedantic`, and no `unwrap`/`expect`/`panic` in non-test code.
+- **Byte-identical determinism**: sort outputs and use `BTreeMap`/`BTreeSet` (or explicit sorting) for anything serialized to `wire.rs` or emitted as diagnostics.
+- **Signal over noise**: every new lint or heuristic change needs targeted positive and negative cases in `tests/it/main.rs` (fixtures under `tests/fixtures/`). When changing `wire.rs` or driver extraction, make sure incremental invalidation (`driver_stamp` in `src/facts/load.rs`) still refreshes facts cleanly.
+- Do not leave temporary `dist/` archives or fixture `target/` directories tracked in git.
+
+## Verification
+
+Run all three checks before finishing any code change:
+
+```bash
+cargo clippy --all-targets --locked -- -D warnings -W clippy::pedantic
+cargo test --locked
+cargo build --release --locked --bins && ./target/release/korsai check .
+```
+
+`korsai` dogfoods itself — `./target/release/korsai check .` must print `korsai: ok`.
+
+If you change `build.rs`, sysroot/driver resolution, `install.sh`, or `scripts/package-bundle.sh`, also package a bundle into a temporary directory and verify it runs via a symlink with a stripped environment (`env -i PATH="/usr/bin:/bin" HOME="$(mktemp -d)"`).
+
+## Changelog & Releases
+
+- Record every user-facing change in `CHANGELOG.md` under `## [Unreleased]` following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (`Added`, `Changed`, `Fixed`, `Removed`).
+- **Never** manually bump `Cargo.toml`/`Cargo.lock` versions, cut changelog headings, or push release tags. Releases are driven exclusively by dispatching `.github/workflows/release.yml` with `version` (without leading `v`), which runs `.github/scripts/{cut-changelog,set-version,release-notes}.sh`, verifies, builds and smoke-tests all platform bundles, and only then commits, tags, and publishes.
