@@ -58,10 +58,6 @@ pub fn extract(
     walker.add(Clocks::new(target.role, is_test_harness));
     walker.walk_crate();
     walker.finish(&mut facts);
-    super::swallow::extract(tcx, &keys, ws_root, &mut facts);
-    if target.role == Role::Normal && !is_test_harness {
-        facts.detached_tasks = super::tasks::collect(tcx, &keys, ws_root);
-        facts.stub_fns = super::stubs::collect(tcx, &keys, ws_root);
-    }
+    crate::passes::run(tcx, &keys, ws_root, plan, target, is_test_harness, &mut facts);
     facts
 }

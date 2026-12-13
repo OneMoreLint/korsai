@@ -22,9 +22,9 @@ use korsai::wire::{
     CanonicalKey, CrateFacts, RawLayerFn, RawLayerType, Role, TargetInfo, WireLayer, WorkspacePlan,
 };
 
-use super::errors;
-use super::files::{file_name_to_path, relative_path};
-use super::keys::KeyBuilder;
+use crate::errors;
+use crate::files::{file_name_to_path, relative_path};
+use crate::keys::KeyBuilder;
 
 /// Adds this unit's layer functions and their types to `facts` (production units only).
 pub fn extract(

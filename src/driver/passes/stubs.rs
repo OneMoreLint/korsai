@@ -14,7 +14,7 @@ use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
 use korsai::wire::RawStubFn;
 
-use super::keys::KeyBuilder;
+use crate::keys::KeyBuilder;
 use super::tasks::position;
 
 /// Comment text that says the body is a placeholder (matched lowercase).

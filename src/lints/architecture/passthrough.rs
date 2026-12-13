@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::report::{counted, listed, module_location};
-use super::{Diagnostic, Lint, Location};
+use crate::lints::report::{counted, listed, module_location};
+use crate::lints::{Diagnostic, Lint, Location};
 use crate::facts::Program;
 use crate::wire::{CanonicalKey, RawLayerFn, WireLayer};
 

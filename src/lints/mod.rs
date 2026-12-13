@@ -1,19 +1,15 @@
+mod architecture;
 mod blocking;
 mod clocks;
+mod config_fields;
 mod crate_allow;
-mod cycles;
 mod errors;
-mod layout;
-mod leaks;
 mod report;
+mod stubs;
 mod swallow;
-mod tangles;
+mod tasks;
 mod traits;
 mod unwired;
-mod tasks;
-mod stubs;
-mod config_fields;
-mod passthrough;
 
 pub use crate::diagnostic::{Diagnostic, Lint, Location};
 use crate::facts::Program;
@@ -21,10 +17,7 @@ use crate::graph::Graph;
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let graph = Graph::new(program);
-    let mut diagnostics = cycles::check(program);
-    diagnostics.extend(tangles::check(program, &graph));
-    diagnostics.extend(leaks::check(program, &graph));
-    diagnostics.extend(layout::check(program));
+    let mut diagnostics = architecture::check(program, &graph);
     diagnostics.extend(clocks::check(program));
     diagnostics.extend(errors::check(program));
     diagnostics.extend(blocking::check(program));
@@ -34,7 +27,6 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(swallow::check(program));
     diagnostics.extend(tasks::check(program));
     diagnostics.extend(stubs::check(program));
-    diagnostics.extend(passthrough::check(program));
     diagnostics.extend(config_fields::check(program));
     diagnostics.sort_by(|a, b| {
         a.lint

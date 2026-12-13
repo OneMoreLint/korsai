@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::report::listed;
-use super::{Diagnostic, Lint, Location};
+use crate::lints::report::listed;
+use crate::lints::{Diagnostic, Lint, Location};
 use crate::facts::{File, NodeId, Program};
 
 const MOST_MEMBERS: usize = 15;

@@ -19,10 +19,10 @@ use korsai::wire::{
     TargetInfo, WorkspacePlan,
 };
 
-use super::errors::{self, DeadCodeSuppression};
-use super::files::{file_name_to_path, relative_path};
-use super::keys::KeyBuilder;
-use super::types;
+use crate::errors::{self, DeadCodeSuppression};
+use crate::files::{file_name_to_path, relative_path};
+use crate::keys::KeyBuilder;
+use crate::types;
 
 /// Adds this unit's config fields, field reads and config uses to `facts`.
 pub fn extract(

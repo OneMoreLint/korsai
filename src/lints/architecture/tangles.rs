@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, listed};
-use super::{Diagnostic, Lint};
+use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, listed};
+use crate::lints::{Diagnostic, Lint};
 use crate::facts::{ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId};
 

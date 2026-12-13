@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use super::report::{Tie, circle_report, counted, listed};
-use super::{Diagnostic, Lint};
+use crate::lints::report::{Tie, circle_report, counted, listed};
+use crate::lints::{Diagnostic, Lint};
 use crate::facts::{ItemId, ItemKind, NodeId, NodeKind, Program, Tree};
 use crate::graph::circles;
 

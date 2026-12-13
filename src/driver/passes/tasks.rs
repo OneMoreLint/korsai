@@ -14,10 +14,10 @@ use rustc_span::{Span, sym};
 
 use korsai::wire::{CanonicalKey, RawDetachedTask};
 
-use super::errors;
-use super::files::{file_name_to_path, relative_path};
-use super::keys::KeyBuilder;
-use super::types;
+use crate::errors;
+use crate::files::{file_name_to_path, relative_path};
+use crate::keys::KeyBuilder;
+use crate::types;
 
 /// Crates whose `spawn`, `spawn_local` and `spawn_blocking` return a `JoinHandle` that
 /// detaches the task when dropped.

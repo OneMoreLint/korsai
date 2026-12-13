@@ -22,9 +22,9 @@ use rustc_trait_selection::infer::InferCtxtExt;
 
 use korsai::wire::{CanonicalKey, CrateFacts, RawLogSwallow, RawSourceErasure, Role};
 
-use super::errors;
-use super::files::{file_name_to_path, relative_path};
-use super::keys::KeyBuilder;
+use crate::errors;
+use crate::files::{file_name_to_path, relative_path};
+use crate::keys::KeyBuilder;
 
 /// Crates whose macros and functions log.
 const LOG_CRATES: [&str; 3] = ["log", "tracing", "tracing_core"];
