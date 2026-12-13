@@ -328,13 +328,13 @@ impl<'tcx> Finder<'_, 'tcx> {
         };
         // `.ok()?` turns the failure into `None` for the caller; `.ok();` as a statement is
         // `silent-error`'s.
-        match self.tcx.parent_hir_node(expr.hir_id) {
-            Node::Expr(Expr { kind: ExprKind::Match(_, _, MatchSource::TryDesugar(_)), .. }) => return,
-            Node::Expr(Expr { kind: ExprKind::Call(_, _), span, .. }) if span.from_expansion() => return,
-            Node::Stmt(Stmt { kind: StmtKind::Semi(_), .. }) => return,
-            _ => {}
-        }
-        if self.returned_directly(expr) {
+        let consumed = match self.tcx.parent_hir_node(expr.hir_id) {
+            Node::Expr(Expr { kind: ExprKind::Call(_, _), span, .. }) => span.from_expansion(),
+            Node::Expr(Expr { kind: ExprKind::Match(_, _, MatchSource::TryDesugar(_)), .. })
+            | Node::Stmt(Stmt { kind: StmtKind::Semi(_), .. }) => true,
+            _ => false,
+        };
+        if consumed || self.returned_directly(expr) {
             return;
         }
         self.record_swallow(typeck, expr, inner, err_ty, shape, &logger, "continues with `None`".to_owned());
@@ -345,11 +345,9 @@ impl<'tcx> Finder<'_, 'tcx> {
         let mut child = expr.hir_id;
         for (parent, node) in self.tcx.hir_parent_iter(expr.hir_id) {
             match node {
-                Node::Expr(Expr { kind: ExprKind::Ret(_), .. }) => return true,
-                Node::Expr(Expr { kind: ExprKind::Block(..), .. }) => {}
+                Node::Expr(Expr { kind: ExprKind::Ret(_) | ExprKind::Closure(..), .. }) => return true,
+                Node::Expr(Expr { kind: ExprKind::Block(..) | ExprKind::DropTemps(..), .. }) => {}
                 Node::Block(block) if block.expr.is_some_and(|tail| tail.hir_id == child) => {}
-                Node::Expr(Expr { kind: ExprKind::Closure(..), .. }) => return true,
-                Node::Expr(Expr { kind: ExprKind::DropTemps(..), .. }) => {}
                 _ => return matches!(node, Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_)),
             }
             child = parent;
@@ -640,9 +638,13 @@ impl<'tcx> Finder<'_, 'tcx> {
         };
         // `format!("{e:#}")` of an `anyhow::Error` / `eyre::Report` renders its whole chain
         // into the text on purpose.
-        let text = tcx.sess.source_map().span_to_snippet(closure_expr.span).unwrap_or_default();
-        let renders_chain = matches!(source.kind(), ty::Adt(adt, _) if is_anyhow_like(tcx, adt.did()));
-        if renders_chain && (text.contains(":#}") || text.contains(":#?}")) {
+        let renders_chain = matches!(source.kind(), ty::Adt(adt, _) if is_anyhow_like(tcx, adt.did()))
+            && tcx
+                .sess
+                .source_map()
+                .span_to_snippet(closure_expr.span)
+                .is_ok_and(|text| text.contains(":#}") || text.contains(":#?}"));
+        if renders_chain {
             return;
         }
         if errors::explained_by_comment(tcx, expr.span) || !self.no_intent_comment(closure_expr.span) {
@@ -1166,7 +1168,7 @@ fn body_owner_name(tcx: TyCtxt<'_>, owner: LocalDefId, body_owner: LocalDefId) -
 }
 
 /// The return type of a function, closure or `async` body.
-fn body_output<'tcx>(tcx: TyCtxt<'tcx>, owner: LocalDefId) -> Option<Ty<'tcx>> {
+fn body_output(tcx: TyCtxt<'_>, owner: LocalDefId) -> Option<Ty<'_>> {
     match tcx.def_kind(owner) {
         DefKind::Fn | DefKind::AssocFn => {
             let sig = tcx.fn_sig(owner).instantiate_identity().skip_normalization().skip_binder();
@@ -1228,12 +1230,12 @@ fn type_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
     })
 }
 
+/// The source of `span` on one line, shortened; `..` when the source is not available (a
+/// span in another crate's macro).
 fn snippet(tcx: TyCtxt<'_>, span: Span) -> String {
-    let text = tcx
-        .sess
-        .source_map()
-        .span_to_snippet(span.source_callsite())
-        .unwrap_or_default();
+    let Ok(text) = tcx.sess.source_map().span_to_snippet(span.source_callsite()) else {
+        return "..".to_owned();
+    };
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() > 40 {
         let short: String = flat.chars().take(37).collect();

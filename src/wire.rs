@@ -325,9 +325,9 @@ pub struct RawLogSwallow {
     pub call: Option<String>,
     /// The logging macro (`log::warn!`, `tracing::error!`, `eprintln!`).
     pub logger: String,
-    /// What happens after logging: `continues`, `returns `Ok(())``, `continues with `None``.
+    /// What happens after logging: "continues", "returns \`Ok(())\`", "continues with \`None\`".
     pub outcome: String,
-    /// Why `?` was available: `it returns `Result``.
+    /// Why `?` was available: "it returns \`Result\`".
     pub returns: String,
     pub in_test: bool,
 }
