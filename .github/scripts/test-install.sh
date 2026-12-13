@@ -36,7 +36,8 @@ publish() { # publish <tag> <archive>
 if [ -n "$REAL_BUNDLE" ]; then
   name="$(basename "$REAL_BUNDLE" .tar.gz)"          # korsai-<version>-<target>
   rest="${name#korsai-}"
-  VERSION="${rest%%-*}"
+  VERSION="${rest%-*-apple-darwin}"            # the target triple has dashes, the version may too
+  VERSION="${VERSION%-*-unknown-linux-gnu}"
   TAG="v$VERSION"
   publish "$TAG" "$REAL_BUNDLE"
 else

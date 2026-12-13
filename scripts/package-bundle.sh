@@ -9,6 +9,9 @@
 # Usage:
 #   scripts/package-bundle.sh [output_dir] [version_tag]
 #
+# Honors CARGO_TARGET_DIR (default: target/). Linux release bundles are built inside an
+# old-glibc container by .github/scripts/build-linux-bundle.sh, which calls this script.
+#
 # Fails when a packaged binary still embeds the build machine's sysroot path or carries
 # an absolute rpath: such a bundle works on the build host and nowhere else.
 set -euo pipefail
@@ -18,6 +21,8 @@ OUT_DIR="${1:-$ROOT/dist}"
 VERSION="${2:-$(awk -F'"' '/^version =/{print $2; exit}' "$ROOT/Cargo.toml")}"
 HOST="$(rustc -vV | awk '/^host:/{print $2}')"
 SYSROOT="$(rustc --print sysroot)"
+
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
 BUNDLE_NAME="korsai-${VERSION}-${HOST}"
 STAGE_DIR="$OUT_DIR/$BUNDLE_NAME"
@@ -38,8 +43,8 @@ mkdir -p \
   "$STAGE_DIR/lib/rustlib/$HOST/lib"
 
 # 1. korsai binaries + matching rustc & cargo
-cp "$ROOT/target/release/korsai" "$STAGE_DIR/bin/korsai"
-cp "$ROOT/target/release/korsai-driver" "$STAGE_DIR/bin/korsai-driver"
+cp "$TARGET_DIR/release/korsai" "$STAGE_DIR/bin/korsai"
+cp "$TARGET_DIR/release/korsai-driver" "$STAGE_DIR/bin/korsai-driver"
 # Cargo runs `cargo-korsai korsai <args>` for `cargo korsai`; korsai skips that argument
 # and finds its driver through the canonicalized executable path, so a symlink suffices.
 ln -s korsai "$STAGE_DIR/bin/cargo-korsai"
