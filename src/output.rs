@@ -351,7 +351,7 @@ impl<'a> Sources<'a> {
 }
 
 /// How many characters the token starting at 1-based `column` spans: a whole comment, an
-/// attribute up to its `]`, an identifier or keyword, or else one character.
+/// attribute up to its `]`, a name or path (`tokio::spawn`), or else one character.
 fn token_width(line: &str, column: u32) -> usize {
     let start = usize::try_from(column.saturating_sub(1)).unwrap_or(usize::MAX);
     let Some((at, _)) = line.char_indices().nth(start) else {
@@ -364,11 +364,31 @@ fn token_width(line: &str, column: u32) -> usize {
         rest.find(']')
             .map_or(1, |close| rest[..=close].chars().count())
     } else {
-        rest.chars()
-            .take_while(|&c| c.is_alphanumeric() || c == '_')
-            .count()
+        path_width(rest)
     };
     width.max(1)
+}
+
+/// The characters of the name or `::`-separated path at the start of `text`.
+fn path_width(text: &str) -> usize {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut width = 0usize;
+    let mut rest = text;
+    loop {
+        let name = rest.chars().take_while(|&c| is_name(c)).count();
+        width += name;
+        let after: &str = &rest[rest
+            .char_indices()
+            .nth(name)
+            .map_or(rest.len(), |(at, _)| at)..];
+        match after.strip_prefix("::") {
+            Some(next) if name > 0 && next.starts_with(is_name) => {
+                width += 2;
+                rest = next;
+            }
+            _ => return width,
+        }
+    }
 }
 
 struct Snippet {
@@ -506,6 +526,9 @@ mod tests {
         assert_eq!(token_width("#![allow(dead_code)]", 1), 20);
         assert_eq!(token_width("let x = 1; // korsai: allow(x) — y", 12), 23);
         assert_eq!(token_width("    .ok();", 5), 1);
+        assert_eq!(token_width("    tokio::spawn(async move {", 5), 12);
+        assert_eq!(token_width("std::fs::read_to_string(&p)", 1), 23);
+        assert_eq!(token_width("Vec::<u8>::new()", 1), 3);
         assert_eq!(token_width("короткий_путь()", 1), 13);
         assert_eq!(token_width("", 3), 1);
     }
