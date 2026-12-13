@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use rustc_attr_ir::{Attribute, AttributeKind};
@@ -99,7 +99,7 @@ pub fn extract(
         current_typeck: None,
     };
 
-    let mut derive_used: HashSet<CanonicalKey> = HashSet::new();
+    let mut derive_used: BTreeSet<CanonicalKey> = BTreeSet::new();
     let crate_items = tcx.hir_crate_items(());
     for item_id in crate_items.free_items() {
         let item = tcx.hir_item(item_id);
@@ -746,7 +746,7 @@ struct MacroUseVisitor<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     typeck: Option<&'tcx TypeckResults<'tcx>>,
-    used: &'a mut HashSet<CanonicalKey>,
+    used: &'a mut BTreeSet<CanonicalKey>,
 }
 
 impl MacroUseVisitor<'_, '_> {
@@ -902,7 +902,7 @@ fn collect_macro_uses<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
     item: &'tcx hir::Item<'tcx>,
-    used: &mut HashSet<CanonicalKey>,
+    used: &mut BTreeSet<CanonicalKey>,
 ) {
     let mut visitor = MacroUseVisitor {
         tcx,
@@ -1640,7 +1640,7 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
             .chain(self.paused_holders.drain(..))
             .collect();
 
-        let mut real_by_holder: HashMap<(String, Option<CanonicalKey>), Vec<Timed>> = HashMap::new();
+        let mut real_by_holder: BTreeMap<(String, Option<CanonicalKey>), Vec<Timed>> = BTreeMap::new();
         for timed in std::mem::take(&mut self.timed) {
             let under_fake = fakes.iter().any(|fake| match (fake, &timed.holder) {
                 (None, _) => true,
