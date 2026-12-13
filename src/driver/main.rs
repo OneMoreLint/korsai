@@ -18,8 +18,15 @@ mod clock;
 mod errors;
 mod extract;
 mod files;
+mod items;
 mod keys;
+mod paths;
+mod refs;
+mod scan;
+mod sites;
+mod swallowed;
 mod types;
+mod walk;
 
 use std::fs;
 use std::path::{Path, PathBuf};

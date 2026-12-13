@@ -1014,7 +1014,7 @@ fn is_variant_call(expr: &Expr<'_>, variant: &str) -> bool {
 /// deliberate.
 /// (`Err(_) => return None` is left alone: in a function returning `Option`, `None` already
 /// is the failure.)
-fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> Option<&'static str> {
+pub fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> Option<&'static str> {
     if arm.guard.is_some() || !is_variant_pat(arm.pat, "Err") {
         return None;
     }

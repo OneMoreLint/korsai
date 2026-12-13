@@ -77,3 +77,9 @@ pub fn file_stats(path: &Path) -> (usize, bool) {
     });
     (lines, generated)
 }
+
+/// The real file `span` starts in, if it has one.
+pub fn span_file_path(source_map: &SourceMap, span: Span) -> Option<PathBuf> {
+    let file = source_map.lookup_source_file(span.lo());
+    file_name_to_path(&file.name)
+}
