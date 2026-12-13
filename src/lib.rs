@@ -47,8 +47,8 @@ pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
 ///
 /// Rules come from `--only`, else `--profile`, else korsai.toml, else every rule.
 /// Then findings under
-/// korsai.toml's `exclude_paths` or in its `generated` files (and `impl`s on a type declared
-/// in one), findings suppressed with a reason and findings
+/// korsai.toml's `exclude_paths` or the `xtask` package, in its `generated` files (and `impl`s
+/// on a type declared in one), findings suppressed with a reason and findings
 /// in the baseline are dropped. `--write-baseline` records the findings left
 /// before the baseline step and then hides them all.
 ///
@@ -58,7 +58,8 @@ pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
 /// cannot be written, or Cargo or `korsai-driver` cannot analyze the workspace.
 pub fn check(configuration: &Configuration) -> Result<Report, Error> {
     let located = facts::locate(configuration)?;
-    let settings = settings::Settings::load(configuration, located.workspace_root())?;
+    let settings =
+        settings::Settings::load(configuration, located.workspace_root(), located.xtask_dir())?;
     let mut known = match &configuration.baseline {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),

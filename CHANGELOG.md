@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Findings in the workspace's `xtask` package are dropped as if `exclude_paths` listed its directory: by the cargo-xtask convention it holds the workspace's own build and release scripts. It is still analyzed, so an item that only `xtask` uses is not reported as unused
+
 ## [0.7.0] - 2026-12-13
 
 ### Added

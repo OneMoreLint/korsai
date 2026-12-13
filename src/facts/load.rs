@@ -101,6 +101,25 @@ impl Located {
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_root
     }
+
+    /// The directory of the workspace member named `xtask`, relative to the workspace root:
+    /// by the cargo-xtask convention, the build and release scripts of the workspace, which
+    /// ship to no one. `None` without one, or when it is the root package.
+    pub fn xtask_dir(&self) -> Option<String> {
+        let root = Path::new(&self.metadata.workspace_root);
+        self.metadata
+            .packages
+            .iter()
+            .find(|pkg| pkg.name == "xtask" && self.metadata.workspace_members.contains(&pkg.id))
+            .and_then(|pkg| {
+                Path::new(&pkg.manifest_path)
+                    .parent()?
+                    .strip_prefix(root)
+                    .ok()
+            })
+            .map(|dir| dir.to_string_lossy().replace('\\', "/"))
+            .filter(|dir| !dir.is_empty())
+    }
 }
 
 /// Resolves the toolchain and the driver and asks Cargo for the workspace.

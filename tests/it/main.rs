@@ -196,6 +196,11 @@ fn included_files() {
 }
 
 #[test]
+fn xtask_package_is_skipped() {
+    check(&[case("xtask_skipped", None, &["silent-error lib::clean"])]);
+}
+
+#[test]
 fn module_cycle() {
     check(&[
         case(

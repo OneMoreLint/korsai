@@ -108,13 +108,18 @@ pub struct Settings {
 
 impl Settings {
     /// Reads korsai.toml, if the workspace has one, under `configuration`.
-    /// `workspace` is Cargo's workspace root (`cargo metadata`).
+    /// `workspace` is Cargo's workspace root (`cargo metadata`); findings under `xtask`, the
+    /// directory of the workspace's `xtask` package, are dropped like those under `exclude_paths`.
     ///
     /// # Errors
     ///
     /// Returns a message for an unreadable or malformed korsai.toml, an unknown
     /// key, rule or profile in it, or `profile` and `only` set together.
-    pub fn load(configuration: &Configuration, workspace: &Path) -> Result<Settings, Error> {
+    pub fn load(
+        configuration: &Configuration,
+        workspace: &Path,
+        xtask: Option<String>,
+    ) -> Result<Settings, Error> {
         let workspace = workspace.to_path_buf();
         let path = workspace.join(FILE_NAME);
         let file = match fs::read_to_string(&path) {
@@ -135,7 +140,7 @@ impl Settings {
             workspace,
             selected,
             options,
-            exclude_paths: file.exclude_paths,
+            exclude_paths: file.exclude_paths.into_iter().chain(xtask).collect(),
             generated: file.generated,
         })
     }

@@ -135,7 +135,7 @@ korsai check . --all-features
 korsai check . -F serde,tokio --target x86_64-unknown-linux-gnu
 
 # Leave workspace packages out of the analysis
-korsai check . --exclude fuzz,xtask
+korsai check . --exclude fuzz
 
 # Machine-readable output (`--json` is an alias for `--format json`)
 korsai check --format json
@@ -164,6 +164,9 @@ ignore = ["long-file"]
 
 # Drop findings located under these paths (globs relative to the workspace
 # root; `*` and `?` match within a path segment, `**` across segments).
+# The workspace's `xtask` package is excluded this way without being listed:
+# it holds the workspace's own build scripts. It is still analyzed, so what
+# only it uses counts as used.
 exclude_paths = ["crates/legacy", "src/generated/**"]
 
 # Generated files, same globs. Findings located in them are dropped, and so is an
