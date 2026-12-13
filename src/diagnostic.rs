@@ -9,10 +9,14 @@ pub struct Location {
 }
 
 impl Location {
-    /// The first column of `line`, for findings about a whole file.
+    /// The start of `file`, for findings about a whole file.
     #[must_use]
-    pub fn start_of(file: String, line: u32) -> Location {
-        Location { file, line, column: 1 }
+    pub fn file_start(file: String) -> Location {
+        Location {
+            file,
+            line: 1,
+            column: 1,
+        }
     }
 }
 

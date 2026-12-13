@@ -244,8 +244,7 @@ pub struct RawItem {
     pub parent: Option<CanonicalKey>,
     pub file: Option<String>,
     pub line: u32,
-    /// 1-based character column of `line`; 0 in facts from before columns.
-    #[serde(default)]
+    /// 1-based character column of `line`.
     pub column: u32,
     pub trait_impl: bool,
     pub takes_self: bool,
@@ -274,8 +273,7 @@ pub struct RawItem {
 pub struct RawCrateAllow {
     pub file: Option<String>,
     pub line: u32,
-    /// 1-based character column of `line`; 0 in facts from before columns.
-    #[serde(default)]
+    /// 1-based character column of `line`.
     pub column: u32,
     /// Lint name the attribute allows: `dead_code`, `unused` or `warnings`.
     pub lint: String,
@@ -285,8 +283,7 @@ pub struct RawCrateAllow {
 pub struct RawRef {
     pub file: String,
     pub line: u32,
-    /// 1-based character column of `line`; 0 in facts from before columns.
-    #[serde(default)]
+    /// 1-based character column of `line`.
     pub column: u32,
     pub from: Vec<String>,
     pub holder: Option<CanonicalKey>,
@@ -322,8 +319,7 @@ pub struct RawAccessor {
 pub struct RawClock {
     pub file: String,
     pub line: u32,
-    /// 1-based character column of `line`; 0 in facts from before columns.
-    #[serde(default)]
+    /// 1-based character column of `line`.
     pub column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
@@ -335,8 +331,7 @@ pub struct RawClock {
 pub struct RawSwallowedError {
     pub file: String,
     pub line: u32,
-    /// 1-based character column of `line`; 0 in facts from before columns.
-    #[serde(default)]
+    /// 1-based character column of `line`.
     pub column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
@@ -348,8 +343,7 @@ pub struct RawSwallowedError {
 pub struct RawBlockingCall {
     pub file: String,
     pub line: u32,
-    /// 1-based character column of `line`; 0 in facts from before columns.
-    #[serde(default)]
+    /// 1-based character column of `line`.
     pub column: u32,
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
@@ -363,8 +357,7 @@ pub struct RawTraitInfo {
     pub key: CanonicalKey,
     pub file: Option<String>,
     pub line: u32,
-    /// 1-based character column of `line`; 0 in facts from before columns.
-    #[serde(default)]
+    /// 1-based character column of `line`.
     pub column: u32,
     pub exported: bool,
     pub has_members: bool,
@@ -402,7 +395,6 @@ pub struct RawLogSwallow {
     pub outcome: String,
     /// Why `?` was available: "it returns \`Result\`".
     pub returns: String,
-    pub in_test: bool,
 }
 
 /// An error converted in a way that drops its `source()` chain (`error-source-erasure`).
@@ -425,7 +417,6 @@ pub struct RawSourceErasure {
     /// Where the conversion is written: "`map_err`", "the `Err` arm", "the `if let Err` branch".
     #[serde(default)]
     pub shape: String,
-    pub in_test: bool,
 }
 
 pub const CLOCK_CALLS: &[&str] = &[

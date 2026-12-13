@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use super::report::key_path;
 use super::{Diagnostic, Lint, Location};
 use crate::facts::Program;
 use crate::wire::{CanonicalKey, ConfigSource};
@@ -29,9 +30,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let Some(file) = raw.file.clone() else {
             continue;
         };
-        let source = match raw.source {
-            ConfigSource::Deserialize => "`Deserialize`",
-            ConfigSource::Clap => "clap",
+        let (source, verb, derived) = match raw.source {
+            ConfigSource::Deserialize => ("`Deserialize`", "deserializes", "Deserialize"),
+            ConfigSource::Clap => ("clap", "parses", "Parser"),
         };
         let field = format!(
             "{}::{}",
@@ -39,23 +40,15 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             raw.field.name.rsplit("::").next().unwrap_or_default()
         );
         let mut notes = vec![format!(
-            "production code {} `{}`, but nothing outside derived impls (`{}`, `Debug`, `Clone`, ...) reads `{field}`",
-            match raw.source {
-                ConfigSource::Deserialize => "deserializes",
-                ConfigSource::Clap => "parses",
-            },
+            "production code {verb} `{}`, but nothing outside derived impls (`{derived}`, `Debug`, `Clone`, ...) reads `{field}`",
             raw.owner_name,
-            match raw.source {
-                ConfigSource::Deserialize => "Deserialize",
-                ConfigSource::Clap => "Parser",
-            },
         )];
         if let Some((file, line, column)) = reads.and_then(|reads| reads.test.as_ref()) {
             notes.push(format!("read only by tests, at {file}:{line}:{column}"));
         }
         diagnostics.push(Diagnostic {
             lint: Lint::InertConfigField,
-            key: display(&raw.field),
+            key: key_path(&raw.field),
             message: format!(
                 "config field `{field}` is accepted through {source} but read only by derived impls"
             ),
@@ -137,12 +130,4 @@ fn reached<'a>(program: &'a Program, start: &BTreeSet<&'a CanonicalKey>) -> BTre
             return reached;
         }
     }
-}
-
-fn display(key: &CanonicalKey) -> String {
-    std::iter::once(key.package.as_str())
-        .chain(key.module.iter().map(String::as_str))
-        .chain(std::iter::once(key.name.as_str()))
-        .collect::<Vec<_>>()
-        .join("::")
 }

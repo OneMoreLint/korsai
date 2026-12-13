@@ -1,38 +1,29 @@
 //! `log-and-swallow` and `error-source-erasure`: one finding per site.
 
+use super::report::subject;
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{FileId, ItemId, LogSwallow, Program, SourceErasure};
+use crate::facts::{FileId, LogSwallow, Program, SourceErasure};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics: Vec<Diagnostic> = program
         .log_swallows
         .iter()
-        .filter(|site| production(program, site.file, site.holder))
+        .filter(|site| production(program, site.file))
         .map(|site| report_swallow(program, site))
         .collect();
     diagnostics.extend(
         program
             .source_erasures
             .iter()
-            .filter(|site| production(program, site.file, site.holder))
+            .filter(|site| production(program, site.file))
             .map(|site| report_erasure(program, site)),
     );
     diagnostics
 }
 
-fn production(program: &Program, file: FileId, holder: Option<ItemId>) -> bool {
+fn production(program: &Program, file: FileId) -> bool {
     let file = program.file(file);
-    !file.generated && !file.test && !holder.is_some_and(|holder| program.item(holder).is_test())
-}
-
-fn subject(program: &Program, file: FileId, holder: Option<ItemId>) -> String {
-    match holder {
-        Some(id) => {
-            let item = program.item(id);
-            format!("{}::{}", program.tree.display(item.owner), item.name)
-        }
-        None => program.file(file).path.clone(),
-    }
+    !file.generated && !file.test
 }
 
 /// "the `std::io::Error` from `std::fs::read`", or "the `E` in `result`" for a local.

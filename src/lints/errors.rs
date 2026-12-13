@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::report::{HELD_IN_MIND, clickable, counted, listed};
+use super::report::{HELD_IN_MIND, clickable, counted, item_display, listed, subject};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{FileId, ItemId, Program, SwallowedError};
 
@@ -41,10 +41,7 @@ fn report_silent(
     mut sites: Vec<&SwallowedError>,
 ) -> Diagnostic {
     let path = &program.file(file).path;
-    let subject = match holder {
-        Some(id) => item_display(program, id),
-        None => path.clone(),
-    };
+    let subject = subject(program, file, holder);
     sites.sort_by(|a, b| (a.line, a.column, &a.kind).cmp(&(b.line, b.column, &b.kind)));
     let site_loc = |entry: &SwallowedError| Location {
         file: path.clone(),
@@ -114,9 +111,4 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
         });
     }
     diagnostics
-}
-
-fn item_display(program: &Program, id: ItemId) -> String {
-    let item = program.item(id);
-    format!("{}::{}", program.tree.display(item.owner), item.name)
 }

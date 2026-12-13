@@ -1,3 +1,4 @@
+use super::report::item_display;
 use super::unwired;
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{Program, StubFn};
@@ -21,8 +22,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 }
 
 fn report(program: &Program, stub: &StubFn) -> Diagnostic {
-    let item = program.item(stub.item);
-    let name = format!("{}::{}", program.tree.display(item.owner), item.name);
+    let name = item_display(program, stub.item);
     let unused: Vec<String> = stub
         .unused
         .iter()

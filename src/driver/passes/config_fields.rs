@@ -15,32 +15,28 @@ use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::{
-    CanonicalKey, ConfigSource, CrateFacts, RawConfigField, RawConfigUse, RawFieldRead, Role,
-    TargetInfo, WorkspacePlan,
+    CanonicalKey, ConfigSource, CrateFacts, RawConfigField, RawConfigUse, RawFieldRead,
 };
 
 use crate::errors::{self, DeadCodeSuppression};
-use crate::files::{file_name_to_path, relative_path};
+use crate::files::span_location;
 use crate::keys::KeyBuilder;
 use crate::{paths, types};
 
 /// Adds this unit's config fields, field reads and config uses to `facts`.
-pub fn extract(
-    tcx: TyCtxt<'_>,
-    plan: &WorkspacePlan,
-    target: &TargetInfo,
-    is_test_harness: bool,
+pub fn extract<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    keys: &KeyBuilder<'_, 'tcx>,
+    ws_root: &Path,
+    production: bool,
     facts: &mut CrateFacts,
 ) {
-    let keys = KeyBuilder::new(tcx, plan, target);
-    let ws_root = Path::new(&plan.workspace_root);
-    let production = target.role == Role::Normal && !is_test_harness;
     if production {
-        facts.config_fields = config_fields(tcx, &keys, ws_root);
+        facts.config_fields = config_fields(tcx, keys, ws_root);
     }
     let mut walker = Walker {
         tcx,
-        keys: &keys,
+        keys,
         ws_root,
         production,
         typeck: None,
@@ -274,19 +270,6 @@ fn workspace_types(keys: &KeyBuilder<'_, '_>, ty: Ty<'_>) -> Vec<CanonicalKey> {
         }
     }
     found.into_iter().collect()
-}
-
-fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<String>, u32, u32) {
-    let span = if span.from_expansion() {
-        span.source_callsite()
-    } else {
-        span
-    };
-    let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
-    let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(ws_root, &abs));
-    let line = u32::try_from(loc.line).unwrap_or(u32::MAX).max(1);
-    let column = u32::try_from(loc.col_display + 1).unwrap_or(u32::MAX);
-    (file, line, column)
 }
 
 struct Walker<'a, 'tcx> {

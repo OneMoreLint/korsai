@@ -1,3 +1,4 @@
+use super::report::subject;
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{DetachedTask, Program};
 
@@ -16,13 +17,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 
 fn report(program: &Program, task: &DetachedTask) -> Diagnostic {
     let path = &program.file(task.file).path;
-    let subject = task.holder.map_or_else(
-        || path.clone(),
-        |holder| {
-            let item = program.item(holder);
-            format!("{}::{}", program.tree.display(item.owner), item.name)
-        },
-    );
+    let subject = subject(program, task.file, task.holder);
     let mut notes = Vec::new();
     if let Some(runs) = &task.runs {
         notes.push(format!(

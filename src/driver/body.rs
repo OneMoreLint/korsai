@@ -173,7 +173,7 @@ fn passing_of<'tcx>(
     }
 }
 
-fn peel_try_or_await<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+pub(crate) fn peel_try_or_await<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
     let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar) =
         expr.kind
     else {
@@ -200,7 +200,7 @@ fn unwrapped<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
     }
 }
 
-fn single_name<'a>(expr: &'a Expr<'a>) -> Option<&'a str> {
+pub(crate) fn single_name<'a>(expr: &'a Expr<'a>) -> Option<&'a str> {
     let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind else {
         return None;
     };

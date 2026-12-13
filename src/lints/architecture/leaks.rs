@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::lints::report::{HELD_IN_MIND, clickable, counted, listed};
+use crate::lints::report::{HELD_IN_MIND, clickable, counted, item_display, listed};
 use crate::lints::{Diagnostic, Lint, Location};
 use crate::facts::{ItemId, ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId, Use};
@@ -146,10 +146,7 @@ fn diagnostic(
             continue;
         };
         let from = match reference.holder {
-            Some(holder) => {
-                let holder = program.item(holder);
-                format!("{}::{}", tree.display(holder.owner), holder.name)
-            }
+            Some(holder) => item_display(program, holder),
             None => tree.display(reference.from),
         };
         let through = usage.through.map_or(String::new(), |wrapper| {

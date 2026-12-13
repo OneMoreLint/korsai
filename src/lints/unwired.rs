@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use super::report::{HELD_IN_MIND, clickable, counted};
+use super::report::{HELD_IN_MIND, clickable, counted, item_display};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{ItemId, ItemKind, Program};
 
@@ -419,11 +419,6 @@ fn is_ancestor(program: &Program, child: ItemId, candidate: ItemId) -> bool {
         cursor = program.item(parent).parent;
     }
     false
-}
-
-fn item_display(program: &Program, id: ItemId) -> String {
-    let item = program.item(id);
-    format!("{}::{}", program.tree.display(item.owner), item.name)
 }
 
 /// Which items production reaches, by `ItemId` index: the liveness this rule judges dead

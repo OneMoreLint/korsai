@@ -58,6 +58,6 @@ pub fn extract(
     walker.add(Clocks::new(target.role, is_test_harness));
     walker.walk_crate();
     walker.finish(&mut facts);
-    crate::passes::run(tcx, &keys, ws_root, plan, target, is_test_harness, &mut facts);
+    crate::passes::run(tcx, &keys, ws_root, target, is_test_harness, &mut facts);
     facts
 }

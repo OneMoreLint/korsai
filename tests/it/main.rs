@@ -231,12 +231,17 @@ fn tangle_of_seven_in_one_module_passes() {
     assert_eq!(keys(root), BTreeSet::from([KERNEL_CYCLE.to_owned(), TASKS_AND_TIMERS.to_owned()]));
 }
 
-fn only(fixture: &str, variant: Option<&str>, rule: korsai::Lint) -> BTreeSet<String> {
-    configured_keys(&Configuration {
+fn only_found(fixture: &str, variant: Option<&str>, rule: korsai::Lint) -> Vec<korsai::Diagnostic> {
+    run(&Configuration {
         root: workspace(fixture, variant),
         only: vec![rule],
         ..Configuration::default()
     })
+    .unwrap()
+}
+
+fn only(fixture: &str, variant: Option<&str>, rule: korsai::Lint) -> BTreeSet<String> {
+    keyed(&only_found(fixture, variant, rule))
 }
 
 #[test]
@@ -246,8 +251,9 @@ fn pass_through_layer() {
     // functions over the service, services that forward through a lock, beside constructors or
     // with a request's field; silent for a `Deref` adapter, a newtype exposing a subset, a
     // layer that does work, a tiny one, private forwarders and trait impls.
+    let found = only_found("pass_layer", None, rule);
     assert_eq!(
-        only("pass_layer", None, rule),
+        keyed(&found),
         BTreeSet::from([
             "pass-through-layer shop::api".to_owned(),
             "pass-through-layer shop::locked::BuiltService".to_owned(),
@@ -256,6 +262,11 @@ fn pass_through_layer() {
             "pass-through-layer shop::orders::OrderService".to_owned(),
             "pass-through-layer shop::service::UserService".to_owned(),
         ])
+    );
+    // Constructors stay out of the count.
+    assert_eq!(
+        report(&found, "shop::locked::BuiltService").notes[0],
+        "3 of its 4 public functions only forward to `shop::repo::UserRepository`, passing their arguments unchanged"
     );
     check(&[case("shallow", None, &[]), case("generic_bound", None, &[])]);
     // A publishable library's public type over an internal one is a facade, not a layer.
@@ -279,7 +290,8 @@ fn inert_config_field() {
         "inert-config-field svc::config::Extra::region",
         "inert-config-field svc::protocol::Limits::max_bytes",
     ];
-    assert_eq!(only("inert_config", None, rule), inert.map(str::to_owned).into());
+    let found = only_found("inert_config", None, rule);
+    assert_eq!(keyed(&found), inert.map(str::to_owned).into());
     // Printing the loaded config back is a round trip: it makes no field take effect.
     assert_eq!(only("inert_config", Some("serialized"), rule), inert.map(str::to_owned).into());
     // A publishable library's public config may be read by its users.
@@ -288,16 +300,11 @@ fn inert_config_field() {
         only("inert_library", Some("unpublished"), rule),
         BTreeSet::from(["inert-config-field settings::Settings::max_connections".to_owned()])
     );
-    let notes: Vec<String> = run(&Configuration {
-        root: workspace("inert_config", None),
-        only: vec![rule],
-        ..Configuration::default()
-    })
-    .unwrap()
-    .into_iter()
-    .filter(|diagnostic| diagnostic.key.ends_with("verbose_logging"))
-    .flat_map(|diagnostic| diagnostic.notes)
-    .collect();
+    let notes: Vec<String> = found
+        .into_iter()
+        .filter(|diagnostic| diagnostic.key.ends_with("verbose_logging"))
+        .flat_map(|diagnostic| diagnostic.notes)
+        .collect();
     assert!(notes.iter().any(|note| note.starts_with("read only by tests, at src/config.rs:")), "{notes:?}");
 }
 
@@ -1260,9 +1267,12 @@ fn ident_crate_root_allow_is_reported_once_at_the_attribute() {
 }
 
 fn configured_keys(configuration: &Configuration) -> BTreeSet<String> {
-    run(configuration)
-        .unwrap()
-        .into_iter()
+    keyed(&run(configuration).unwrap())
+}
+
+fn keyed(found: &[korsai::Diagnostic]) -> BTreeSet<String> {
+    found
+        .iter()
         .map(|diagnostic| format!("{} {}", diagnostic.lint.name(), diagnostic.key))
         .collect()
 }
@@ -1546,7 +1556,18 @@ fn persisted_hashes_are_pinned() {
 
 #[test]
 fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
-    let found = reports(workspace("swallow_log", None), "log-and-swallow");
+    let all = diagnostics(workspace("swallow_log", None));
+    // The fixture's discards all log: none is `silent-error`'s.
+    assert!(all.iter().all(|d| d.lint.name() != "silent-error"), "{all:?}");
+    let found: Vec<korsai::Diagnostic> = all
+        .into_iter()
+        .filter(|d| d.lint.name() == "log-and-swallow")
+        .collect();
+    let mut places = BTreeSet::new();
+    for diagnostic in &found {
+        let location = diagnostic.location.clone().unwrap();
+        assert!(places.insert((location.file, location.line)), "{diagnostic:?}");
+    }
     let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
     let expected = BTreeSet::from([
         "swallow_log::async_refresh std::fs::remove_file",
@@ -1583,26 +1604,6 @@ fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
     );
     let refresh = report(&found, "swallow_log::async_refresh std::fs::remove_file");
     assert_eq!(refresh.notes[1], "it returns `Result`, so `?` could have passed the error on");
-}
-
-#[test]
-fn log_and_swallow_and_silent_error_report_disjoint_sites() {
-    let found = diagnostics(workspace("swallow_log", None));
-    let silent: BTreeSet<&str> = found
-        .iter()
-        .filter(|d| d.lint.name() == "silent-error")
-        .map(|d| d.key.as_str())
-        .collect();
-    // The fixture's discards all log: none is `silent-error`'s.
-    assert_eq!(silent, BTreeSet::new());
-    let mut places = BTreeSet::new();
-    for diagnostic in found
-        .iter()
-        .filter(|d| matches!(d.lint.name(), "silent-error" | "log-and-swallow"))
-    {
-        let location = diagnostic.location.clone().unwrap();
-        assert!(places.insert((location.file, location.line)), "{diagnostic:?}");
-    }
 }
 
 #[test]
@@ -1931,22 +1932,4 @@ fn inert_config_field_output_handlers_and_registries() {
         BTreeSet::from(["inert-config-field settings::Settings::max_connections".to_owned()])
     );
     assert_eq!(only("inert_library", Some("registry"), rule), BTreeSet::new());
-}
-
-#[test]
-fn pass_through_layer_leaves_constructors_out_of_the_count() {
-    let found: Vec<korsai::Diagnostic> = run(&Configuration {
-        root: workspace("pass_layer", None),
-        only: vec![korsai::Lint::PassThroughLayer],
-        ..Configuration::default()
-    })
-    .unwrap();
-    let built = found
-        .iter()
-        .find(|diagnostic| diagnostic.key == "shop::locked::BuiltService")
-        .unwrap();
-    assert_eq!(
-        built.notes[0],
-        "3 of its 4 public functions only forward to `shop::repo::UserRepository`, passing their arguments unchanged"
-    );
 }

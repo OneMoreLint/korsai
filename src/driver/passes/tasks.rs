@@ -5,17 +5,17 @@ use std::path::Path;
 
 use rustc_attr_ir::LangItem;
 use rustc_hir::def::{DefKind, Res};
-use rustc_hir::def_id::{DefId, LocalDefId};
+use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{self as hir, Expr, ExprKind, MatchSource, Node, PatKind, QPath, StmtKind};
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
-use korsai::wire::{CanonicalKey, RawDetachedTask};
+use korsai::wire::RawDetachedTask;
 
 use crate::errors;
-use crate::files::{file_name_to_path, relative_path};
+use crate::files::span_location;
 use crate::keys::KeyBuilder;
 use crate::types;
 
@@ -35,7 +35,7 @@ pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Ve
         };
         finder.visit_body(body);
         for site in finder.sites {
-            let Some((file, line, column)) = position(tcx, ws_root, site.span) else {
+            let (Some(file), line, column) = span_location(tcx, ws_root, site.span) else {
                 continue;
             };
             found.push(RawDetachedTask {
@@ -43,7 +43,7 @@ pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Ve
                 line,
                 column,
                 module: keys.module_path(owner.to_def_id()),
-                holder: holder(tcx, keys, owner),
+                holder: keys.holder(owner.to_def_id()),
                 spawner: site.spawner,
                 output: site.output,
                 dropped: site.dropped,
@@ -53,38 +53,6 @@ pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Ve
         }
     }
     found
-}
-
-/// File (relative to the workspace), line and 1-based column of `span`, at the macro call
-/// site for code a macro expanded.
-pub fn position(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> Option<(String, u32, u32)> {
-    let span = if span.from_expansion() {
-        span.source_callsite()
-    } else {
-        span
-    };
-    let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
-    let file = relative_path(ws_root, &file_name_to_path(&loc.file.name)?)?;
-    let line = u32::try_from(loc.line).unwrap_or(u32::MAX).max(1);
-    let column = u32::try_from(loc.col_display + 1).unwrap_or(u32::MAX);
-    Some((file, line, column))
-}
-
-/// The nearest item with a key that holds `owner` (closures and nested functions speak
-/// for the item they are written in).
-pub fn holder(
-    tcx: TyCtxt<'_>,
-    keys: &KeyBuilder<'_, '_>,
-    owner: LocalDefId,
-) -> Option<CanonicalKey> {
-    let mut cursor = Some(owner.to_def_id());
-    while let Some(def_id) = cursor {
-        if let Some(key) = keys.key_for_def(def_id) {
-            return Some(key);
-        }
-        cursor = tcx.opt_parent(def_id);
-    }
-    None
 }
 
 struct Site {

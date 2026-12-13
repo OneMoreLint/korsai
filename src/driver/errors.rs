@@ -867,7 +867,7 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
-fn peel_await_and_drop<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
+pub(crate) fn peel_await_and_drop<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
     loop {
         match expr.kind {
             ExprKind::DropTemps(inner) => expr = inner,

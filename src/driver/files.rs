@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::SourceMap;
 use rustc_span::{FileName, Span};
 
@@ -82,4 +83,19 @@ pub fn file_stats(path: &Path) -> (usize, bool) {
 pub fn span_file_path(source_map: &SourceMap, span: Span) -> Option<PathBuf> {
     let file = source_map.lookup_source_file(span.lo());
     file_name_to_path(&file.name)
+}
+
+/// File (relative to `ws_root`, `None` outside it), line and 1-based column of `span`, at the
+/// macro call site for code a macro expanded.
+pub fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<String>, u32, u32) {
+    let span = if span.from_expansion() {
+        span.source_callsite()
+    } else {
+        span
+    };
+    let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
+    let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(ws_root, &abs));
+    let line = u32::try_from(loc.line).unwrap_or(u32::MAX).max(1);
+    let column = u32::try_from(loc.col_display + 1).unwrap_or(u32::MAX);
+    (file, line, column)
 }

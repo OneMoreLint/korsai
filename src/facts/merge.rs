@@ -401,7 +401,7 @@ fn merge_items(
                 parent: None,
                 file,
                 line: item.line,
-                column: column(item.column),
+                column: item.column,
                 trait_impl: item.trait_impl,
                 takes_self: item.takes_self,
                 exported: item.exported,
@@ -441,16 +441,11 @@ fn merge_items(
     key_to_id
 }
 
-/// A fact's 1-based column; facts written before columns have 0 and point at the line.
-fn column(raw: u32) -> u32 {
-    raw.max(1)
-}
-
 fn crate_allow(item: &RawItem) -> Option<CrateAllow> {
     item.crate_allow.as_ref().map(|raw| CrateAllow {
         file: raw.file.clone(),
         line: raw.line,
-        column: column(raw.column),
+        column: raw.column,
         lint: raw.lint.clone(),
     })
 }
@@ -569,7 +564,7 @@ fn merge_references_and_clocks<'a>(
             let reference = Reference {
                 file: file_id,
                 line: raw.line,
-                column: column(raw.column),
+                column: raw.column,
                 from,
                 holder,
                 item: item_id,
@@ -631,7 +626,7 @@ fn merge_crate_clocks(
             program.clock_uses.push(ClockUse {
                 file: file_id,
                 line: clock.line,
-                column: column(clock.column),
+                column: clock.column,
                 holder,
                 call,
             });
@@ -719,7 +714,7 @@ fn merge_errors_and_blocking(
                 program.swallowed_errors.push(SwallowedError {
                     file: file_id,
                     line: raw.line,
-                    column: column(raw.column),
+                    column: raw.column,
                     holder,
                     kind: raw.kind.clone(),
                 });
@@ -743,7 +738,7 @@ fn merge_errors_and_blocking(
                 program.blocking_calls.push(BlockingCall {
                     file: file_id,
                     line: raw.line,
-                    column: column(raw.column),
+                    column: raw.column,
                     holder,
                     call: raw.call.clone(),
                     in_async: raw.in_async,
@@ -793,7 +788,7 @@ fn merge_traits(
                 item,
                 file,
                 line: raw.line,
-                column: column(raw.column),
+                column: raw.column,
                 exported: raw.exported,
                 has_members: raw.has_members,
                 is_supertrait: raw.is_supertrait,
@@ -1041,6 +1036,23 @@ fn convert_field_facts(facts: WireFieldFacts) -> FieldFacts {
     }
 }
 
+/// The file and holder of a production site, `None` for an unknown file or test code.
+fn production_site(
+    program: &mut Program,
+    package: NodeId,
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    file: &str,
+    module: &[String],
+    holder: Option<&CanonicalKey>,
+) -> Option<(FileId, Option<ItemId>)> {
+    let &file = file_ids.get(file)?;
+    let module = ensure_module(&mut program.tree, package, module);
+    let holder = holder.and_then(|key| key_to_id.get(key).copied());
+    let test = program.tree.is_test(module) || holder.is_some_and(|h| program.item(h).is_test());
+    (!test).then_some((file, holder))
+}
+
 /// `log-and-swallow` and `error-source-erasure` sites of production code, one per place.
 fn merge_swallows(
     crates: &[CrateFacts],
@@ -1058,15 +1070,11 @@ fn merge_swallows(
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for raw in &krate.log_swallows {
-            let Some(&file) = file_ids.get(&raw.file) else {
+            let site = production_site(program, package, file_ids, key_to_id, &raw.file, &raw.module, raw.holder.as_ref());
+            let Some((file, holder)) = site else {
                 continue;
             };
-            let module = ensure_module(&mut program.tree, package, &raw.module);
-            let holder = raw.holder.as_ref().and_then(|key| key_to_id.get(key).copied());
-            let test = raw.in_test
-                || program.tree.is_test(module)
-                || holder.is_some_and(|h| program.item(h).is_test());
-            if !test && seen_swallows.insert((file, raw.line, raw.column)) {
+            if seen_swallows.insert((file, raw.line, raw.column)) {
                 program.log_swallows.push(LogSwallow {
                     file,
                     line: raw.line,
@@ -1082,15 +1090,11 @@ fn merge_swallows(
             }
         }
         for raw in &krate.source_erasures {
-            let Some(&file) = file_ids.get(&raw.file) else {
+            let site = production_site(program, package, file_ids, key_to_id, &raw.file, &raw.module, raw.holder.as_ref());
+            let Some((file, holder)) = site else {
                 continue;
             };
-            let module = ensure_module(&mut program.tree, package, &raw.module);
-            let holder = raw.holder.as_ref().and_then(|key| key_to_id.get(key).copied());
-            let test = raw.in_test
-                || program.tree.is_test(module)
-                || holder.is_some_and(|h| program.item(h).is_test());
-            if !test && seen_erasures.insert((file, raw.line, raw.column)) {
+            if seen_erasures.insert((file, raw.line, raw.column)) {
                 program.source_erasures.push(SourceErasure {
                     file,
                     line: raw.line,
@@ -1128,17 +1132,11 @@ fn merge_tasks_and_stubs(
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for raw in &krate.detached_tasks {
-            let Some(&file) = file_ids.get(&raw.file) else {
+            let site = production_site(program, package, file_ids, key_to_id, &raw.file, &raw.module, raw.holder.as_ref());
+            let Some((file, holder)) = site else {
                 continue;
             };
-            let module = ensure_module(&mut program.tree, package, &raw.module);
-            let holder = raw
-                .holder
-                .as_ref()
-                .and_then(|key| key_to_id.get(key).copied());
-            let is_test = program.tree.is_test(module)
-                || holder.is_some_and(|h| program.item(h).is_test());
-            if !is_test && seen_tasks.insert((file, raw.line, raw.column)) {
+            if seen_tasks.insert((file, raw.line, raw.column)) {
                 program.detached_tasks.push(DetachedTask {
                     file,
                     line: raw.line,

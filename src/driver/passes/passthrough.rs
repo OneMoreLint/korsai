@@ -13,17 +13,16 @@ use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{
     self as hir, Body, ClosureKind, CoroutineDesugaring, CoroutineKind, Expr, ExprKind, ItemKind,
-    MatchSource, PatKind, QPath, StmtKind, UnOp,
+    PatKind, StmtKind, UnOp,
 };
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::Span;
 
-use korsai::wire::{
-    CanonicalKey, CrateFacts, RawLayerFn, RawLayerType, Role, TargetInfo, WireLayer, WorkspacePlan,
-};
+use korsai::wire::{CanonicalKey, CrateFacts, RawLayerFn, RawLayerType, WireLayer};
 
+use crate::body::{peel_try_or_await, single_name};
 use crate::errors;
-use crate::files::{file_name_to_path, relative_path};
+use crate::files::span_location;
 use crate::keys::KeyBuilder;
 use crate::paths;
 
@@ -45,22 +44,16 @@ const LOCKS: [&str; 13] = [
 ];
 
 /// Adds this unit's layer functions and their types to `facts` (production units only).
-pub fn extract(
-    tcx: TyCtxt<'_>,
-    plan: &WorkspacePlan,
-    target: &TargetInfo,
-    is_test_harness: bool,
+pub fn extract<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    keys: &KeyBuilder<'_, 'tcx>,
+    ws_root: &Path,
     facts: &mut CrateFacts,
 ) {
-    if target.role != Role::Normal || is_test_harness {
-        return;
-    }
-    let keys = KeyBuilder::new(tcx, plan, target);
-    let ws_root = Path::new(&plan.workspace_root);
     let derefs = deref_types(tcx);
     let mut types: BTreeMap<CanonicalKey, RawLayerType> = BTreeMap::new();
     for owner in tcx.hir_crate_items(()).body_owners() {
-        let Some((layer, adt)) = own_layer(tcx, &keys, owner) else {
+        let Some((layer, adt)) = own_layer(tcx, keys, owner) else {
             continue;
         };
         let span = tcx
@@ -96,14 +89,14 @@ pub fn extract(
         let (file, line, column) = span_location(tcx, ws_root, span);
         let reader = Reader {
             tcx,
-            keys: &keys,
+            keys,
             typeck: tcx.typeck(owner),
             params: Vec::new(),
         };
         let target = reader
             .forwards_to(tcx.hir_body_owned_by(owner))
             .filter(|&callee| callee != owner.to_def_id())
-            .and_then(|callee| Some((keys.key_for_def(callee)?, target_layer(tcx, &keys, callee)?)))
+            .and_then(|callee| Some((keys.key_for_def(callee)?, target_layer(tcx, keys, callee)?)))
             .filter(|(_, target)| *target != layer);
         facts.layer_fns.push(RawLayerFn {
             item,
@@ -268,19 +261,6 @@ fn is_ffi(tcx: TyCtxt<'_>, owner: LocalDefId, span: Span) -> bool {
         tcx.item_name(owner.to_def_id()).as_str(),
         span,
     )
-}
-
-fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<String>, u32, u32) {
-    let span = if span.from_expansion() {
-        span.source_callsite()
-    } else {
-        span
-    };
-    let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
-    let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(ws_root, &abs));
-    let line = u32::try_from(loc.line).unwrap_or(u32::MAX).max(1);
-    let column = u32::try_from(loc.col_display + 1).unwrap_or(u32::MAX);
-    (file, line, column)
 }
 
 struct Reader<'a, 'tcx> {
@@ -518,26 +498,4 @@ fn peel_drop_temps<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
         expr = inner;
     }
     expr
-}
-
-fn peel_try_or_await<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
-    let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar) =
-        expr.kind
-    else {
-        return None;
-    };
-    match scrutinee.kind {
-        ExprKind::Call(_, [arg]) => Some(arg),
-        _ => Some(scrutinee),
-    }
-}
-
-fn single_name<'a>(expr: &'a Expr<'a>) -> Option<&'a str> {
-    let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind else {
-        return None;
-    };
-    match path.segments {
-        [only] => Some(only.ident.as_str()),
-        _ => None,
-    }
 }

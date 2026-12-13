@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::report::item_display;
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{ItemId, Program};
 
@@ -59,7 +60,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             continue;
         }
         if prod_impls == 0 || (prod_impls == 1 && test_impls == 0) {
-            let name = format!("{}::{}", program.tree.display(item.owner), item.name);
+            let name = item_display(program, info.item);
             let location = info.file.map(|f| Location {
                 file: program.file(f).path.clone(),
                 line: info.line,

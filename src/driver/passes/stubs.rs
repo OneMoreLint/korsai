@@ -15,8 +15,8 @@ use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
 use korsai::wire::RawStubFn;
 
+use crate::files::span_location;
 use crate::keys::KeyBuilder;
-use super::tasks::position;
 
 /// Comment phrases that say the body is a placeholder, as lowercase whole words.
 const MARKERS: [&[&str]; 19] = [
@@ -125,7 +125,9 @@ fn stub(
     if is_noop_by_name(tcx, did) || is_platform_variant(tcx, owner) {
         return None;
     }
-    let (file, line, column) = position(tcx, ws_root, tcx.def_ident_span(did)?)?;
+    let (Some(file), line, column) = span_location(tcx, ws_root, tcx.def_ident_span(did)?) else {
+        return None;
+    };
     Some(RawStubFn {
         file,
         line,

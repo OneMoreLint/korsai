@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::lints::report::{counted, listed, module_location};
+use crate::lints::report::{counted, key_path, listed, module_location};
 use crate::lints::{Diagnostic, Lint, Location};
 use crate::facts::Program;
 use crate::wire::{CanonicalKey, RawLayerFn, WireLayer};
@@ -74,7 +74,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             .iter()
             .filter_map(|function| {
                 let (callee, _) = function.target.as_ref()?;
-                Some(format!("`{}` → `{}`", leaf(&function.item), leaf(callee)))
+                Some(format!("`{}` → `{}`", function.item.name, callee.name))
             })
             .collect();
         diagnostics.push(Diagnostic {
@@ -134,20 +134,12 @@ fn location(program: &Program, layer: &WireLayer, functions: &[&RawLayerFn]) -> 
     })
 }
 
-fn leaf(key: &CanonicalKey) -> &str {
-    &key.name
-}
-
 fn display(layer: &WireLayer) -> String {
-    let (package, module, name) = match layer {
-        WireLayer::Type(key) | WireLayer::Trait(key) => {
-            (&key.package, &key.module, Some(&key.name))
-        }
-        WireLayer::Module { package, path } => (package, path, None),
-    };
-    std::iter::once(package.as_str())
-        .chain(module.iter().map(String::as_str))
-        .chain(name.map(String::as_str))
-        .collect::<Vec<_>>()
-        .join("::")
+    match layer {
+        WireLayer::Type(key) | WireLayer::Trait(key) => key_path(key),
+        WireLayer::Module { package, path } => std::iter::once(package.as_str())
+            .chain(path.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("::"),
+    }
 }

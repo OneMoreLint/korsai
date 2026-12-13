@@ -20,20 +20,18 @@ use rustc_span::{Span, Symbol};
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_trait_selection::infer::InferCtxtExt;
 
-use korsai::wire::{CanonicalKey, CrateFacts, RawLogSwallow, RawSourceErasure, Role};
+use korsai::wire::{CrateFacts, RawLogSwallow, RawSourceErasure};
 
 use crate::errors;
-use crate::files::{file_name_to_path, relative_path};
+use crate::files::span_location;
 use crate::keys::KeyBuilder;
 
 /// Fills `facts.log_swallows` and `facts.source_erasures` for the crate being compiled.
 pub fn extract<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>, ws_root: &Path, facts: &mut CrateFacts) {
-    let in_test = facts.role.is_some_and(|role| role != Role::Normal);
     let mut finder = Finder {
         tcx,
         keys,
         ws_root,
-        in_test,
         typeck: None,
         swallows: Vec::new(),
         erasures: Vec::new(),
@@ -52,21 +50,14 @@ pub fn extract<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>, ws_root: &P
         finder.typeck = Some(tcx.typeck(owner));
         finder.visit_body(body);
     }
-    let mut swallows = finder.swallows;
-    swallows.sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
-    swallows.dedup_by(|a, b| (&a.file, a.line, a.column) == (&b.file, b.line, b.column));
-    let mut erasures = finder.erasures;
-    erasures.sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
-    erasures.dedup_by(|a, b| (&a.file, a.line, a.column) == (&b.file, b.line, b.column));
-    facts.log_swallows = swallows;
-    facts.source_erasures = erasures;
+    facts.log_swallows = finder.swallows;
+    facts.source_erasures = finder.erasures;
 }
 
 struct Finder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     ws_root: &'a Path,
-    in_test: bool,
     typeck: Option<&'tcx TypeckResults<'tcx>>,
     swallows: Vec<RawLogSwallow>,
     erasures: Vec<RawSourceErasure>,
@@ -610,7 +601,7 @@ impl<'tcx> Finder<'_, 'tcx> {
             return false;
         }
         // A `Result` kept in a local (`let (a, b) = join!(..)`) was made where it was bound.
-        let start = match peel(call).kind {
+        let start = match errors::peel_await_and_drop(call).kind {
             ExprKind::Path(QPath::Resolved(None, path)) => match path.res {
                 Res::Local(binding) => tcx
                     .hir_parent_iter(binding)
@@ -671,7 +662,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         {
             return;
         }
-        let Some((file, line, column)) = self.position(site.span) else {
+        let (Some(file), line, column) = span_location(self.tcx, self.ws_root, site.span) else {
             return;
         };
         let body_owner = self.tcx.hir_enclosing_body_owner(site.hir_id);
@@ -680,14 +671,13 @@ impl<'tcx> Finder<'_, 'tcx> {
             line,
             column,
             module: self.keys.module_path(owner.to_def_id()),
-            holder: self.holder(owner.to_def_id()),
+            holder: self.keys.holder(owner.to_def_id()),
             shape: shape.to_owned(),
             error: type_text(self.tcx, err_ty),
             call: called(self.tcx, typeck, call),
             logger: logger.to_owned(),
             outcome,
             returns: format!("{} returns `Result`", body_owner_name(self.tcx, owner, body_owner)),
-            in_test: self.in_test,
         });
     }
 
@@ -904,7 +894,7 @@ if self.in_logging_macro(use_id, root) {
         if renders_chain || errors::explained_by_comment(tcx, conversion.site) || !self.no_intent_comment(conversion.text) {
             return;
         }
-        let Some((file, line, column)) = self.position(conversion.site) else {
+        let (Some(file), line, column) = span_location(tcx, self.ws_root, conversion.site) else {
             return;
         };
         let owner = owner.to_def_id();
@@ -913,14 +903,13 @@ if self.in_logging_macro(use_id, root) {
             line,
             column,
             module: self.keys.module_path(owner),
-            holder: self.holder(owner),
+            holder: self.keys.holder(owner),
             error: type_text(tcx, source),
             call: called(tcx, typeck, conversion.call),
             target: type_text(tcx, target),
             via,
             holds,
             shape: conversion.shape.to_owned(),
-            in_test: self.in_test,
         });
     }
 
@@ -1231,29 +1220,6 @@ if self.in_logging_macro(use_id, root) {
             _ => false,
         }
     }
-
-    // ---- shared ----
-
-    fn holder(&self, mut did: DefId) -> Option<CanonicalKey> {
-        loop {
-            if let Some(key) = self.keys.key_for_def(did) {
-                return Some(key);
-            }
-            did = self.tcx.opt_parent(did)?;
-            if matches!(self.tcx.def_kind(did), DefKind::Mod) {
-                return None;
-            }
-        }
-    }
-
-    fn position(&self, span: Span) -> Option<(String, u32, u32)> {
-        let loc = self.tcx.sess.source_map().lookup_char_pos(span.lo());
-        let abs = file_name_to_path(&loc.file.name)?;
-        let rel = relative_path(self.ws_root, &abs)?;
-        let line = u32::try_from(loc.line).unwrap_or(u32::MAX).max(1);
-        let column = u32::try_from(loc.col_display + 1).unwrap_or(u32::MAX);
-        Some((rel, line, column))
-    }
 }
 
 /// One place where an error may be rebuilt from its text: a `map_err` closure or an `Err`
@@ -1373,20 +1339,6 @@ impl<'tcx> Fallible<'_, 'tcx> {
             }
             _ => false,
         }
-    }
-}
-
-/// The expression under `.await` and `DropTemps`.
-fn peel<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
-    loop {
-        expr = match expr.kind {
-            ExprKind::DropTemps(inner) => inner,
-            ExprKind::Match(scrutinee, _, MatchSource::AwaitDesugar) => match scrutinee.kind {
-                ExprKind::Call(_, [inner]) => inner,
-                _ => scrutinee,
-            },
-            _ => return expr,
-        };
     }
 }
 

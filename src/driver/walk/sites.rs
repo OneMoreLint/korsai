@@ -6,7 +6,7 @@ use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::RawFile;
 
-use crate::files::{file_name_to_path, file_stats, relative_path, span_file_path};
+use crate::files::{file_name_to_path, file_stats, relative_path, span_file_path, span_location};
 
 /// A place in the workspace: a path relative to the workspace root, a 1-based line and a
 /// 1-based character column.
@@ -79,14 +79,7 @@ impl<'tcx> Sites<'tcx> {
     /// Where a definition is written, its macro call site for an expansion; the file is
     /// `None` outside the workspace.
     pub fn definition(&self, span: Span) -> (Option<String>, u32, u32) {
-        let effective = if span.from_expansion() {
-            span.source_callsite()
-        } else {
-            span
-        };
-        let loc = self.tcx.sess.source_map().lookup_char_pos(effective.lo());
-        let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(&self.ws_root, &abs));
-        (file, one_based(loc.line), one_based(loc.col_display + 1))
+        span_location(self.tcx, &self.ws_root, span)
     }
 
     /// Code another package wrote: an expansion (other than `include!`) whose own span lies

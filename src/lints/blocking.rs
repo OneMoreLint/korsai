@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use super::report::{HELD_IN_MIND, clickable, counted, listed};
+use super::report::{HELD_IN_MIND, clickable, counted, item_display, listed, subject};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{BlockingCall, FileId, ItemId, ItemKind, Program};
 
@@ -139,10 +139,7 @@ fn report_direct(
     mut calls: Vec<&BlockingCall>,
 ) -> Diagnostic {
     let path = &program.file(file).path;
-    let subject = match holder {
-        Some(id) => item_display(program, id),
-        None => path.clone(),
-    };
+    let subject = subject(program, file, holder);
     let runs = holder.map_or_else(
         || format!("async code in `{subject}`"),
         |id| runs_async(program, id),
@@ -261,9 +258,4 @@ fn startup_note(program: &Program, id: ItemId) -> Option<String> {
          move it before the runtime starts or offload it if it is not one-off setup"
             .to_owned()
     })
-}
-
-fn item_display(program: &Program, id: ItemId) -> String {
-    let item = program.item(id);
-    format!("{}::{}", program.tree.display(item.owner), item.name)
 }

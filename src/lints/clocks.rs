@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::report::{HELD_IN_MIND, clickable, counted, listed};
+use super::report::{HELD_IN_MIND, clickable, counted, listed, subject};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{ClockUse, FileId, ItemId, Program};
 
@@ -17,13 +17,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 
 fn report(program: &Program, file: FileId, holder: Option<ItemId>, mut uses: Vec<&ClockUse>) -> Diagnostic {
     let path = &program.file(file).path;
-    let test = match holder {
-        Some(item) => {
-            let item = program.item(item);
-            format!("{}::{}", program.tree.display(item.owner), item.name)
-        }
-        None => path.clone(),
-    };
+    let test = subject(program, file, holder);
     uses.sort_by_key(|clock| (clock.line, clock.column, clock.call));
     let site = |clock: &ClockUse| Location {
         file: path.clone(),

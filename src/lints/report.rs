@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::Location;
-use crate::facts::{ItemId, NodeId, Program, Reference};
+use crate::facts::{FileId, ItemId, NodeId, Program, Reference};
 use crate::graph::{Graph, ThingId};
+use crate::wire::CanonicalKey;
 
 pub const HELD_IN_MIND: usize = 7;
 
@@ -128,6 +129,29 @@ fn shortest_circle<T>(ties: &[((String, String), T)]) -> Vec<usize> {
     circle
 }
 
+/// `module::name` of an item.
+pub fn item_display(program: &Program, id: ItemId) -> String {
+    let item = program.item(id);
+    format!("{}::{}", program.tree.display(item.owner), item.name)
+}
+
+/// What a site is reported under: its holder, else its file.
+pub fn subject(program: &Program, file: FileId, holder: Option<ItemId>) -> String {
+    match holder {
+        Some(id) => item_display(program, id),
+        None => program.file(file).path.clone(),
+    }
+}
+
+/// `package::module::name` of a key.
+pub fn key_path(key: &CanonicalKey) -> String {
+    std::iter::once(key.package.as_str())
+        .chain(key.module.iter().map(String::as_str))
+        .chain(std::iter::once(key.name.as_str()))
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
 pub fn clickable(location: &Location) -> String {
     format!("{}:{}:{}", location.file, location.line, location.column)
 }
@@ -180,5 +204,5 @@ pub fn module_location(program: &Program, module: NodeId) -> Option<Location> {
             };
             (rank, path)
         })
-        .map(|file| Location::start_of(file.path.clone(), 1))
+        .map(|file| Location::file_start(file.path.clone()))
 }

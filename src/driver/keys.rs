@@ -91,6 +91,19 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         false
     }
 
+    /// The nearest item with a key that holds `def_id` (closures and nested functions speak
+    /// for the item they are written in).
+    pub fn holder(&self, def_id: DefId) -> Option<CanonicalKey> {
+        let mut cursor = Some(def_id);
+        while let Some(def_id) = cursor {
+            if let Some(key) = self.key_for_def(def_id) {
+                return Some(key);
+            }
+            cursor = self.tcx.opt_parent(def_id);
+        }
+        None
+    }
+
     pub fn key_for_def(&self, def_id: DefId) -> Option<CanonicalKey> {
         let package = self.package_for_def(def_id)?;
         if !self.is_top_level_def(def_id) {
