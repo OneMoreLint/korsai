@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use crate::diagnostic::{Error, Lint};
@@ -31,6 +32,8 @@ Findings:
   --write-baseline <file>  record the current findings in <file> and pass
   --format <format>        text (default), json or sarif
   --json                   same as --format json
+  --color <when>           auto (default: on a terminal, unless NO_COLOR is
+                           set), always or never; colors text output
 
 Build:
   --target <triple>  -F, --features <features>  --all-features
@@ -55,6 +58,30 @@ pub enum Format {
     Sarif,
 }
 
+/// Whether text output carries ANSI colors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Color {
+    /// Colors when standard output is a terminal and `NO_COLOR` is unset or empty.
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+impl Color {
+    #[must_use]
+    pub fn enabled(self) -> bool {
+        match self {
+            Color::Always => true,
+            Color::Never => false,
+            Color::Auto => {
+                std::io::stdout().is_terminal()
+                    && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Configuration {
     pub root: PathBuf,
@@ -64,6 +91,7 @@ pub struct Configuration {
     pub no_default_features: bool,
     pub exclude: Vec<String>,
     pub format: Format,
+    pub color: Color,
     /// Profiles chosen on the command line; they replace korsai.toml's choice.
     pub profiles: Vec<Profile>,
     /// Rules chosen with `--only`; they replace every other selection.
@@ -122,6 +150,18 @@ pub fn parse(
                     other => {
                         return Err(Error::new(format!(
                             "unknown format `{other}` (known formats: text, json, sarif)"
+                        )));
+                    }
+                }
+            }
+            "--color" => {
+                configuration.color = match value("--color")?.as_str() {
+                    "auto" => Color::Auto,
+                    "always" => Color::Always,
+                    "never" => Color::Never,
+                    other => {
+                        return Err(Error::new(format!(
+                            "unknown color mode `{other}` (known modes: auto, always, never)"
                         )));
                     }
                 }

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use korsai::{Configuration, Format, Report, check, parse, render};
+use korsai::{Color, Configuration, Format, Report, check, parse, render};
 use serde_json::Value;
 
 use super::workspace;
@@ -18,7 +18,8 @@ const UNWIRED: [&str; 3] = [
 const CYCLE: &str = "module-cycle mixed::kinds,mixed::socket";
 
 fn cli(root: &Path, flags: &[&str]) -> Result<(Configuration, Report), korsai::Error> {
-    let mut arguments = vec![root.display().to_string()];
+    // Plain text even when the tests run on a terminal; a test's own `--color` comes later.
+    let mut arguments = vec![root.display().to_string(), "--color=never".to_owned()];
     arguments.extend(flags.iter().map(|&flag| flag.to_owned()));
     let (_, configuration) = parse(arguments)?;
     let report = check(&configuration)?;
@@ -454,14 +455,19 @@ fn command_line_mistakes_are_explained() {
     assert!(error(&["--profile", "strict"]).contains("known profiles: slop, architecture, all"));
     assert!(error(&["--only", "tangel"]).contains("unknown rule `tangel`"));
     assert!(error(&["--format", "xml"]).contains("unknown format `xml`"));
+    assert!(error(&["--color", "yes"]).contains("unknown color mode `yes`"));
     let (_, configuration) = parse(["--format".to_owned(), "sarif".to_owned()]).unwrap();
     assert_eq!(configuration.format, Format::Sarif);
+    assert_eq!(configuration.color, Color::Auto);
+    let (_, configuration) = parse(["--color=always".to_owned()]).unwrap();
+    assert_eq!(configuration.color, Color::Always);
     for flag in [
         "--profile",
         "--only",
         "--baseline",
         "--write-baseline",
         "--format",
+        "--color",
         "architecture",
     ] {
         assert!(korsai::USAGE.contains(flag), "{flag}");

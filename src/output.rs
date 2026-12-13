@@ -20,7 +20,17 @@ const TAB_WIDTH: usize = 4;
 
 /// Findings sorted by file, line and column, each with its source line and a caret under
 /// what it is about; findings without a location come last. Then the notes and a summary.
-pub fn text(report: &Report) -> String {
+/// `color` adds tsuka's ANSI colors; without it the text has no escape codes.
+pub fn text(report: &Report, color: bool) -> String {
+    let Palette {
+        bold,
+        bold_red,
+        bold_yellow,
+        bold_cyan,
+        bold_green,
+        yellow,
+        reset,
+    } = Palette::new(color);
     let mut sources = Sources::new(&report.root);
     let mut diagnostics: Vec<&Diagnostic> = report.diagnostics.iter().collect();
     diagnostics.sort_by_key(|&d| {
@@ -40,43 +50,114 @@ pub fn text(report: &Report) -> String {
             .as_ref()
             .map_or(2, |at| at.line.to_string().len().max(2));
         let pad = " ".repeat(gutter);
+        let severity = rule.profile.severity();
+        let paint = if severity == "error" {
+            bold_red
+        } else {
+            bold_yellow
+        };
         let _ = writeln!(
             out,
-            "{}[{}]: {}",
-            rule.profile.severity(),
-            rule.name,
-            diagnostic.message
+            "{paint}{severity}[{}]{reset}{bold}: {}{reset}",
+            rule.name, diagnostic.message
         );
         if let Some(at) = &diagnostic.location {
-            let _ = writeln!(out, "{pad}--> {}:{}:{}", at.file, at.line, at.column);
+            let _ = writeln!(
+                out,
+                "{pad}{bold_cyan}-->{reset} {}:{}:{}",
+                at.file, at.line, at.column
+            );
             if let Some(snippet) = sources.snippet(at) {
                 let (indent, carets) = (" ".repeat(snippet.offset), "^".repeat(snippet.width));
-                let _ = writeln!(out, "{pad} |");
-                let _ = writeln!(out, "{:>gutter$} | {}", at.line, snippet.line);
-                let _ = writeln!(out, "{pad} | {indent}{carets}");
+                let _ = writeln!(out, "{pad} {bold_cyan}|{reset}");
+                let _ = writeln!(
+                    out,
+                    "{bold_cyan}{:>gutter$} |{reset} {}",
+                    at.line, snippet.line
+                );
+                let _ = writeln!(
+                    out,
+                    "{pad} {bold_cyan}|{reset} {indent}{paint}{carets}{reset}"
+                );
             }
         }
         for evidence in &diagnostic.evidence {
-            let _ = writeln!(out, "{pad} = evidence: {evidence}");
+            let _ = writeln!(out, "{pad} {bold_cyan}= evidence:{reset} {evidence}");
         }
-        let _ = writeln!(out, "{pad} = fix: {}", diagnostic.fix);
-        let _ = writeln!(out, "{pad} = legit if: {}", diagnostic.legit_if);
+        let _ = writeln!(
+            out,
+            "{pad} {bold_cyan}={reset} {bold_green}fix:{reset} {}",
+            diagnostic.fix
+        );
+        let _ = writeln!(
+            out,
+            "{pad} {bold_cyan}={reset} {yellow}legit if:{reset} {}",
+            diagnostic.legit_if
+        );
         out.push('\n');
     }
     for note in &report.notes {
         let at = &note.location;
-        let _ = writeln!(out, "note: {}", note.message);
-        let _ = writeln!(out, "  --> {}:{}:{}", at.file, at.line, at.column);
+        let _ = writeln!(out, "{bold_cyan}note{reset}: {}", note.message);
+        let _ = writeln!(
+            out,
+            "  {bold_cyan}-->{reset} {}:{}:{}",
+            at.file, at.line, at.column
+        );
     }
     if !report.notes.is_empty() {
         out.push('\n');
     }
-    let _ = writeln!(out, "{}", summary(report));
+    let _ = writeln!(out, "{}", summary(report, &Palette::new(color)));
     out
 }
 
-/// "2 findings in 1 file (1 suppressed, 3 baselined)", or "korsai: no findings".
-fn summary(report: &Report) -> String {
+/// tsuka's colors, or empty strings for plain text.
+struct Palette {
+    bold: &'static str,
+    bold_red: &'static str,
+    bold_yellow: &'static str,
+    bold_cyan: &'static str,
+    bold_green: &'static str,
+    yellow: &'static str,
+    reset: &'static str,
+}
+
+impl Palette {
+    fn new(color: bool) -> Palette {
+        if color {
+            Palette {
+                bold: "\x1b[1m",
+                bold_red: "\x1b[1;31m",
+                bold_yellow: "\x1b[1;33m",
+                bold_cyan: "\x1b[1;36m",
+                bold_green: "\x1b[1;32m",
+                yellow: "\x1b[33m",
+                reset: "\x1b[0m",
+            }
+        } else {
+            Palette {
+                bold: "",
+                bold_red: "",
+                bold_yellow: "",
+                bold_cyan: "",
+                bold_green: "",
+                yellow: "",
+                reset: "",
+            }
+        }
+    }
+}
+
+/// "2 findings in 1 file (1 suppressed, 3 baselined)", or "korsai: no findings"; the count
+/// in bold red and the rest in bold, as tsuka prints it.
+fn summary(report: &Report, palette: &Palette) -> String {
+    let Palette {
+        bold,
+        bold_red,
+        reset,
+        ..
+    } = *palette;
     let hidden: Vec<String> = [
         (report.suppressed, "suppressed"),
         (report.baselined, "baselined"),
@@ -92,7 +173,7 @@ fn summary(report: &Report) -> String {
     };
     let count = report.diagnostics.len();
     if count == 0 {
-        return format!("korsai: no findings{hidden}");
+        return format!("{bold}korsai: no findings{hidden}{reset}");
     }
     let files = report
         .diagnostics
@@ -103,9 +184,12 @@ fn summary(report: &Report) -> String {
         .len();
     let findings = counted(count, "finding");
     if files == 0 {
-        format!("{findings}{hidden}")
+        format!("{bold_red}{findings}{reset}{bold}{hidden}{reset}")
     } else {
-        format!("{findings} in {}{hidden}", counted(files, "file"))
+        format!(
+            "{bold_red}{findings}{reset}{bold} in {}{hidden}{reset}",
+            counted(files, "file")
+        )
     }
 }
 
@@ -499,8 +583,12 @@ mod tests {
             ..Report::default()
         };
         assert_eq!(
-            text(&report),
+            text(&report, false),
             "warning[wide-directory]: `./` is wide\n   = evidence: 16 files\n   = fix: group them\n   = legit if: they are parallel\n\n1 finding\n"
+        );
+        assert_eq!(
+            text(&report, true),
+            "\x1b[1;33mwarning[wide-directory]\x1b[0m\x1b[1m: `./` is wide\x1b[0m\n   \x1b[1;36m= evidence:\x1b[0m 16 files\n   \x1b[1;36m=\x1b[0m \x1b[1;32mfix:\x1b[0m group them\n   \x1b[1;36m=\x1b[0m \x1b[33mlegit if:\x1b[0m they are parallel\n\n\x1b[1;31m1 finding\x1b[0m\x1b[1m\x1b[0m\n"
         );
         let json: Value = serde_json::from_str(&json(&report)).unwrap();
         assert_eq!(json["findings"][0]["location"], Value::Null);
@@ -509,7 +597,11 @@ mod tests {
             baselined: 1,
             ..Report::default()
         };
-        assert_eq!(text(&clean), "korsai: no findings (1 baselined)\n");
+        assert_eq!(text(&clean, false), "korsai: no findings (1 baselined)\n");
+        assert_eq!(
+            text(&clean, true),
+            "\x1b[1mkorsai: no findings (1 baselined)\x1b[0m\n"
+        );
     }
 
     #[test]

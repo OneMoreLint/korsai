@@ -13,7 +13,7 @@ pub mod wire;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-pub use config::{Configuration, Format, Request, USAGE, parse};
+pub use config::{Color, Configuration, Format, Request, USAGE, parse};
 pub use diagnostic::{Diagnostic, Error, Lint, Location, Note};
 pub use rules::Profile;
 
@@ -114,7 +114,7 @@ pub fn setup(configuration: &Configuration) -> Result<(), Error> {
 #[must_use]
 pub fn render(configuration: &Configuration, report: &Report) -> String {
     match configuration.format {
-        Format::Text => output::text(report),
+        Format::Text => output::text(report, configuration.color.enabled()),
         Format::Json => output::json(report),
         Format::Sarif => output::sarif(report),
     }

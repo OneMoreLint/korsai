@@ -177,7 +177,7 @@ The older `// korsai: allow(<rule>) — <reason>`, and `//! korsai: allow(<rule>
 
 ### Output formats
 
-`--format text` (the default) prints each finding with its source line and carets under what it is about, then `= evidence:`, `= fix:` and `= legit if:` lines, sorted by file, line and column. Notes follow, then a summary: `2 findings in 1 file (1 suppressed, 3 baselined)`, or `korsai: no findings`. Findings of `slop` rules are errors and the others warnings; any finding exits with `1`.
+`--format text` (the default) prints each finding with its source line and carets under what it is about, then `= evidence:`, `= fix:` and `= legit if:` lines, sorted by file, line and column. Notes follow, then a summary: `2 findings in 1 file (1 suppressed, 3 baselined)`, or `korsai: no findings`. Findings of `slop` rules are errors and the others warnings; any finding exits with `1`. `--color auto|always|never` colors it as tsuka does; `auto`, the default, colors only on a terminal and only when `NO_COLOR` is unset or empty.
 
 ### JSON output
 
