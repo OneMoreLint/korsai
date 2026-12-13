@@ -46,7 +46,7 @@ korsai: 3 errors
 Prebuilt bundles include the pinned `rustc` runtime inside `korsai`'s private install prefix — you do **not** need nightly Rust or `rustup` configured:
 
 ```bash
-# macOS (Apple Silicon) & Linux (x86_64 / arm64)
+# macOS (Apple Silicon & Intel) & Linux (x86_64 / arm64)
 curl -LsSf https://github.com/OneMoreLint/korsai/releases/latest/download/install.sh | sh
 ```
 
@@ -55,6 +55,13 @@ Or with Homebrew:
 ```bash
 brew install onemorelint/tap/korsai
 ```
+
+Both put `korsai` and a `cargo-korsai` link on your `PATH`, so `cargo korsai` works too.
+
+- **Platforms:** macOS 11+ on Apple Silicon and Intel (Intel bundles ship from the release after 0.1.0), and Linux x86_64 / arm64 with **glibc 2.28 or newer** (Debian 10+, Ubuntu 20.04+, RHEL/Alma/Rocky 8+, Amazon Linux 2023). Linux bundles are built on glibc 2.28, and CI fails the build if any binary needs a newer `GLIBC_*` symbol. musl (Alpine) is not supported.
+- **Pin a version:** `KORSAI_VERSION=v0.1.0`. Without it, the installer follows the `releases/latest` redirect and does not call the GitHub API, so shared CI runners do not hit its rate limit.
+- **Install location:** `KORSAI_HOME` (default `~/.local/share/korsai`) and `KORSAI_BIN_DIR` (default `~/.local/bin`). The installer only replaces a `KORSAI_HOME` that is empty or holds an earlier korsai install (it writes a `.korsai-install` marker). It refuses any other directory, so `KORSAI_HOME=$HOME/.local` aborts instead of wiping it.
+- **Requirements:** `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. The installer prints the installed `korsai --version` when it finishes.
 
 <details>
 <summary>Build from source with Cargo</summary>
@@ -66,6 +73,8 @@ git clone https://github.com/OneMoreLint/korsai.git
 cd korsai
 cargo install --path .
 ```
+
+This installs `korsai`, `korsai-driver` and `cargo-korsai`, so `cargo korsai` works too.
 
 If you move the binary or run on a machine without the build-time sysroot, run `korsai setup` once to install the matching pinned nightly toolchain via `rustup`. To analyze for a target other than the host, install its standard library once with `korsai setup --target <triple>`.
 
@@ -249,16 +258,23 @@ Do not suppress a finding unless it is a deliberate exception; then add
 
 ## Benchmarks & Corpus Validation
 
-Validated across **12 real-world Rust repositories** — 7 hand-written reference projects (~180 KLOC: `anyhow`, `bytes`, `serde_json`, `fd`, `ripgrep`, `jiff`, `jrsonnet`) vs 5 AI-generated codebases (`StartripAI_claw_code`, `wulawulu_learn-claude-code-rs`, `srothgan_claude-code-rust`, `ultraworkers_claw-code`, `2AMLogic_vibesql`):
+> **To be re-measured.** The gold-vs-slop table published with 0.1.0 is withdrawn. It reported raw finding counts as if they were precision ("0 false positives" on libraries whose public APIs the closed-world rules exempt by construction). Its "47.4× separation" was a ratio of raw counts, not normalized per KLOC. Its `unwired-code` total (10) did not match its own per-repo breakdown (6). It recorded no commits. [docs/benchmarks.md](docs/benchmarks.md) explains each problem.
 
-| Corpus | Repositories | Architectural (7 rules) | Anti-slop (5 rules) | `blocking-in-async` | `single-impl-trait` | `stringly-error` | `unwired-code` | `silent-error` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Reference (GOLD)** | 7 (~180 KLOC) | 66 | **24** | **0** | **0** | **1** | **10** | **13** |
-| **AI-generated (SLOP)** | 5 | 510 | **1,138** | **71** | **4** | **130** | **513** | **420** |
+Numbers in this section will come from a reproducible harness:
 
-- **47.4× signal separation** on the 5 anti-slop rules (**24** findings across 7 gold-standard libraries vs **1,138** across 5 AI-generated repos).
-- **0 false positives** across all 7 reference repos for `blocking-in-async`, `single-impl-trait`, and `unwired-code` (`anyhow`: 0, `bytes`: 0, `fd`: 0, `jiff` 70 KLOC: 1 true dead helper, `jrsonnet`: 5/5 true dead `#[allow(dead_code)]` items).
-- **Incremental speed:** `fd` 0.6s, `anyhow` 0.9s, `serde_json` 1.4s, `ripgrep` 2.4s, `jrsonnet` 4.9s, `jiff` 8.3s.
+- **Corpus** ([`scripts/corpus/manifest.csv`](scripts/corpus/manifest.csv)), pinned to exact commits.
+  - **Gold** covers libraries (`anyhow`, `bytes`, `serde_json`, `bstr`, `jiff`) and applications with unpublished crates and async code (`fd`, `ripgrep`, `jrsonnet`, `uv`, `nushell`, `helix`, `atuin`, `lemmy`, `vector`), where the closed-world rules actually apply.
+  - **Slop** is the five AI-generated repositories used for 0.1.0 (`StartripAI/claw_code`, `wulawulu/learn-claude-code-rs`, `srothgan/claude-code-rust`, `ultraworkers/claw-code`, `2AMLogic/vibesql`).
+- **Measurement** (`scripts/corpus/corpus.py run`) records per-rule finding counts, Rust KLOC, findings per KLOC, wall time, and how many workspace packages are `publish = false`.
+- **Precision** (`scripts/corpus/corpus.py precision`) comes from human labels (`TP` / `FP` / `unsure`, two annotators per sampled rule). It is reported per rule with a 95% Wilson interval and the share of findings labeled.
+- **Nightly**: [`.github/workflows/corpus.yml`](.github/workflows/corpus.yml) re-runs a small subset and publishes the tables as a build artifact.
+
+| Corpus | Repositories | KLOC | Findings / KLOC (anti-slop) | Findings / KLOC (architectural) | Labeled precision per rule |
+|---|---:|---:|---:|---:|---|
+| **Gold** | 14 | to be re-measured | to be re-measured | to be re-measured | to be re-measured |
+| **Slop** | 5 | to be re-measured | to be re-measured | to be re-measured | to be re-measured |
+
+Each published number will name the korsai version and manifest commit it was measured with. Timings will be re-measured the same way.
 
 ---
 

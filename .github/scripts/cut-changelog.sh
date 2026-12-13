@@ -24,9 +24,9 @@ fail() {
 case "$version" in
     v*) fail "Pass the version without the leading v, got '$version'." ;;
 esac
-printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' ||
+grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' <<<"$version" ||
     fail "'$version' is not a version; expected MAJOR.MINOR.PATCH."
-printf '%s' "$date" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' ||
+grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' <<<"$date" ||
     fail "'$date' is not a date; expected YYYY-MM-DD."
 [ -f "$file" ] || fail "No such file: $file"
 

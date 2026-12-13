@@ -11,6 +11,10 @@ name = "korsai"
 path = "src/main.rs"
 
 [[bin]]
+name = "cargo-korsai"
+path = "src/bin/cargo-korsai.rs"
+
+[[bin]]
 name = "korsai-driver"
 path = "src/driver/main.rs"
 

@@ -41,3 +41,81 @@ jobs:
         run: |
           cargo build --release --locked --bins
           ./target/release/korsai check .
+
+  # What AGENTS.md asks humans to do by hand after touching build.rs, sysroot/driver
+  # resolution (src/facts/load.rs), install.sh or package-bundle.sh: package a bundle and
+  # run it through a symlink with a stripped environment.
+  bundle:
+    name: Bundle smoke (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: Linux x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            linux: true
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the crate version
+        run: echo "VERSION=$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)" >> "${GITHUB_ENV}"
+
+      - name: Install pinned nightly toolchain
+        if: ${{ !matrix.linux }}
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !matrix.linux }}
+        with:
+          key: bundle
+
+      - name: Cache the container toolchain and build
+        if: ${{ matrix.linux }}
+        uses: actions/cache@v6
+        with:
+          path: target/linux-build
+          key: linux-build-${{ matrix.target }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+      - name: Package bundle
+        if: ${{ !matrix.linux }}
+        run: scripts/package-bundle.sh dist "${VERSION}"
+
+      - name: Package bundle in manylinux_2_28
+        if: ${{ matrix.linux }}
+        run: .github/scripts/build-linux-bundle.sh dist "${VERSION}"
+
+      - name: Check the newest glibc the bundle needs
+        if: ${{ matrix.linux }}
+        run: .github/scripts/check-glibc.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz" 2.28
+
+      - name: Run the bundle through a symlink with a stripped environment
+        run: .github/scripts/smoke-bundle.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz"
+
+      - name: Run the bundle on the oldest and newest supported distributions
+        if: ${{ matrix.linux }}
+        run: .github/scripts/smoke-bundle.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz" almalinux:8 debian:bookworm
+
+      - name: Install the bundle with install.sh from a local release mirror
+        run: .github/scripts/test-install.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz"
+
+  installer:
+    name: install.sh (shellcheck, dash, wget)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Shellcheck
+        run: shellcheck install.sh scripts/*.sh .github/scripts/*.sh
+
+      # ubuntu runners ship wget next to curl, so the wget fallback case runs here.
+      - name: install.sh against a fake release server, under dash
+        env:
+          INSTALL_SH_SHELL: dash
+        run: .github/scripts/test-install.sh

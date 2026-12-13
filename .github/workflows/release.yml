@@ -109,10 +109,21 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
+          # The last Intel macOS image GitHub offers; the pinned nightly ships rustc-dev
+          # for x86_64-apple-darwin.
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          # Linux bundles are built in manylinux_2_28 (glibc 2.28), not on the runner's
+          # own glibc, so they run on Debian 11, Ubuntu 20.04, RHEL 8 and newer.
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            linux: true
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            linux: true
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -125,34 +136,40 @@ jobs:
           path: .
 
       - name: Install pinned nightly toolchain
+        if: ${{ !matrix.linux }}
         run: rustup show active-toolchain
 
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !matrix.linux }}
         with:
           key: ${{ matrix.target }}
 
+      - name: Cache the container toolchain and build
+        if: ${{ matrix.linux }}
+        uses: actions/cache@v6
+        with:
+          path: target/linux-build
+          key: linux-build-${{ matrix.target }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
       - name: Package standalone bundle
-        run: scripts/package-bundle.sh dist "${{ needs.prepare.outputs.version }}"
+        if: ${{ !matrix.linux }}
+        run: scripts/package-bundle.sh dist "${VERSION}"
 
+      - name: Package standalone bundle in manylinux_2_28
+        if: ${{ matrix.linux }}
+        run: .github/scripts/build-linux-bundle.sh dist "${VERSION}"
+
+      - name: Check the newest glibc the bundle needs
+        if: ${{ matrix.linux }}
+        run: .github/scripts/check-glibc.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz" 2.28
+
+      # Clean PATH (no rustup, no ~/.cargo/bin), empty HOME, run through symlinks:
+      # korsai --version, korsai check on tests/fixtures/clean, and cargo korsai.
       - name: Smoke-test standalone bundle without rustup
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          BUNDLE="korsai-${VERSION}-${TARGET}"
-          TMP_ROOT="$(mktemp -d)"
-          mkdir -p "$TMP_ROOT/unpack" "$TMP_ROOT/symbin" "$TMP_ROOT/home"
-          tar -xzf "dist/${BUNDLE}.tar.gz" -C "$TMP_ROOT/unpack" --strip-components=1
-          ln -s "$TMP_ROOT/unpack/bin/korsai" "$TMP_ROOT/symbin/korsai"
+        run: .github/scripts/smoke-bundle.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz"
 
-          # Run with a clean PATH (no rustup, no ~/.cargo/bin) and an empty HOME
-          ACTUAL="$(env -i PATH="/usr/bin:/bin" HOME="$TMP_ROOT/home" "$TMP_ROOT/symbin/korsai" --version | tr -d '\r')"
-          EXPECTED="korsai ${VERSION}"
-          echo "Binary reported: ${ACTUAL}"
-          test "${ACTUAL}" = "${EXPECTED}"
-
-          cp -R tests/fixtures/clean "$TMP_ROOT/fixture_clean"
-          env -i PATH="/usr/bin:/bin" HOME="$TMP_ROOT/home" "$TMP_ROOT/symbin/korsai" check "$TMP_ROOT/fixture_clean"
+      - name: Smoke-test install.sh against the bundle
+        run: .github/scripts/test-install.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz"
 
       - name: Upload bundle artifacts
         uses: actions/upload-artifact@v7
@@ -164,9 +181,41 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  smoke-linux:
+    name: Smoke-test ${{ matrix.target }} on older distributions
+    needs: [prepare, build]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - name: Download bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: bundle-${{ matrix.target }}
+          path: dist
+
+      # almalinux:8 carries glibc 2.28, the documented minimum.
+      - name: Run the bundle in each distribution with a stripped environment
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          .github/scripts/smoke-bundle.sh "dist/korsai-${VERSION}-${TARGET}.tar.gz" \
+            almalinux:8 debian:bullseye ubuntu:20.04 ubuntu:22.04 debian:bookworm
+
   publish-release:
     name: Commit, tag & GitHub Release
-    needs: [prepare, build]
+    needs: [prepare, build, smoke-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -255,6 +304,7 @@ jobs:
 
           TAG="v${VERSION}"
           SHA_MAC_ARM="$(awk '{print $1}' "release-assets/korsai-${VERSION}-aarch64-apple-darwin.tar.gz.sha256")"
+          SHA_MAC_X64="$(awk '{print $1}' "release-assets/korsai-${VERSION}-x86_64-apple-darwin.tar.gz.sha256")"
           SHA_LIN_X64="$(awk '{print $1}' "release-assets/korsai-${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256")"
           SHA_LIN_ARM="$(awk '{print $1}' "release-assets/korsai-${VERSION}-aarch64-unknown-linux-gnu.tar.gz.sha256")"
 
@@ -273,6 +323,10 @@ jobs:
                 url "https://github.com/OneMoreLint/korsai/releases/download/${TAG}/korsai-${VERSION}-aarch64-apple-darwin.tar.gz"
                 sha256 "${SHA_MAC_ARM}"
               end
+              on_intel do
+                url "https://github.com/OneMoreLint/korsai/releases/download/${TAG}/korsai-${VERSION}-x86_64-apple-darwin.tar.gz"
+                sha256 "${SHA_MAC_X64}"
+              end
             end
 
             on_linux do
@@ -289,10 +343,12 @@ jobs:
             def install
               libexec.install Dir["*"]
               bin.install_symlink libexec/"bin/korsai"
+              bin.install_symlink libexec/"bin/korsai" => "cargo-korsai"
             end
 
             test do
               assert_match "korsai #{version}", shell_output("#{bin}/korsai --version")
+              assert_match "korsai #{version}", shell_output("#{bin}/cargo-korsai korsai --version")
             end
           end
           EOF

@@ -20,6 +20,10 @@ All notable changes to `korsai` are documented here. The format follows
 - Baselines: `--write-baseline <file>` records line-independent fingerprints of the current findings, and `--baseline <file>` reports only findings that are not in it.
 - `--format text|json|sarif` (`--json` stays as an alias). SARIF 2.1.0 output works with GitHub code scanning.
 - Per-rule documentation in `docs/rules/`, linked from every finding.
+- Intel macOS (`x86_64-apple-darwin`) release bundles, built on `macos-15-intel`, and the matching `on_intel` block in the Homebrew formula.
+- A `cargo-korsai` binary for `cargo install` users, and a `cargo-korsai` link in release bundles (`bin/cargo-korsai`), in `install.sh` (next to `korsai` in `KORSAI_BIN_DIR`) and in the Homebrew formula, so `cargo korsai` works after a standalone install.
+- `install.sh` falls back to `wget` when `curl` is missing, prints the installed `korsai --version`, and accepts `KORSAI_RELEASES_URL` to install from a mirror.
+- Reproducible corpus harness (`scripts/corpus/`): commit-pinned gold and slop manifest, per-rule counts with KLOC normalization, a labeling sheet, per-rule precision with 95% Wilson intervals, and a nightly `corpus` workflow. Method in `docs/benchmarks.md`.
 
 ### Changed
 
@@ -36,6 +40,9 @@ All notable changes to `korsai` are documented here. The format follows
 - Text output groups findings by file and line and adds `= help:`, `= allow:` and `= docs:` lines; the summary says `1 error` instead of `1 errors`.
 - JSON output adds a schema `version`, `suppressed`, `baselined` and `notes` at the top level, and `rule`, `severity`, `profile`, `fingerprint`, `location.column` (`null` for now), `help`, `suppress` and `docs` to each diagnostic. Existing fields are unchanged.
 - An unknown first argument that is not an existing path (`korsai chekc`) is reported as an unknown command or path, and unknown rule names list the known rules.
+- Linux release bundles are built in `manylinux_2_28` and require glibc 2.28 or newer (Debian 10+, Ubuntu 20.04+, RHEL 8+). Release CI fails if any bundled binary needs a newer `GLIBC_*` symbol and smoke-tests the bundles on AlmaLinux 8, Debian 11/12 and Ubuntu 20.04/22.04.
+- `install.sh` resolves the latest release from the `releases/latest` redirect instead of the rate-limited GitHub API, and only replaces a `KORSAI_HOME` that is empty or holds an earlier korsai install (marked with `.korsai-install`); any other directory is left untouched and the install aborts.
+- README benchmark numbers from 0.1.0 are withdrawn pending re-measurement with the new harness: they reported finding counts as precision and were not normalized per KLOC.
 
 ### Removed
 
@@ -64,6 +71,9 @@ All notable changes to `korsai` are documented here. The format follows
 - Add `preserve_rpath` to the generated Homebrew formula so macOS installs do not fail Mach-O dylib ID relocation on bundled `rustc` libraries.
 - A crate compiled twice (for the host and for `--target`, or as a build-dependency with other features) no longer has one build's facts overwrite the other's; `korsai` deterministically uses the build for the requested target, then the one with more features.
 - A failure to write facts now fails the crate's compilation, so Cargo re-runs the driver next time instead of keeping the crate fresh without facts.
+- Linux bundles built on the CI runner's glibc 2.39 could fail to start on older distributions such as Debian 11/12, Ubuntu 20.04/22.04 and RHEL 8 (`version GLIBC_2.3x not found`).
+- `install.sh` on Intel Macs now fails with an explicit message when a release has no Intel bundle instead of a bare 404.
+- `korsai-driver` in release bundles no longer embeds the build machine's sysroot path; `scripts/package-bundle.sh` now fails on any embedded sysroot path or absolute rpath and prints the bundle size.
 
 ## [0.1.0] - 2026-12-13
 
