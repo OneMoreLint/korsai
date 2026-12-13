@@ -214,8 +214,7 @@ match specs.get(0) { None => 0, Some(_) => specs[1..].len() }
   `match` arm on `len()`, and an index plus a constant compared with
   `len()`, also `len() - k` and `len().saturating_sub(k)`;
 - an earlier `if` or `match` in an enclosing block whose other branches leave
-  (`return`, `break`, `continue`, a panic): `if i >= v.len() { return; }`,
-  `let Some(x) = v.first() else { return; }`;
+  (`return`, `break`, `continue`, a panic): `if i >= v.len() { return; }`;
 - a `Some` arm of a `match` on `first()`, `last()` or `get(i)`;
 - a read of `bytes[i]` that finds an ASCII byte (`bytes[i] == b')'`,
   `matches!(bytes[i], b'-' | b'+')`, a `match` on the byte whose other arms

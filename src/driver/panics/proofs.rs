@@ -21,7 +21,7 @@
 
 use rustc_ast::LitKind;
 use rustc_attr_ir::LangItem;
-use rustc_hir::def::{DefKind, Res};
+use rustc_hir::def::Res;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     BinOpKind, BindingMode, ByRef, Expr, ExprKind, HirId, LoopSource, MatchSource, Mutability,
@@ -31,13 +31,14 @@ use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{BytePos, Span, sym};
 
+use super::bounds::{Range, range};
 use super::places::{
-    Place, immutable_let_init, length_of, same_loop, seen, shared_use, unchanged_between,
-    unchanged_in,
+    CHECK_VIEWS, Place, UNWRAP_VIEWS, callee, calls, immutable_let_init, length_of, let_init,
+    same_loop, seen, shared_use, unchanged_between, unchanged_in, viewed,
 };
 use super::{
-    Bound, ENDS, Found, ITERS, SOME_ONLY_IF_SOME, ascii_text_len, int_literal, is_some_pattern,
-    search_of,
+    Bound, ENDS, Found, ITERS, SOME_ONLY_IF_SOME, ascii_text_len, int_literal, is_some_call,
+    is_some_pattern, search_of,
 };
 use crate::paths;
 
@@ -75,13 +76,6 @@ impl Term {
     }
 }
 
-/// What an `Option` or a `Result` holds.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Holds {
-    Some,
-    Ok,
-}
-
 /// What a check shows when it holds.
 enum Fact {
     /// The term is at most the length of the place.
@@ -89,7 +83,8 @@ enum Fact {
     /// The byte of the place at the term is ASCII, so a `str` cut before or after it falls
     /// between characters.
     AsciiAt(Term, Place),
-    Holds(Place, Holds),
+    /// The `Option` or `Result` holds a value.
+    Holds(Place),
 }
 
 /// `receiver[index]` stays within the bounds of a slice, an array, a `Vec`, a `VecDeque` or a
@@ -121,14 +116,17 @@ pub fn index_proven<'tcx>(
             .into_iter()
             .all(|need| at_most_len(tcx, typeck, receiver, &place, need));
     }
-    // A range of a `str`: each cut is at most the length and falls between characters.
-    matches!(index.kind, ExprKind::Struct(..))
-        && cuts(index).into_iter().all(|cut| {
-            searched_cut(tcx, typeck, receiver, &place, cut)
-                || term_of(tcx, typeck, cut, 0)
-                    .is_some_and(|at| at_most_len(tcx, typeck, receiver, &place, at))
-                    && between_characters(tcx, typeck, receiver, &place, cut)
-        })
+    // A range of a `str`: each cut is at most the length and falls between characters. An
+    // inclusive range cuts after its end, which `cuts` does not give.
+    matches!(
+        range(tcx, typeck, index),
+        Some(Range::From(_) | Range::To(_) | Range::Between(..))
+    ) && cuts(index).into_iter().all(|cut| {
+        searched_cut(tcx, typeck, receiver, &place, cut)
+            || term_of(tcx, typeck, cut, 0)
+                .is_some_and(|at| at_most_len(tcx, typeck, receiver, &place, at))
+                && between_characters(tcx, typeck, receiver, &place, cut)
+    })
 }
 
 /// `cut` is where `find` or `rfind` over the same `str` matched, or the length when it did
@@ -256,21 +254,19 @@ pub fn unwrap_proven<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     receiver: &'tcx Expr<'tcx>,
-    holds: Holds,
 ) -> bool {
-    if holds == Holds::Some
-        && let Some((place, need)) = element_need(tcx, typeck, receiver)
+    if let Some((place, need)) = element_need(tcx, typeck, receiver)
         && at_most_len(tcx, typeck, receiver, &place, need)
     {
         return true;
     }
-    let Some(place) = Place::of(receiver) else {
+    let Some(place) = Place::of(viewed(tcx, typeck, receiver, UNWRAP_VIEWS)) else {
         return false;
     };
     facts_around(tcx, typeck, receiver)
         .into_iter()
         .any(|(check, fact, in_closure)| {
-            matches!(&fact, Fact::Holds(at, what) if *at == place && *what == holds)
+            matches!(&fact, Fact::Holds(at) if *at == place)
                 && still(tcx, typeck, &place, check, in_closure, receiver)
         })
 }
@@ -308,12 +304,22 @@ fn element_need<'tcx>(
     if let Some(Fact::AtMostLen(need, place)) = element_of(tcx, typeck, option) {
         return Some((place, need));
     }
-    let ExprKind::MethodCall(_, mut iter, _, _) = option.kind else {
+    let ExprKind::MethodCall(_, iter, _, _) = option.kind else {
         return None;
     };
     if !calls(tcx, typeck, option, SOME_IF_ANY) {
         return None;
     }
+    Some((counted(tcx, typeck, iter)?, Term::constant(1)))
+}
+
+/// The sequence that `iter` yields one item for each element of: `v.iter()`, also after
+/// [`ONE_FOR_ONE`] adapters.
+fn counted<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    mut iter: &'tcx Expr<'tcx>,
+) -> Option<Place> {
     while let ExprKind::MethodCall(_, receiver, _, _) = iter.kind
         && calls(tcx, typeck, iter, ONE_FOR_ONE)
     {
@@ -323,7 +329,7 @@ fn element_need<'tcx>(
         return None;
     };
     calls(tcx, typeck, iter, ITERS).then_some(())?;
-    Some((seen(tcx, typeck, sequence)?, Term::constant(1)))
+    seen(tcx, typeck, sequence)
 }
 
 /// `place` has at `site` the value it had at `check`: no code between them can change it, or
@@ -374,10 +380,9 @@ fn index_needs<'tcx>(
     index: &'tcx Expr<'tcx>,
 ) -> Option<Vec<Term>> {
     let term = |expr: &'tcx Expr<'tcx>| term_of(tcx, typeck, expr, 0);
-    if let ExprKind::Call(callee, [start, end]) = index.kind
-        && let ExprKind::Path(qpath) = &callee.kind
-        && let Res::Def(_, def_id) = typeck.qpath_res(qpath, callee.hir_id)
-        && tcx.is_lang_item(def_id, LangItem::RangeInclusiveNew)
+    if let ExprKind::Call(range, [start, end]) = index.kind
+        && callee(typeck, range)
+            .is_some_and(|def_id| tcx.is_lang_item(def_id, LangItem::RangeInclusiveNew))
     {
         let (start, end) = (term(start)?, term(end)?.plus(1));
         return ordered(tcx, typeck, &start, &end).then(|| vec![end]);
@@ -612,36 +617,21 @@ fn length_source<'tcx>(
         return None;
     };
     let length = match init.kind {
-        ExprKind::Call(callee, [_, count]) => {
-            let ExprKind::Path(qpath) = &callee.kind else {
-                return None;
-            };
-            let Res::Def(_, def_id) = typeck.qpath_res(qpath, callee.hir_id) else {
-                return None;
-            };
+        ExprKind::Call(maker, [_, count]) => {
             paths::lookup(
                 tcx,
-                def_id,
+                callee(typeck, maker)?,
                 &["alloc::vec::from_elem", "alloc::vec::from_elem_global"],
                 |path| path,
             )?;
             term_of(tcx, typeck, count, 0)?
         }
-        ExprKind::MethodCall(_, mut iter, [], _)
+        ExprKind::MethodCall(_, iter, [], _)
             if calls(tcx, typeck, init, &["core::iter::Iterator::collect"])
                 && indexable(tcx, typeck.expr_ty(init)) =>
         {
-            while let ExprKind::MethodCall(_, receiver, _, _) = iter.kind
-                && calls(tcx, typeck, iter, ONE_FOR_ONE)
-            {
-                iter = receiver;
-            }
-            let ExprKind::MethodCall(_, sequence, [], _) = iter.kind else {
-                return None;
-            };
-            calls(tcx, typeck, iter, ITERS).then_some(())?;
             Term {
-                base: Base::Len(seen(tcx, typeck, sequence)?),
+                base: Base::Len(counted(tcx, typeck, iter)?),
                 offset: 0,
             }
         }
@@ -666,20 +656,6 @@ fn runs_until(tcx: TyCtxt<'_>, from: Span, site: &Expr<'_>) -> BytePos {
         })
         .last()
         .unwrap_or(site.span.lo())
-}
-
-/// The initializer of a local that a `let` statement binds by name, `mut` or not.
-fn let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
-    let Node::Pat(binding) = tcx.hir_node(local) else {
-        return None;
-    };
-    let PatKind::Binding(BindingMode(ByRef::No, _), _, _, None) = binding.kind else {
-        return None;
-    };
-    match tcx.parent_hir_node(binding.hir_id) {
-        Node::LetStmt(statement) => statement.init,
-        _ => None,
-    }
 }
 
 /// What ratatui's `Layout::split` returns: one area for each constraint.
@@ -720,14 +696,13 @@ fn known_len<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, place: &Plac
                 break constraints;
             }
             ExprKind::MethodCall(_, receiver, _, _) => layout = receiver,
-            ExprKind::Call(callee, args) => {
-                let ExprKind::Path(qpath) = &callee.kind else {
-                    return None;
-                };
-                let Res::Def(_, def_id) = typeck.qpath_res(qpath, callee.hir_id) else {
-                    return None;
-                };
-                let &(_, at) = paths::lookup(tcx, def_id, LAYOUT_CONSTRUCTORS, |(path, _)| path)?;
+            ExprKind::Call(constructor, args) => {
+                let &(_, at) = paths::lookup(
+                    tcx,
+                    callee(typeck, constructor)?,
+                    LAYOUT_CONSTRUCTORS,
+                    |(path, _)| path,
+                )?;
                 break args.get(at)?;
             }
             ExprKind::Path(QPath::Resolved(None, path)) => {
@@ -942,27 +917,7 @@ fn least_matched(pat: &Pat<'_>) -> Option<i128> {
 
 /// The `then` branch never falls through: it returns, breaks, continues or panics.
 fn leaves(typeck: &TypeckResults<'_>, then: &Expr<'_>) -> bool {
-    if typeck.expr_ty(then).is_never() {
-        return true;
-    }
-    let ExprKind::Block(block, _) = then.kind else {
-        return false;
-    };
-    let last = block.expr.or_else(|| {
-        block
-            .stmts
-            .last()
-            .and_then(|statement| match statement.kind {
-                StmtKind::Expr(expr) | StmtKind::Semi(expr) => Some(expr),
-                _ => None,
-            })
-    });
-    last.is_some_and(|last| {
-        matches!(
-            last.kind,
-            ExprKind::Ret(_) | ExprKind::Break(..) | ExprKind::Continue(_)
-        ) || typeck.expr_ty(last).is_never()
-    })
+    typeck.expr_ty(then).is_never()
 }
 
 /// What `condition` shows when it is `holds`, added to `facts` with the expression that shows
@@ -1121,7 +1076,12 @@ fn asked<'tcx>(
         ])
         || !holds && is(&["core::result::Result::is_err"])
     {
-        Some(Fact::Holds(Place::of(receiver)?, Holds::Ok))
+        Some(Fact::Holds(Place::of(viewed(
+            tcx,
+            typeck,
+            receiver,
+            CHECK_VIEWS,
+        ))?))
     } else if !holds && is(IS_EMPTY) {
         Some(Fact::AtMostLen(
             Term::constant(1),
@@ -1175,14 +1135,14 @@ fn some_of<'tcx>(
     typeck: &TypeckResults<'tcx>,
     option: &'tcx Expr<'tcx>,
 ) -> Option<Fact> {
-    element_of(tcx, typeck, option).or_else(|| Some(Fact::Holds(Place::of(option)?, Holds::Some)))
-}
-
-/// `expr` calls one of `paths`.
-fn calls(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &Expr<'_>, paths: &[&str]) -> bool {
-    typeck
-        .type_dependent_def_id(expr.hir_id)
-        .is_some_and(|def_id| paths::lookup(tcx, def_id, paths, |path| path).is_some())
+    element_of(tcx, typeck, option).or_else(|| {
+        Some(Fact::Holds(Place::of(viewed(
+            tcx,
+            typeck,
+            option,
+            CHECK_VIEWS,
+        ))?))
+    })
 }
 
 /// The comparison that holds when `op` does not.
@@ -1205,18 +1165,7 @@ fn element_check<'tcx>(
     element: &'tcx Expr<'tcx>,
     some: &Expr<'_>,
 ) -> Option<Fact> {
-    let ExprKind::Call(callee, [_]) = some.kind else {
-        return None;
-    };
-    let ExprKind::Path(qpath) = &callee.kind else {
-        return None;
-    };
-    let Res::Def(DefKind::Ctor(..), ctor) = typeck.qpath_res(qpath, callee.hir_id) else {
-        return None;
-    };
-    if !tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionSome) {
-        return None;
-    }
+    is_some_call(tcx, typeck, some).then_some(())?;
     element_of(tcx, typeck, element)
 }
 
@@ -1354,14 +1303,8 @@ fn range_end<'tcx>(
             let end = fields.iter().find(|field| field.ident.name == sym::end)?;
             (end.expr, false)
         }
-        ExprKind::Call(callee, [_, end]) => {
-            let ExprKind::Path(qpath) = &callee.kind else {
-                return None;
-            };
-            let Res::Def(_, def_id) = typeck.qpath_res(qpath, callee.hir_id) else {
-                return None;
-            };
-            if !tcx.is_lang_item(def_id, LangItem::RangeInclusiveNew) {
+        ExprKind::Call(range, [_, end]) => {
+            if !tcx.is_lang_item(callee(typeck, range)?, LangItem::RangeInclusiveNew) {
                 return None;
             }
             (end, true)

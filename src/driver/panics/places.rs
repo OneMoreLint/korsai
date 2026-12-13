@@ -14,16 +14,83 @@ use crate::paths;
 
 /// The initializer of an immutable local that a `let` statement binds by name.
 pub fn immutable_let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
+    match tcx.hir_node(local) {
+        Node::Pat(binding)
+            if matches!(
+                binding.kind,
+                PatKind::Binding(BindingMode(_, Mutability::Not), ..)
+            ) =>
+        {
+            let_init(tcx, local)
+        }
+        _ => None,
+    }
+}
+
+/// The initializer of a local that a `let` statement binds by name, `mut` or not.
+pub fn let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
     let Node::Pat(binding) = tcx.hir_node(local) else {
         return None;
     };
-    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind else {
+    let PatKind::Binding(BindingMode(ByRef::No, _), _, _, None) = binding.kind else {
         return None;
     };
     match tcx.parent_hir_node(binding.hir_id) {
         Node::LetStmt(statement) => statement.init,
         _ => None,
     }
+}
+
+/// `expr` is a method call of one of `paths`.
+pub fn calls(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &Expr<'_>, paths: &[&str]) -> bool {
+    typeck
+        .type_dependent_def_id(expr.hir_id)
+        .and_then(|def_id| paths::lookup(tcx, def_id, paths, |path| path))
+        .is_some()
+}
+
+/// The function or constructor that the path `callee` of a call names.
+pub fn callee(typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> Option<DefId> {
+    let ExprKind::Path(qpath) = &callee.kind else {
+        return None;
+    };
+    match typeck.qpath_res(qpath, callee.hir_id) {
+        Res::Def(_, def_id) => Some(def_id),
+        _ => None,
+    }
+}
+
+/// The methods that return an `Option` or a `Result` that holds a value exactly when the
+/// receiver holds one.
+pub const CHECK_VIEWS: &[&str] = &[
+    "core::option::Option::as_ref",
+    "core::option::Option::as_mut",
+    "core::result::Result::as_ref",
+    "core::result::Result::as_mut",
+];
+
+/// The methods that return what the receiver held, as [`CHECK_VIEWS`] do or by taking it.
+pub const UNWRAP_VIEWS: &[&str] = &[
+    "core::option::Option::as_ref",
+    "core::option::Option::as_mut",
+    "core::option::Option::take",
+    "core::result::Result::as_ref",
+    "core::result::Result::as_mut",
+];
+
+/// The receiver under a chain of the methods `views` on `expr`.
+pub fn viewed<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    mut expr: &'tcx Expr<'tcx>,
+    views: &[&str],
+) -> &'tcx Expr<'tcx> {
+    while let ExprKind::MethodCall(_, inner, [], _) = expr.kind
+        && calls(tcx, typeck, expr, views)
+    {
+        expr = inner;
+    }
+    expr
 }
 
 const LENS: &[&str] = &[

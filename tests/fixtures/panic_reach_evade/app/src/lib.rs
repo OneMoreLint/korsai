@@ -612,3 +612,7 @@ pub fn other_text<'a>(line: &str, cut: &'a str) -> &'a str {
     let end = line.find(':').unwrap_or(line.len());
     &cut[..end]
 }
+
+pub fn through_inclusive(text: &str) -> &str {
+    if text.starts_with('a') { &text[..=1] } else { text }
+}

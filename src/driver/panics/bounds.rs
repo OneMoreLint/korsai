@@ -8,8 +8,10 @@ use rustc_hir::{
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::sym;
 
-use super::is_some_pattern;
-use super::places::{Place, dominating, immutable_let_init, length_of, stable_between};
+use super::places::{
+    Place, callee, calls, dominating, immutable_let_init, length_of, stable_between,
+};
+use super::{int_literal, is_some_pattern};
 use crate::paths;
 
 /// What the code around a value shows about how large it can be at `at`, the expression that
@@ -88,32 +90,6 @@ const CHECKED_ADD: &[&str] = &["core::num::checked_add"];
 
 /// The lengths of a string in bytes.
 const STRING_LENS: &[&str] = &["core::str::len", "alloc::string::String::len"];
-
-/// The methods that return an `Option` or a `Result` that holds a value exactly when the
-/// receiver holds one.
-const CHECK_VIEWS: &[&str] = &[
-    "core::option::Option::as_ref",
-    "core::option::Option::as_mut",
-    "core::result::Result::as_ref",
-    "core::result::Result::as_mut",
-];
-
-/// The methods that return what the receiver held, as [`CHECK_VIEWS`] do or by taking it.
-const UNWRAP_VIEWS: &[&str] = &[
-    "core::option::Option::as_ref",
-    "core::option::Option::as_mut",
-    "core::option::Option::take",
-    "core::result::Result::as_ref",
-    "core::result::Result::as_mut",
-];
-
-/// The checks that an `Option` or a `Result` holds a value.
-const HOLDS_VALUE: &[&str] = &[
-    "core::option::Option::is_some",
-    "core::option::Option::is_some_and",
-    "core::result::Result::is_ok",
-    "core::result::Result::is_ok_and",
-];
 
 /// `Option::filter`, which keeps a value only when the predicate holds for it.
 const FILTER: &[&str] = &["core::option::Option::filter"];
@@ -307,39 +283,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
 
     /// The range that `expr` builds, when it is a range literal.
     pub fn range(&self, expr: &'tcx Expr<'tcx>) -> Option<Range<'tcx>> {
-        let ty::Adt(adt, _) = self.typeck.expr_ty(expr).kind() else {
-            return None;
-        };
-        let is = |item: LangItem| self.tcx.is_lang_item(adt.did(), item);
-        if is(LangItem::RangeFull) {
-            return Some(Range::Full);
-        }
-        if is(LangItem::RangeInclusiveStruct) {
-            let ExprKind::Call(_, [start, end]) = expr.kind else {
-                return None;
-            };
-            return Some(Range::BetweenInclusive(start, end));
-        }
-        let ExprKind::Struct(_, fields, _) = expr.kind else {
-            return None;
-        };
-        let field = |name| {
-            fields
-                .iter()
-                .find(|field| field.ident.name == name)
-                .map(|field| field.expr)
-        };
-        if is(LangItem::Range) {
-            Some(Range::Between(field(sym::start)?, field(sym::end)?))
-        } else if is(LangItem::RangeFrom) {
-            Some(Range::From(field(sym::start)?))
-        } else if is(LangItem::RangeTo) {
-            Some(Range::To(field(sym::end)?))
-        } else if is(LangItem::RangeToInclusive) {
-            Some(Range::ToInclusive(field(sym::end)?))
-        } else {
-            None
-        }
+        range(self.tcx, self.typeck, expr)
     }
 
     /// The length of a fixed-size array, behind any references, or of a constant range of
@@ -499,10 +443,32 @@ impl<'tcx> Bounds<'_, 'tcx> {
         }
         match expr.kind {
             ExprKind::DropTemps(inner) => self.at_most(inner, limit, hops),
+            // `x >> k` is at most the largest value of the type of `x` shifted. The shift is
+            // often an `i32` literal, which `constant` leaves out.
+            ExprKind::Binary(op, left, right)
+                if op.node == BinOpKind::Shr && matches!(limit, Limit::Value(_)) =>
+            {
+                let Limit::Value(most) = limit else {
+                    return false;
+                };
+                int_literal(right)
+                    .zip(self.type_max(self.typeck.expr_ty(left)))
+                    .is_some_and(|(by, top)| top >> by.min(127) <= most)
+            }
             ExprKind::Binary(op, left, right) => {
                 let Some(by) = self.constant(right) else {
                     return false;
                 };
+                if let Limit::Value(most) = limit {
+                    match op.node {
+                        // `x & MASK` is at most the mask, and `x % n` below `n`.
+                        BinOpKind::BitAnd => {
+                            return by <= most || self.at_most(left, limit, hops);
+                        }
+                        BinOpKind::Rem => return by.checked_sub(1).is_some_and(|top| top <= most),
+                        _ => {}
+                    }
+                }
                 let limit = match op.node {
                     BinOpKind::Add => limit.less(by),
                     BinOpKind::Sub => limit.more(by),
@@ -637,42 +603,6 @@ impl<'tcx> Bounds<'_, 'tcx> {
             && stable_between(self.tcx, self.typeck, &place, text, self.at)
     }
 
-    /// `value` is an `Option` or a `Result`, or a view or a `take()` of one, that a condition
-    /// which holds at `at` found to hold a value, and the place has not changed since.
-    pub fn checked(&self, value: &'tcx Expr<'tcx>) -> bool {
-        let Some(place) = Place::of(self.viewed(value, UNWRAP_VIEWS)) else {
-            return false;
-        };
-        dominating(self.tcx, self.at.hir_id)
-            .any(|(condition, holds)| holds && self.holds_value(condition, &place))
-    }
-
-    /// `condition` is true only when `place` holds a value.
-    fn holds_value(&self, condition: &'tcx Expr<'tcx>, place: &Place) -> bool {
-        match condition.kind {
-            ExprKind::DropTemps(inner) => self.holds_value(inner, place),
-            ExprKind::Binary(op, left, right) if op.node == BinOpKind::And => {
-                self.holds_value(left, place) || self.holds_value(right, place)
-            }
-            ExprKind::MethodCall(_, receiver, ..) if self.calls(condition, HOLDS_VALUE) => {
-                let checked = self.viewed(receiver, CHECK_VIEWS);
-                Place::of(checked).as_ref() == Some(place)
-                    && stable_between(self.tcx, self.typeck, place, checked, self.at)
-            }
-            _ => false,
-        }
-    }
-
-    /// The receiver under a chain of the methods `views` on `expr`.
-    fn viewed(&self, mut expr: &'tcx Expr<'tcx>, views: &[&str]) -> &'tcx Expr<'tcx> {
-        while let ExprKind::MethodCall(_, inner, [], _) = expr.kind
-            && self.calls(expr, views)
-        {
-            expr = inner;
-        }
-        expr
-    }
-
     /// `seconds` is finite, not negative and below [`MAX_SECONDS`]: a constant, or a quotient
     /// of such a value by an unsigned integer that is not zero.
     pub fn valid_seconds(&self, seconds: &'tcx Expr<'tcx>) -> bool {
@@ -746,10 +676,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
 
     /// `call` is a method call to one of `paths`.
     fn calls(&self, call: &Expr<'_>, paths: &[&str]) -> bool {
-        self.typeck
-            .type_dependent_def_id(call.hir_id)
-            .and_then(|def_id| paths::lookup(self.tcx, def_id, paths, |path| path))
-            .is_some()
+        calls(self.tcx, self.typeck, call, paths)
     }
 
     /// How long the slice that `expr` evaluates to is.
@@ -1087,14 +1014,8 @@ impl<'tcx> Bounds<'_, 'tcx> {
     }
 
     /// The function that a path in call position names.
-    fn callee(&self, callee: &Expr<'_>) -> Option<rustc_hir::def_id::DefId> {
-        let ExprKind::Path(qpath) = &callee.kind else {
-            return None;
-        };
-        match self.typeck.qpath_res(qpath, callee.hir_id) {
-            Res::Def(_, def_id) => Some(def_id),
-            _ => None,
-        }
+    fn callee(&self, path: &Expr<'_>) -> Option<rustc_hir::def_id::DefId> {
+        callee(self.typeck, path)
     }
 
     /// `outer`, which converts `inner` to a wider unsigned type, is at most `limit`: by the
@@ -1288,6 +1209,48 @@ impl<'tcx> Bounds<'_, 'tcx> {
         let def_id = self.typeck.type_dependent_def_id(call.hir_id)?;
         paths::lookup(self.tcx, def_id, ITEM_CLOSURES, |path| path)?;
         Some(receiver)
+    }
+}
+
+/// The range that `expr` builds, when it is a range literal.
+pub fn range<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<Range<'tcx>> {
+    let ty::Adt(adt, _) = typeck.expr_ty(expr).kind() else {
+        return None;
+    };
+    let is = |item: LangItem| tcx.is_lang_item(adt.did(), item);
+
+    if is(LangItem::RangeFull) {
+        return Some(Range::Full);
+    }
+    if is(LangItem::RangeInclusiveStruct) {
+        let ExprKind::Call(_, [start, end]) = expr.kind else {
+            return None;
+        };
+        return Some(Range::BetweenInclusive(start, end));
+    }
+    let ExprKind::Struct(_, fields, _) = expr.kind else {
+        return None;
+    };
+    let field = |name| {
+        fields
+            .iter()
+            .find(|field| field.ident.name == name)
+            .map(|field| field.expr)
+    };
+    if is(LangItem::Range) {
+        Some(Range::Between(field(sym::start)?, field(sym::end)?))
+    } else if is(LangItem::RangeFrom) {
+        Some(Range::From(field(sym::start)?))
+    } else if is(LangItem::RangeTo) {
+        Some(Range::To(field(sym::end)?))
+    } else if is(LangItem::RangeToInclusive) {
+        Some(Range::ToInclusive(field(sym::end)?))
+    } else {
+        None
     }
 }
 

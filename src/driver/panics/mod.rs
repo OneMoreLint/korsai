@@ -9,20 +9,16 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{
     BinOpKind, BindingMode, ByRef, ConstContext, Expr, ExprKind, HirId, MatchSource, Mutability,
-    Node, PatKind, QPath, UnOp,
+    Node, PatKind, QPath,
 };
 use rustc_middle::ty::{self, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
-use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
+use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
 use korsai::wire::WirePanicKind;
 
 use crate::paths;
 use bounds::Bounds;
-use places::{
-    Place, dominating, immutable_let_init, is_sequence, length_of, same_loop, seen,
-    unchanged_between,
-};
-use proofs::Holds;
+use places::{Place, calls, length_of, same_loop, seen, unchanged_between};
 
 /// Library functions that panic on some input, by the path users import them by, and the
 /// arguments with which they cannot panic.
@@ -30,22 +26,22 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
     (
         "core::option::Option::unwrap",
         WirePanicKind::Unwrap,
-        Spared::Checked(Holds::Some),
+        Spared::Checked,
     ),
     (
         "core::option::Option::expect",
         WirePanicKind::Unwrap,
-        Spared::Checked(Holds::Some),
+        Spared::Checked,
     ),
     (
         "core::result::Result::unwrap",
         WirePanicKind::Unwrap,
-        Spared::Checked(Holds::Ok),
+        Spared::Checked,
     ),
     (
         "core::result::Result::expect",
         WirePanicKind::Unwrap,
-        Spared::Checked(Holds::Ok),
+        Spared::Checked,
     ),
     (
         "core::result::Result::unwrap_err",
@@ -215,7 +211,7 @@ enum Spared {
     /// Called on an `Option` or a `Result` that a condition before the call found to hold a
     /// value, on a `Result` whose only error is a poisoned lock (a panic while the lock was
     /// held, which `unwrap` passes on), or on a `write!` into a `String`.
-    Checked(Holds),
+    Checked,
     /// Called with a number of seconds that is finite, not negative and not too large.
     ValidSeconds,
     /// Called with an index below the length that a search over the same receiver returned.
@@ -306,9 +302,9 @@ pub fn panicking_call<'tcx>(
         Spared::CharBoundary => call_parts
             .as_ref()
             .is_some_and(|(bounds, receiver, len)| bounds.char_boundary(receiver, len)),
-        Spared::Checked(holds) => on_receiver
+        Spared::Checked => on_receiver
             .as_ref()
-            .is_some_and(|(bounds, value)| holds_value(bounds, value, holds)),
+            .is_some_and(|(bounds, value)| holds_value(bounds, value)),
         Spared::ValidSeconds => on_receiver
             .as_ref()
             .is_some_and(|(bounds, seconds)| bounds.valid_seconds(seconds)),
@@ -330,9 +326,8 @@ pub fn panicking_call<'tcx>(
 }
 
 /// The `Option` or `Result` `value` holds what `unwrap` takes out: see [`Spared::Checked`].
-fn holds_value<'tcx>(bounds: &Bounds<'_, 'tcx>, value: &'tcx Expr<'tcx>, holds: Holds) -> bool {
-    bounds.checked(value)
-        || proofs::unwrap_proven(bounds.tcx, bounds.typeck, value, holds)
+fn holds_value<'tcx>(bounds: &Bounds<'_, 'tcx>, value: &'tcx Expr<'tcx>) -> bool {
+    proofs::unwrap_proven(bounds.tcx, bounds.typeck, value)
         || is_poisoned_lock(bounds.tcx, bounds.typeck.expr_ty(value))
         || writes_to_string(bounds.tcx, bounds.typeck, value)
 }
@@ -355,9 +350,7 @@ fn writes_to_string(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>
     let ExprKind::MethodCall(_, target, _, _) = call.kind else {
         return false;
     };
-    typeck
-        .type_dependent_def_id(call.hir_id)
-        .is_some_and(|def_id| paths::lookup(tcx, def_id, FMT_WRITES, |path| path).is_some())
+    calls(tcx, typeck, call, FMT_WRITES)
         && matches!(
             typeck.expr_ty(target).peel_refs().kind(),
             ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::String)
@@ -440,57 +433,20 @@ fn macros(span: Span) -> Vec<String> {
     names
 }
 
-/// Indexing without an overloaded `Index` that can panic: into a slice, or into an array
-/// with an index that can reach its length. The largest index is known for a literal, a cast
-/// from a smaller unsigned type (`TABLE[byte as usize]`), `x & MASK` and `x % N`.
-pub fn panicking_index<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    base: Ty<'tcx>,
-    index: &Expr<'_>,
-) -> bool {
+/// Indexing that can panic: into a slice, a `Vec`, a map or another type of outside code,
+/// except a constant index into an array that is shorter than the array.
+pub fn panicking_index<'tcx>(tcx: TyCtxt<'tcx>, base: Ty<'tcx>, index: &Expr<'_>) -> bool {
     let ty::Array(_, len) = base.peel_refs().kind() else {
         return true;
     };
-    let Some(len) = len.try_to_target_usize(tcx) else {
+    let ExprKind::Lit(lit) = index.kind else {
         return true;
     };
-    largest(typeck, index).is_none_or(|largest| largest >= u128::from(len))
-}
-
-/// The largest value an integer expression can have: the largest of its type when that is
-/// an unsigned type narrower than 64 bits, or less when its shape shows less.
-fn largest(typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> Option<u128> {
-    let of_type = match typeck.expr_ty(expr).kind() {
-        ty::Uint(uint) => uint
-            .bit_width()
-            .filter(|&bits| bits < 64)
-            .map(|bits| (1u128 << bits) - 1),
-        ty::Bool => Some(1),
-        _ => None,
+    let LitKind::Int(value, _) = lit.node else {
+        return true;
     };
-    let of_shape = match expr.kind {
-        ExprKind::Lit(_) => int_literal(expr),
-        ExprKind::Cast(inner, _) | ExprKind::DropTemps(inner) => largest(typeck, inner),
-        ExprKind::Binary(op, left, right) => match op.node {
-            BinOpKind::BitAnd => smaller(largest(typeck, left), largest(typeck, right)),
-            BinOpKind::Rem => int_literal(right).and_then(|value| value.checked_sub(1)),
-            BinOpKind::Shr => largest(typeck, left)
-                .zip(int_literal(right))
-                .map(|(value, shift)| value >> shift.min(127)),
-            _ => None,
-        },
-        _ => None,
-    };
-    smaller(of_shape, of_type)
-}
-
-/// The smaller of two bounds, either of which may be unknown.
-fn smaller(one: Option<u128>, other: Option<u128>) -> Option<u128> {
-    match (one, other) {
-        (Some(one), Some(other)) => Some(one.min(other)),
-        (one, other) => one.or(other),
-    }
+    len.try_to_target_usize(tcx)
+        .is_none_or(|len| value.get() >= u128::from(len))
 }
 
 /// An overloaded `Index` of the standard library (into a `Vec`, a `String`, a `str`, a map),
@@ -709,6 +665,7 @@ fn counted_search<'tcx>(
         expr,
         place: Place::of(searched)?,
         found: Found::Index(Bound::UpTo),
+        pattern: None,
     })
 }
 
@@ -775,66 +732,6 @@ pub fn searched_index<'tcx>(
         && unchanged_between(tcx, typeck, &place, search.expr.span, receiver)
 }
 
-/// `receiver[index]` reads no further than the first element of a slice or a `Vec` (`index`
-/// is `0`, `1..`, `..1` or `0..1`), and runs only after a check that the
-/// same place is not empty: on the right of `&&` or in the `then` branch of an `if` that checks
-/// it, or in the `else` branch of one that checks it is empty. No code between the check and
-/// the read can change the place.
-///
-/// A check is `is_empty()`, `len()` compared with `0` or `1`, or `first()`, `last()` or
-/// `get(0)`, also through `map`, `and_then`, `filter` and the like, taken apart by `is_some`,
-/// `is_some_and`, `is_none`, `== Some(..)` or `if let Some(..) =`; or the negation of one, one
-/// side of `&&` or `||`, or an immutable local bound to one.
-pub fn guarded_first<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    receiver: &'tcx Expr<'tcx>,
-    index: &Expr<'_>,
-) -> bool {
-    let Some(place) = Place::of(receiver) else {
-        return false;
-    };
-    if !is_sequence(tcx, typeck.expr_ty(receiver)) || !reads_first_only(tcx, typeck, index) {
-        return false;
-    }
-    dominating(tcx, receiver.hir_id).any(|(condition, non_empty)| {
-        emptiness_check(tcx, typeck, condition, &place, non_empty, 0).is_some_and(|check| {
-            same_loop(tcx, check.hir_id, receiver.hir_id)
-                && unchanged_between(tcx, typeck, &place, check.span, receiver)
-        })
-    })
-}
-
-/// `0`, `1..`, `..1` or `0..1`: an index that only an empty receiver fails.
-fn reads_first_only(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, index: &Expr<'_>) -> bool {
-    if let Some(value) = int_literal(index) {
-        return value == 0;
-    }
-    let ExprKind::Struct(_, fields, _) = index.kind else {
-        return false;
-    };
-    let ty::Adt(range, _) = typeck.expr_ty(index).kind() else {
-        return false;
-    };
-    let bound = |name: Symbol| {
-        fields
-            .iter()
-            .find(|field| field.ident.name == name)
-            .and_then(|field| int_literal(field.expr))
-    };
-    let is = |item: LangItem| tcx.is_lang_item(range.did(), item);
-    let end = bound(sym::end).filter(|&end| end <= 1);
-    if is(LangItem::RangeFrom) {
-        bound(sym::start).is_some_and(|start| start <= 1)
-    } else if is(LangItem::Range) {
-        bound(sym::start)
-            .zip(end)
-            .is_some_and(|(start, end)| start <= end)
-    } else {
-        is(LangItem::RangeTo) && end.is_some()
-    }
-}
-
 pub fn int_literal(expr: &Expr<'_>) -> Option<u128> {
     match expr.kind {
         ExprKind::Lit(lit) => match lit.node {
@@ -844,8 +741,6 @@ pub fn int_literal(expr: &Expr<'_>) -> Option<u128> {
         _ => None,
     }
 }
-
-const IS_EMPTY: &[&str] = &["core::slice::is_empty", "alloc::vec::Vec::is_empty"];
 
 const ENDS: &[&str] = &[
     "core::slice::first",
@@ -864,112 +759,6 @@ const SOME_ONLY_IF_SOME: &[&str] = &[
     "core::option::Option::as_ref",
     "core::option::Option::as_deref",
 ];
-
-const OPTION_SOME: &[&str] = &[
-    "core::option::Option::is_some",
-    "core::option::Option::is_some_and",
-];
-
-/// The part of `condition` that, when `condition` is true, shows that `place` is not empty
-/// (`non_empty`) or that it is empty (`!non_empty`).
-fn emptiness_check<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    condition: &'tcx Expr<'tcx>,
-    place: &Place,
-    non_empty: bool,
-    hops: usize,
-) -> Option<&'tcx Expr<'tcx>> {
-    let calls = |expr: &Expr<'_>, paths: &[&str]| {
-        typeck
-            .type_dependent_def_id(expr.hir_id)
-            .is_some_and(|def_id| paths::lookup(tcx, def_id, paths, |path| path).is_some())
-    };
-    let method = |expr: &Expr<'_>, paths: &[&str]| -> Option<Place> {
-        let ExprKind::MethodCall(_, receiver, _, _) = expr.kind else {
-            return None;
-        };
-        calls(expr, paths).then(|| Place::of(receiver)).flatten()
-    };
-    let end_of = |mut expr: &Expr<'_>| -> Option<Place> {
-        while let ExprKind::MethodCall(_, receiver, _, _) = expr.kind
-            && calls(expr, SOME_ONLY_IF_SOME)
-        {
-            expr = receiver;
-        }
-        if let ExprKind::MethodCall(_, receiver, [at], _) = expr.kind
-            && int_literal(at) == Some(0)
-            && calls(expr, &["core::slice::get"])
-        {
-            return Place::of(receiver);
-        }
-        method(expr, ENDS)
-    };
-    let found = match condition.kind {
-        ExprKind::DropTemps(inner) => {
-            return emptiness_check(tcx, typeck, inner, place, non_empty, hops);
-        }
-        ExprKind::Unary(UnOp::Not, inner) => {
-            return emptiness_check(tcx, typeck, inner, place, !non_empty, hops);
-        }
-        ExprKind::Binary(op, left, right)
-            if op.node
-                == (if non_empty {
-                    BinOpKind::And
-                } else {
-                    BinOpKind::Or
-                }) =>
-        {
-            return emptiness_check(tcx, typeck, left, place, non_empty, hops)
-                .or_else(|| emptiness_check(tcx, typeck, right, place, non_empty, hops));
-        }
-        ExprKind::Binary(op, left, right) => {
-            let length =
-                |expr: &'tcx Expr<'tcx>| length_of(tcx, typeck, expr).as_ref() == Some(place);
-            let (len_left, len_right) = (length(left), length(right));
-            let (left_value, right_value) = (int_literal(left), int_literal(right));
-            match op.node {
-                BinOpKind::Ne | BinOpKind::Gt if non_empty => {
-                    len_left && right_value == Some(0)
-                        || op.node == BinOpKind::Ne && len_right && left_value == Some(0)
-                }
-                BinOpKind::Lt if non_empty => len_right && left_value == Some(0),
-                BinOpKind::Ge if non_empty => len_left && right_value == Some(1),
-                BinOpKind::Eq if !non_empty => {
-                    len_left && right_value == Some(0) || len_right && left_value == Some(0)
-                }
-                BinOpKind::Lt if !non_empty => len_left && right_value == Some(1),
-                BinOpKind::Eq if non_empty => {
-                    end_of(left).as_ref() == Some(place) && is_some_call(tcx, typeck, right)
-                        || end_of(right).as_ref() == Some(place) && is_some_call(tcx, typeck, left)
-                }
-                _ => false,
-            }
-        }
-        ExprKind::MethodCall(_, receiver, _, _) => {
-            if non_empty {
-                calls(condition, OPTION_SOME) && end_of(receiver).as_ref() == Some(place)
-            } else {
-                method(condition, IS_EMPTY).as_ref() == Some(place)
-                    || calls(condition, &["core::option::Option::is_none"])
-                        && end_of(receiver).as_ref() == Some(place)
-            }
-        }
-        ExprKind::Let(let_expr) if non_empty => {
-            is_some_pattern(tcx, typeck, let_expr.pat)
-                && end_of(let_expr.init).as_ref() == Some(place)
-        }
-        ExprKind::Path(QPath::Resolved(None, path)) if hops == 0 => {
-            let Res::Local(local) = path.res else {
-                return None;
-            };
-            let init = immutable_let_init(tcx, local)?;
-            return emptiness_check(tcx, typeck, init, place, non_empty, hops + 1);
-        }
-        _ => false,
-    };
-    found.then_some(condition)
-}
 
 /// `Some(..)`.
 fn is_some_call(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &Expr<'_>) -> bool {
@@ -1164,15 +953,12 @@ fn library_search<'tcx>(
     (receiver, args): (&'tcx Expr<'tcx>, &'tcx [Expr<'tcx>]),
     hops: usize,
 ) -> Option<Search<'tcx>> {
-    let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
     if let [fallback] = args
-        && paths::lookup(tcx, def_id, &["core::option::Option::unwrap_or"], |path| {
-            path
-        })
-        .is_some()
+        && calls(tcx, typeck, expr, &["core::option::Option::unwrap_or"])
     {
         return or_length(tcx, typeck, receiver, fallback, hops);
     }
+    let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
     let &(_, found) = paths::lookup(tcx, def_id, SEARCHES, |(path, _)| path)?;
     Some(Search {
         expr,
