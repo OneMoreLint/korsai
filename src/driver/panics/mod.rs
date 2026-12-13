@@ -215,7 +215,7 @@ enum Spared {
     FullRange,
     /// Called with a value that is not zero.
     NonZeroConstant,
-    /// Called on an array with an array of the same length.
+    /// Called on a slice with a slice of the same length.
     SameLengthArray,
     /// Called with an index below the length that a search over the same receiver returned.
     SearchedBelow,
@@ -297,6 +297,7 @@ pub fn panicking_call<'tcx>(
                 bounds
                     .fixed_len(receiver)
                     .is_some_and(|len| bounds.fixed_len(source) == Some(len))
+                    || bounds.same_length(receiver, source)
             }),
         Spared::SearchedBelow => fits(Bound::Below),
         Spared::SearchedUpTo => fits(Bound::UpTo),

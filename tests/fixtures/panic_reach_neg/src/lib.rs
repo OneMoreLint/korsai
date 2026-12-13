@@ -280,3 +280,30 @@ pub fn grouped(
         + values.windows(count.max(1)).count()
         + (0..values.len()).step_by(step.get() as usize).count()
 }
+
+pub fn inline(source: &[u8]) -> Option<[u8; 16]> {
+    let mut bytes = [0; 16];
+    bytes.get_mut(..source.len())?.copy_from_slice(source);
+    Some(bytes)
+}
+
+pub fn patch(output: &mut [u8], at: usize, bytes: &[u8]) -> Result<(), ()> {
+    let end = at.checked_add(bytes.len()).ok_or(())?;
+    output.get_mut(at..end).ok_or(())?.copy_from_slice(bytes);
+    Ok(())
+}
+
+pub fn columns(values: &mut [f32], column: &[f32], stride: usize, rows: usize) -> Option<()> {
+    for k in 0..4 {
+        let at = k * stride;
+        let source = column.get(k * stride..k * stride + rows)?;
+        values.get_mut(at..at + rows)?.copy_from_slice(source);
+    }
+    Some(())
+}
+
+pub fn prefix(out: &mut [f32], buf: &[f32]) {
+    if let Some(buf) = buf.get(..out.len()) {
+        out.copy_from_slice(buf);
+    }
+}

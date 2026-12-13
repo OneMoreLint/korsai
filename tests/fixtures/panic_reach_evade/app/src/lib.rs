@@ -257,3 +257,30 @@ pub fn narrowed_chunks(values: &[u8], per: core::num::NonZeroU16) -> usize {
 pub fn raised_by_zero(values: &[u8], count: usize) -> usize {
     values.chunks(count.max(0)).count()
 }
+
+pub fn longer_source(values: &mut [f32], column: &[f32], at: usize, rows: usize) -> Option<()> {
+    values
+        .get_mut(at..at + rows)?
+        .copy_from_slice(column.get(..rows + 1)?);
+    Some(())
+}
+
+pub fn grown_between(values: &mut [f32], column: &[f32], count: usize) -> Option<()> {
+    let mut rows = count;
+    let target = values.get_mut(..rows)?;
+    rows += 1;
+    target.copy_from_slice(column.get(..rows)?);
+    Some(())
+}
+
+pub fn other_prefix(out: &mut [f32], other: &[f32], buf: &[f32]) {
+    if let Some(buf) = buf.get(..other.len()) {
+        out.copy_from_slice(buf);
+    }
+}
+
+pub fn other_start(values: &mut [f32], column: &[f32], at: usize, skip: usize) -> Option<()> {
+    let source = column.get(at..at + 4)?;
+    values.get_mut(at..skip + 4)?.copy_from_slice(source);
+    Some(())
+}

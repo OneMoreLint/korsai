@@ -8,6 +8,7 @@ use rustc_hir::{
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::sym;
 
+use super::is_some_pattern;
 use super::places::{Place, dominating, immutable_let_init, length_of, stable_between};
 use crate::paths;
 
@@ -61,6 +62,26 @@ impl Limit<'_> {
         }
     }
 }
+
+/// How long a slice is at `at`.
+enum Extent<'tcx> {
+    /// The length of the place.
+    Of(Place),
+    /// The value of the expression.
+    Value(&'tcx Expr<'tcx>),
+}
+
+/// The methods that take a sub-slice when it is in bounds.
+const SUBSLICES: &[&str] = &["core::slice::get", "core::slice::get_mut"];
+
+/// The methods that turn an `Option` into a `Result` with the same value.
+const OK_OR: &[&str] = &[
+    "core::option::Option::ok_or",
+    "core::option::Option::ok_or_else",
+];
+
+/// The sums that return `None` on overflow instead of a wrong value.
+const CHECKED_ADD: &[&str] = &["core::num::checked_add"];
 
 /// `small < large` when `strict`, else `small <= large`, between unsigned integers.
 struct Order<'tcx> {
@@ -431,6 +452,197 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 && stable_between(self.tcx, self.typeck, &place, order.small, expr)
                 && limit.is_some_and(|limit| self.at_most(order.large, limit, hops))
         })
+    }
+
+    /// `a` and `b` are slices of one length at `at`: the length of one place, a sub-slice
+    /// whose range has the length of the other, or two sub-slices whose ranges have one
+    /// constant or one immutable local as their length.
+    pub fn same_length(&self, a: &'tcx Expr<'tcx>, b: &'tcx Expr<'tcx>) -> bool {
+        let (Some(a), Some(b)) = (self.extent(a, 0), self.extent(b, 0)) else {
+            return false;
+        };
+        match (&a, &b) {
+            (Extent::Of(first), Extent::Of(second)) => first == second,
+            (Extent::Of(place), Extent::Value(value))
+            | (Extent::Value(value), Extent::Of(place)) => {
+                length_of(self.tcx, self.typeck, value).as_ref() == Some(place)
+                    && stable_between(self.tcx, self.typeck, place, value, self.at)
+            }
+            (Extent::Value(first), Extent::Value(second)) => {
+                self.fixed(first) && self.fixed(second) && self.same_value(first, second)
+            }
+        }
+    }
+
+    /// How long the slice that `expr` evaluates to is.
+    fn extent(&self, expr: &'tcx Expr<'tcx>, hops: usize) -> Option<Extent<'tcx>> {
+        match expr.kind {
+            ExprKind::AddrOf(_, _, inner) | ExprKind::DropTemps(inner) => self.extent(inner, hops),
+            ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
+                let ExprKind::Call(_, [inner]) = scrutinee.kind else {
+                    return None;
+                };
+                self.subslice(inner)
+            }
+            ExprKind::Index(base, index, _) => self.range_extent(base, self.range(index)?),
+            ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) if hops < 2 => {
+                if let Res::Local(local) = path.res
+                    && let Some(found) = self.bound_extent(local, hops)
+                {
+                    return Some(found);
+                }
+                Place::of(expr).map(Extent::Of)
+            }
+            _ => Place::of(expr).map(Extent::Of),
+        }
+    }
+
+    /// The extent that an immutable local holds: the value of a `let`, or the `Some` of a
+    /// sub-slice that `let`, `if let` or `let else` takes apart.
+    fn bound_extent(&self, local: HirId, hops: usize) -> Option<Extent<'tcx>> {
+        if let Some(init) = immutable_let_init(self.tcx, local) {
+            return self.extent(init, hops + 1);
+        }
+        let Node::Pat(binding) = self.tcx.hir_node(local) else {
+            return None;
+        };
+        let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind
+        else {
+            return None;
+        };
+        let Node::Pat(some) = self.tcx.parent_hir_node(binding.hir_id) else {
+            return None;
+        };
+        if !is_some_pattern(self.tcx, self.typeck, some) {
+            return None;
+        }
+        let init = match self.tcx.parent_hir_node(some.hir_id) {
+            Node::LetStmt(statement) => statement.init?,
+            Node::Expr(Expr {
+                kind: ExprKind::Let(let_expr),
+                ..
+            }) => let_expr.init,
+            _ => return None,
+        };
+        self.subslice(init)
+    }
+
+    /// The extent of the sub-slice that `x.get(range)` or `x.get_mut(range)` holds, also
+    /// through `ok_or` and `ok_or_else`.
+    fn subslice(&self, call: &'tcx Expr<'tcx>) -> Option<Extent<'tcx>> {
+        let ExprKind::MethodCall(_, receiver, args, _) = call.kind else {
+            return None;
+        };
+        let def_id = self.typeck.type_dependent_def_id(call.hir_id)?;
+        if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
+            return self.subslice(receiver);
+        }
+        paths::lookup(self.tcx, def_id, SUBSLICES, |path| path)?;
+        let [index] = args else {
+            return None;
+        };
+        self.range_extent(receiver, self.range(index)?)
+    }
+
+    fn range_extent(&self, base: &'tcx Expr<'tcx>, range: Range<'tcx>) -> Option<Extent<'tcx>> {
+        match range {
+            Range::Full => Place::of(base).map(Extent::Of),
+            Range::To(end) => Some(Extent::Value(end)),
+            Range::Between(start, end) => self.added_to(start, end, 0).map(Extent::Value),
+            _ => None,
+        }
+    }
+
+    /// `n` when `end` is `start + n`, `start.checked_add(n)` behind `?`, `ok_or` or
+    /// `ok_or_else`, or an immutable local bound to one of these.
+    fn added_to(
+        &self,
+        start: &'tcx Expr<'tcx>,
+        end: &'tcx Expr<'tcx>,
+        hops: usize,
+    ) -> Option<&'tcx Expr<'tcx>> {
+        let same = |other: &'tcx Expr<'tcx>| {
+            self.same_value(start, other) && (hops == 0 || self.fixed(start))
+        };
+        match end.kind {
+            ExprKind::Binary(op, left, right) if op.node == BinOpKind::Add => {
+                same(left).then_some(right)
+            }
+            ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
+                let ExprKind::Call(_, [inner]) = scrutinee.kind else {
+                    return None;
+                };
+                self.added_to(start, inner, hops)
+            }
+            ExprKind::MethodCall(_, receiver, args, _) => {
+                let def_id = self.typeck.type_dependent_def_id(end.hir_id)?;
+                if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
+                    return self.added_to(start, receiver, hops);
+                }
+                paths::lookup(self.tcx, def_id, CHECKED_ADD, |path| path)?;
+                match args {
+                    [added] if same(receiver) => Some(added),
+                    _ => None,
+                }
+            }
+            ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) if hops == 0 => {
+                let Res::Local(local) = path.res else {
+                    return None;
+                };
+                self.added_to(start, immutable_let_init(self.tcx, local)?, hops + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// `expr` has one value wherever it is read: a constant or an immutable local.
+    fn fixed(&self, expr: &Expr<'_>) -> bool {
+        if self.constant(expr).is_some() {
+            return true;
+        }
+        let ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) = expr.kind else {
+            return false;
+        };
+        let Res::Local(local) = path.res else {
+            return false;
+        };
+        matches!(
+            self.tcx.hir_node(local),
+            Node::Pat(rustc_hir::Pat {
+                kind: PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), ..),
+                ..
+            })
+        )
+    }
+
+    /// `a` and `b`, read one right after the other, have one value: the same constant, or the
+    /// same immutable locals, fields and lengths joined by the same operators.
+    fn same_value(&self, a: &Expr<'_>, b: &Expr<'_>) -> bool {
+        if let (Some(first), Some(second)) = (self.constant(a), self.constant(b)) {
+            return first == second;
+        }
+        match (a.kind, b.kind) {
+            (ExprKind::Path(..), ExprKind::Path(..)) => {
+                self.fixed(a) && Place::of(a).is_some_and(|place| Place::of(b) == Some(place))
+            }
+            (
+                ExprKind::Binary(first_op, first_left, first_right),
+                ExprKind::Binary(op, left, right),
+            ) => {
+                first_op.node == op.node
+                    && self.same_value(first_left, left)
+                    && self.same_value(first_right, right)
+            }
+            (ExprKind::Field(first, first_name), ExprKind::Field(second, name)) => {
+                first_name.name == name.name
+                    && Place::of(first).is_some_and(|place| Place::of(second) == Some(place))
+            }
+            (ExprKind::MethodCall(..), ExprKind::MethodCall(..)) => {
+                length_of(self.tcx, self.typeck, a)
+                    .is_some_and(|place| length_of(self.tcx, self.typeck, b) == Some(place))
+            }
+            _ => false,
+        }
     }
 
     /// `expr` is an unsigned value above zero: a constant, `NonZero::get`, the larger of two

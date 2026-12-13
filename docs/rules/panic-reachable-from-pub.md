@@ -104,6 +104,17 @@ array[..8].copy_from_slice(&lo.to_le_bytes()) // both have 8 elements
 A constant range of a fixed-size array (`array[..8]`) has a fixed length too,
 so `copy_from_slice` between it and an array of that length is not a panic.
 
+`copy_from_slice` is not a panic either when both sides have one length at
+the call: one side is a place and the other is a sub-slice of length
+`place.len()` (`bytes.get_mut(..source.len())?.copy_from_slice(source)`), or
+both are sub-slices whose ranges have the same constant or the same immutable
+local as their length (`values.get_mut(at..at + rows)?` with
+`column.get(k * stride..k * stride + rows)?`). A sub-slice is `x.get(range)`
+or `x.get_mut(range)` behind `?`, `ok_or` or `ok_or_else`, `&x[range]`, or a
+local bound to one by `let`, `if let Some(..)` or `let Some(..) else`. A
+range has a length when it is `..n`, `start..start + n` or `start..end`
+with `let end = start.checked_add(n)?`.
+
 The same bounds apply to the length that a slice, an array or a `Vec` has at
 the index, `remove`, `swap_remove`, `insert`, `split_at`, `split_off` or
 `drain`. The rule knows that a value is below the length, or up to it, when:

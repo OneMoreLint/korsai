@@ -1,4 +1,5 @@
 use rustc_hir::def::Res;
+use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     BinOpKind, BindingMode, BorrowKind, ByRef, Expr, ExprKind, HirId, Mutability, Node, PatKind,
@@ -328,11 +329,12 @@ fn widest_place<'tcx>(
     (outer, place)
 }
 
-/// A shared borrow of `expr`: `&expr`, or a method that takes `&self`. An integer is also
-/// read by a copy of its value.
+/// A shared borrow of `expr`: `&expr`, or a method that takes `&self`. An integer or a shared
+/// reference is also read by a copy of its value.
 fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr<'_>) -> bool {
     let parent = tcx.parent_hir_node(expr.hir_id);
-    if typeck.expr_ty(expr).is_integral() {
+    let ty = typeck.expr_ty(expr);
+    if ty.is_integral() || matches!(ty.kind(), ty::Ref(_, _, Mutability::Not)) {
         return match parent {
             Node::Expr(Expr {
                 kind: ExprKind::Assign(target, ..) | ExprKind::AssignOp(_, target, _),
@@ -342,10 +344,19 @@ fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr
                 kind: ExprKind::AddrOf(_, Mutability::Mut, _),
                 ..
             }) => false,
-            Node::Expr(Expr {
-                kind: ExprKind::MethodCall(_, receiver, ..),
-                ..
-            }) => receiver.hir_id != expr.hir_id,
+            Node::Expr(
+                call @ Expr {
+                    kind: ExprKind::MethodCall(_, receiver, ..),
+                    ..
+                },
+            ) if receiver.hir_id == expr.hir_id => typeck
+                .type_dependent_def_id(call.hir_id)
+                .is_some_and(|def_id| {
+                    !matches!(
+                        first_input(tcx, def_id).map(Ty::kind),
+                        Some(ty::Ref(_, _, Mutability::Mut))
+                    )
+                }),
             _ => true,
         };
     }
@@ -363,13 +374,7 @@ fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr
             .type_dependent_def_id(parent.hir_id)
             .is_some_and(|def_id| {
                 matches!(
-                    tcx.fn_sig(def_id)
-                        .instantiate_identity()
-                        .skip_normalization()
-                        .skip_binder()
-                        .inputs()
-                        .first()
-                        .map(|ty| ty.kind()),
+                    first_input(tcx, def_id).map(Ty::kind),
                     Some(ty::Ref(_, _, Mutability::Not))
                 ) || tcx.inherent_impl_of_assoc(def_id).is_some_and(|block| {
                     matches!(
@@ -390,4 +395,15 @@ fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr
         }
         _ => false,
     }
+}
+
+/// The type of the first parameter of a function, as declared.
+fn first_input(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Ty<'_>> {
+    tcx.fn_sig(def_id)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder()
+        .inputs()
+        .first()
+        .copied()
 }
