@@ -785,7 +785,7 @@ mod tests {
 "#,
     )
     .unwrap();
-    let found: BTreeSet<String> = keys(root)
+    let found: BTreeSet<String> = keys(root.clone())
         .into_iter()
         .filter(|k| k.starts_with("single-impl-trait "))
         .collect();
@@ -795,6 +795,25 @@ mod tests {
             "single-impl-trait clean::DeadTrait".to_owned(),
             "single-impl-trait clean::SingleTrait".to_owned(),
         ])
+    );
+
+    fs::write(
+        root.join("korsai.toml"),
+        "[rules.single-impl-trait]\ncount_test_impls = false\n",
+    )
+    .unwrap();
+    let mocked: Vec<String> = diagnostics(root)
+        .into_iter()
+        .filter(|d| d.lint.name() == "single-impl-trait")
+        .map(|d| format!("{} {}", d.key, d.message))
+        .collect();
+    assert_eq!(mocked.len(), 3, "{mocked:?}");
+    assert!(
+        mocked
+            .iter()
+            .any(|m| m.starts_with("clean::MockedTrait ")
+                && m.contains("its test doubles do not count")),
+        "{mocked:?}"
     );
 }
 

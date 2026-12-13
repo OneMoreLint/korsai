@@ -148,6 +148,10 @@ exclude_paths = ["crates/legacy", "src/generated/**"]
 # Turn single rules on or off on top of the profile.
 [rules.tangle]
 enabled = false
+
+# Options of one rule; a rule's page under docs/rules/ lists them.
+[rules.single-impl-trait]
+count_test_impls = false
 ```
 
 Command-line flags win: `--only` replaces every other selection, `--profile` replaces the file's `profile`/`only`, and `--ignore` adds to `ignore`. The file's `ignore` and `[rules.*]` settings apply on top of a `--profile`.

@@ -229,6 +229,12 @@ fn korsai_toml_mistakes_are_errors() {
     assert!(message.contains("unknown profile `strict`"), "{message}");
     let message = error("[rules.tangle]\nenable = false\n");
     assert!(message.contains("unknown field `enable`"), "{message}");
+    let message = error("[rules.single-impl-trait]\ncount_test_impl = false\n");
+    assert!(
+        message.contains("[rules.single-impl-trait]")
+            && message.contains("unknown field `count_test_impl`"),
+        "{message}"
+    );
     let message = error("profile = \"slop\"\nonly = [\"tangle\"]\n");
     assert!(message.contains("not both"), "{message}");
 }

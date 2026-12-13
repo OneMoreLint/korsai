@@ -39,6 +39,16 @@ code to read, dynamic dispatch or generics for nothing. Agents add
 - If the trait is an intentional extension point, suppress the finding and say
   so.
 
+## Options
+
+```toml
+[rules.single-impl-trait]
+# A test double counts as a second implementation (the default). With `false`,
+# only production implementations count, so a trait with one production
+# implementation and a test double is reported too.
+count_test_impls = true
+```
+
 ## When the finding is wrong
 
 Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:

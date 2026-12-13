@@ -63,7 +63,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         None => BTreeSet::new(),
     };
     let program = facts::analyze(located, configuration)?;
-    let mut diagnostics = lints::check(&program);
+    let mut diagnostics = lints::check(&program, settings.options());
     diagnostics.retain(|diagnostic| {
         settings.selected().contains(&diagnostic.lint)
             && !diagnostic

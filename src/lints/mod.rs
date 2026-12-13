@@ -14,16 +14,17 @@ mod unwired;
 pub use crate::diagnostic::{Diagnostic, Lint, Location};
 use crate::facts::Program;
 use crate::graph::Graph;
+use crate::settings::RuleOptions;
 pub use report::counted;
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
+pub fn check(program: &Program, options: &RuleOptions) -> Vec<Diagnostic> {
     let graph = Graph::new(program);
     let liveness = unwired::Liveness::new(program);
     let mut diagnostics = architecture::check(program, &graph);
     diagnostics.extend(clocks::check(program));
     diagnostics.extend(errors::check(program));
     diagnostics.extend(blocking::check(program));
-    diagnostics.extend(traits::check(program));
+    diagnostics.extend(traits::check(program, options.single_impl_trait));
     diagnostics.extend(unwired::check(program, &liveness));
     diagnostics.extend(crate_allow::check(program, &liveness));
     diagnostics.extend(swallow::check(program));

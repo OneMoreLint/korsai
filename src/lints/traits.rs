@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use super::report::{counted, item_display, legit};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{ItemId, Program};
+use crate::settings::SingleImplTraitOptions;
 
 #[derive(Clone, Copy, Default)]
 struct ImplStats {
@@ -12,7 +13,7 @@ struct ImplStats {
     has_foreign: bool,
 }
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
+pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnostic> {
     let mut stats: HashMap<ItemId, ImplStats> = HashMap::new();
     for imp in &program.trait_impls {
         let entry = stats.entry(imp.trait_item).or_default();
@@ -55,10 +56,12 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         if trait_stats.has_blanket || trait_stats.has_foreign {
             continue;
         }
-        if !matches!(
-            (trait_stats.prod_impls, trait_stats.test_impls),
-            (0, _) | (1, 0)
-        ) {
+        let doubles = if options.count_test_impls {
+            trait_stats.test_impls
+        } else {
+            0
+        };
+        if !matches!((trait_stats.prod_impls, doubles), (0, _) | (1, 0)) {
             continue;
         }
         let name = item_display(program, info.item);
@@ -67,43 +70,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             line: info.line,
             column: info.column,
         });
-        let test_impls = if trait_stats.test_impls == 0 {
-            "no test implements it".to_owned()
-        } else {
-            format!(
-                "only tests implement it ({})",
-                counted(trait_stats.test_impls, "implementation")
-            )
-        };
-        let (message, evidence, fix, legit_if) = if trait_stats.prod_impls == 0 {
-            (
-                format!("trait `{name}` has no production implementations"),
-                format!("no production type implements `{name}`; {test_impls}"),
-                if trait_stats.test_impls == 0 {
-                    format!("delete `{name}`, or implement it in production code")
-                } else {
-                    format!(
-                        "delete `{name}` with its test implementations, or implement it in production code"
-                    )
-                },
-                legit(
-                    Lint::SingleImplTrait,
-                    "implementations live outside this workspace, such as in a plugin crate that korsai does not check",
-                ),
-            )
-        } else {
-            (
-                format!("trait `{name}` has only 1 implementation and no test doubles"),
-                format!("one production type implements `{name}`, and {test_impls}"),
-                format!(
-                    "use the implementing type directly, move the methods of `{name}` into its inherent `impl`, and delete the trait"
-                ),
-                legit(
-                    Lint::SingleImplTrait,
-                    "a second implementation is planned soon, or the trait marks a boundary that other crates or a test double will fill",
-                ),
-            )
-        };
+        let (message, evidence, fix, legit_if) = advice(&name, trait_stats);
         diagnostics.push(Diagnostic {
             lint: Lint::SingleImplTrait,
             key: name,
@@ -115,4 +82,59 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         });
     }
     diagnostics
+}
+
+fn advice(name: &str, trait_stats: ImplStats) -> (String, String, String, String) {
+    let test_impls = if trait_stats.test_impls == 0 {
+        "no test implements it".to_owned()
+    } else {
+        format!(
+            "only tests implement it ({})",
+            counted(trait_stats.test_impls, "implementation")
+        )
+    };
+    let (message, evidence, fix, legit_if) = if trait_stats.prod_impls == 0 {
+        (
+            format!("trait `{name}` has no production implementations"),
+            format!("no production type implements `{name}`; {test_impls}"),
+            if trait_stats.test_impls == 0 {
+                format!("delete `{name}`, or implement it in production code")
+            } else {
+                format!(
+                    "delete `{name}` with its test implementations, or implement it in production code"
+                )
+            },
+            legit(
+                Lint::SingleImplTrait,
+                "implementations live outside this workspace, such as in a plugin crate that korsai does not check",
+            ),
+        )
+    } else if trait_stats.test_impls == 0 {
+        (
+            format!("trait `{name}` has only 1 implementation and no test doubles"),
+            format!("one production type implements `{name}`, and {test_impls}"),
+            format!(
+                "use the implementing type directly, move the methods of `{name}` into its inherent `impl`, and delete the trait"
+            ),
+            legit(
+                Lint::SingleImplTrait,
+                "a second implementation is planned soon, or the trait marks a boundary that other crates or a test double will fill",
+            ),
+        )
+    } else {
+        (
+            format!(
+                "trait `{name}` has only 1 production implementation; its test doubles do not count (`count_test_impls = false`)"
+            ),
+            format!("one production type implements `{name}`, and {test_impls}"),
+            format!(
+                "use the implementing type directly and test it as it is, move the methods of `{name}` into its inherent `impl`, and delete the trait"
+            ),
+            legit(
+                Lint::SingleImplTrait,
+                "production code needs the polymorphism, or the test doubles are the point of the trait; then keep it, or set `count_test_impls = true`",
+            ),
+        )
+    };
+    (message, evidence, fix, legit_if)
 }

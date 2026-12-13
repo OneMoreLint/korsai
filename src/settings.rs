@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::config::Configuration;
 use crate::diagnostic::{Error, Lint};
@@ -23,7 +24,7 @@ struct File {
     #[serde(default)]
     exclude_paths: Vec<String>,
     #[serde(default)]
-    rules: BTreeMap<String, RuleTable>,
+    rules: BTreeMap<String, toml::Table>,
 }
 
 #[derive(Deserialize)]
@@ -42,11 +43,31 @@ impl Names {
     }
 }
 
+/// Options of the rules that have any, read from their `[rules.<name>]` table.
+#[derive(Debug, Default)]
+pub struct RuleOptions {
+    pub single_impl_trait: SingleImplTraitOptions,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SingleImplTraitOptions {
+    /// A test double counts as a second implementation that justifies the trait.
+    pub count_test_impls: bool,
+}
+
+impl Default for SingleImplTraitOptions {
+    fn default() -> Self {
+        SingleImplTraitOptions {
+            count_test_impls: true,
+        }
+    }
+}
+
+/// The keys of a `[rules.<name>]` table for a rule without options.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RuleTable {
-    enabled: bool,
-}
+struct NoOptions {}
 
 /// What to run and what to drop, resolved from the command line and korsai.toml.
 pub struct Settings {
@@ -54,6 +75,7 @@ pub struct Settings {
     /// relative to it.
     pub workspace: PathBuf,
     selected: BTreeSet<Lint>,
+    options: RuleOptions,
     exclude_paths: Vec<String>,
 }
 
@@ -79,11 +101,13 @@ impl Settings {
                 )));
             }
         };
-        let selected =
-            select(configuration, &file).map_err(|error| format!("{}: {error}", path.display()))?;
+        let in_file = |error: Error| Error::new(format!("{}: {error}", path.display()));
+        let (switches, options) = rule_tables(&file.rules).map_err(in_file)?;
+        let selected = select(configuration, &file, &switches).map_err(in_file)?;
         Ok(Settings {
             workspace,
             selected,
+            options,
             exclude_paths: file.exclude_paths,
         })
     }
@@ -94,6 +118,11 @@ impl Settings {
     }
 
     #[must_use]
+    pub fn options(&self) -> &RuleOptions {
+        &self.options
+    }
+
+    #[must_use]
     pub fn excluded(&self, file: &str) -> bool {
         self.exclude_paths
             .iter()
@@ -101,7 +130,41 @@ impl Settings {
     }
 }
 
-fn select(configuration: &Configuration, file: &File) -> Result<BTreeSet<Lint>, Error> {
+/// Reads each `[rules.<name>]` table: its `enabled` switch, and the options of that rule.
+fn rule_tables(
+    tables: &BTreeMap<String, toml::Table>,
+) -> Result<(Vec<(Lint, bool)>, RuleOptions), Error> {
+    let mut switches = Vec::new();
+    let mut options = RuleOptions::default();
+    for (name, table) in tables {
+        let in_table = |error: String| Error::new(format!("[rules.{name}]: {error}"));
+        let lint = parse_rule(name).map_err(|error| in_table(error.to_string()))?;
+        let mut table = table.clone();
+        if let Some(enabled) = table.remove("enabled") {
+            let enabled = enabled
+                .try_into::<bool>()
+                .map_err(|error| in_table(format!("`enabled`: {}", error.message())))?;
+            switches.push((lint, enabled));
+        }
+        match lint {
+            Lint::SingleImplTrait => options.single_impl_trait = typed(table).map_err(in_table)?,
+            _ => typed::<NoOptions>(table).map(|_| ()).map_err(in_table)?,
+        }
+    }
+    Ok((switches, options))
+}
+
+fn typed<T: DeserializeOwned>(table: toml::Table) -> Result<T, String> {
+    table
+        .try_into()
+        .map_err(|error: toml::de::Error| error.message().to_owned())
+}
+
+fn select(
+    configuration: &Configuration,
+    file: &File,
+    switches: &[(Lint, bool)],
+) -> Result<BTreeSet<Lint>, Error> {
     if !configuration.only.is_empty() {
         return Ok(configuration
             .only
@@ -126,10 +189,8 @@ fn select(configuration: &Configuration, file: &File) -> Result<BTreeSet<Lint>, 
         }
         (None, None) => RULES.iter().map(|rule| rule.lint).collect(),
     };
-    for (name, table) in &file.rules {
-        let lint =
-            parse_rule(name).map_err(|error| Error::new(format!("[rules.{name}]: {error}")))?;
-        if table.enabled {
+    for &(lint, enabled) in switches {
+        if enabled {
             selected.insert(lint);
         } else {
             selected.remove(&lint);
