@@ -30,6 +30,7 @@ pub fn merge(
         (a.rank, a.is_test_harness, &a.package, &a.target_src)
             .cmp(&(b.rank, b.is_test_harness, &b.package, &b.target_src))
     });
+    fold_targets(&mut crates);
 
     let mut program = Program::default();
     let file_ids = merge_modules_and_files(&crates, &mut program);
@@ -52,6 +53,151 @@ pub fn merge(
         .clock_uses
         .sort_by(|a, b| (a.file, a.line, a.call).cmp(&(b.file, b.line, b.call)));
     program
+}
+
+/// Where an item is defined: file and line.
+type Defined = (Option<String>, u32);
+
+/// The `bin:<name>`-style segment a non-library target's facts start with, read off its root
+/// module (the driver records the crate root first).
+fn target_segment(krate: &CrateFacts) -> Option<&str> {
+    match krate.modules.first().map(|root| root.path.as_slice()) {
+        Some([segment]) if segment.contains(':') => Some(segment),
+        _ => None,
+    }
+}
+
+/// Folds non-library targets into their package's plain namespace where that is safe.
+///
+/// The driver keys a non-library target's own items under a leading segment (`bin:tool`), so
+/// a binary's `mod util` never merges with the library's `mod util`. Most targets do not need
+/// it: a lone binary, an integration test, or a target sharing a file with the library through
+/// `#[path]`/`include!` defines nothing that disagrees with the package. A target is folded
+/// (segment dropped from all its keys and paths) when every item it defines is either unknown to
+/// the package so far or already defined at the same file and line, i.e. is the same definition. Targets
+/// are visited in crate order (library first), and all passes of one target (normal and
+/// `--test`) are decided together so they keep agreeing on keys.
+fn fold_targets(crates: &mut [CrateFacts]) {
+    // Several definitions can share a key (split `impl Foo` blocks), so a key maps to every place
+    // it is defined at.
+    let mut namespace: HashMap<(String, CanonicalKey), HashSet<Defined>> = HashMap::new();
+    let mut targets: Vec<(String, String)> = Vec::new();
+    for krate in crates.iter() {
+        match target_segment(krate) {
+            None => {
+                for item in &krate.items {
+                    namespace
+                        .entry((krate.package.clone(), item.key.clone()))
+                        .or_default()
+                        .insert((item.file.clone(), item.line));
+                }
+            }
+            Some(segment) => {
+                let target = (krate.package.clone(), segment.to_owned());
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+        }
+    }
+    let mut folded: HashSet<(String, String)> = HashSet::new();
+    for (package, segment) in targets {
+        let items: Vec<(CanonicalKey, Defined)> = crates
+            .iter()
+            .filter(|k| k.package == package && target_segment(k) == Some(segment.as_str()))
+            .flat_map(|k| &k.items)
+            .map(|item| {
+                let mut key = item.key.clone();
+                unsegment_key(&mut key, &package, &segment);
+                (key, (item.file.clone(), item.line))
+            })
+            .collect();
+        let agrees = items.iter().all(|(key, at)| {
+            namespace
+                .get(&(package.clone(), key.clone()))
+                .is_none_or(|known| known.contains(at))
+        });
+        if agrees {
+            for (key, at) in items {
+                namespace.entry((package.clone(), key)).or_default().insert(at);
+            }
+            folded.insert((package, segment));
+        }
+    }
+    for krate in crates.iter_mut() {
+        let Some(segment) = target_segment(krate).map(str::to_owned) else {
+            continue;
+        };
+        if folded.contains(&(krate.package.clone(), segment.clone())) {
+            unsegment_crate(krate, &segment);
+        }
+    }
+}
+
+fn unsegment_path(path: &mut Vec<String>, segment: &str) {
+    if path.first().is_some_and(|first| first == segment) {
+        path.remove(0);
+    }
+}
+
+fn unsegment_key(key: &mut CanonicalKey, package: &str, segment: &str) {
+    if key.package == package {
+        unsegment_path(&mut key.module, segment);
+    }
+}
+
+fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
+    let package = krate.package.clone();
+    let key = |key: &mut CanonicalKey| unsegment_key(key, &package, segment);
+    let keys = |list: &mut Vec<CanonicalKey>| list.iter_mut().for_each(key);
+    let path = |path: &mut Vec<String>| unsegment_path(path, segment);
+    for module in &mut krate.modules {
+        path(&mut module.path);
+    }
+    for file in &mut krate.files {
+        path(&mut file.module);
+    }
+    for item in &mut krate.items {
+        key(&mut item.key);
+        path(&mut item.owner);
+        item.parent.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.references {
+        path(&mut raw.from);
+        raw.holder.iter_mut().for_each(key);
+        key(&mut raw.item);
+    }
+    for raw in &mut krate.forwarders {
+        key(&mut raw.item);
+        key(&mut raw.target);
+        keys(&mut raw.fields);
+    }
+    for raw in &mut krate.accessors {
+        key(&mut raw.item);
+        keys(&mut raw.lent);
+        keys(&mut raw.copied);
+        keys(&mut raw.stored);
+    }
+    for raw in &mut krate.clocks {
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.swallowed_errors {
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.blocking_calls {
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.traits {
+        key(&mut raw.key);
+    }
+    for raw in &mut krate.trait_impls {
+        key(&mut raw.impl_key);
+        key(&mut raw.trait_key);
+    }
+    keys(&mut krate.derive_used);
 }
 
 fn merge_modules_and_files(crates: &[CrateFacts], program: &mut Program) -> HashMap<String, FileId> {

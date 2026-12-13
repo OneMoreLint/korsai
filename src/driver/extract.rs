@@ -34,7 +34,7 @@ pub fn extract(
     target: &TargetInfo,
     is_test_harness: bool,
 ) -> CrateFacts {
-    let keys = KeyBuilder::new(tcx, plan, &target.package);
+    let keys = KeyBuilder::new(tcx, plan, target);
     let ws_root = Path::new(&plan.workspace_root);
     let current_manifest_dir = plan
         .packages
@@ -88,7 +88,7 @@ pub fn extract(
         elapsed_holders: HashSet::new(),
         unix_epoch_holders: HashSet::new(),
         context: WalkContext {
-            module: Vec::new(),
+            module: keys.root_path(),
             holder: None,
             test: target.role != Role::Normal,
             in_async: false,
@@ -152,7 +152,7 @@ fn collect_modules(
     let root_path = Path::new(&target.src_path);
     let (root_lines, root_generated) = file_stats(root_path);
     facts.modules.push(RawModule {
-        path: Vec::new(),
+        path: keys.root_path(),
         file: root_rel,
         lines: root_lines,
         generated: root_generated,

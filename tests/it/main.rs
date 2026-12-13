@@ -889,6 +889,40 @@ mod tests {
 }
 
 #[test]
+fn ident_non_lib_targets_keep_their_own_modules() {
+    // `src/bin/tool/{net,util}.rs` must not merge with the library's `src/{net,util}.rs`: no
+    // module cycle across them, and each `lib_dead` is its own item. The library compiled with
+    // `--test` still unifies with the normal library (`only_tested` is only test-referenced).
+    // `src/main.rs` and the library both compile `src/shared.rs`: one item, plain name.
+    // References written by `common::log_event!` keep `common::telemetry::emit` alive.
+    check(&[case(
+        "ident_targets",
+        None,
+        &[
+            "unwired-code app::bin:tool::util::lib_dead",
+            "unwired-code app::only_tested",
+            "unwired-code app::shared::shared_dead",
+            "unwired-code app::util::lib_dead",
+            "unwired-code common::telemetry::never_emitted",
+        ],
+    )]);
+}
+
+#[test]
+fn ident_impls_keep_generic_arguments_apart() {
+    // `Handler<u8>` and `Handler<u16>` on one type are two implementations; `Codec<u8>` alone is
+    // one; `Wrap<u8>::widen` being used does not keep `Wrap<u16>::widen` alive.
+    check(&[case(
+        "ident_impls",
+        None,
+        &[
+            "single-impl-trait impls::Codec",
+            "unwired-code impls::Wrap<u16>::widen",
+        ],
+    )]);
+}
+
+#[test]
 fn ident_dead_code_suppression_follows_lint_levels() {
     let configuration = Configuration {
         root: workspace("ident_dead_code", None),
@@ -912,4 +946,42 @@ fn ident_dead_code_suppression_follows_lint_levels() {
     .map(|(key, suppressed)| (key.to_owned(), suppressed))
     .collect();
     assert_eq!(found, expected);
+}
+
+fn facts_snapshot(dir: &Path, into: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            facts_snapshot(&path, into);
+        } else if path.extension().is_some_and(|ext| ext == "json") {
+            into.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn ident_facts_are_byte_identical_across_clean_runs() {
+    let root = workspace("ident_targets", None);
+    let analyse = || {
+        let target = root.join("target").join("korsai");
+        let _ = fs::remove_dir_all(&target);
+        let configuration = Configuration {
+            root: root.clone(),
+            ..Configuration::default()
+        };
+        run(&configuration).unwrap();
+        let mut facts = std::collections::BTreeMap::new();
+        facts_snapshot(&target.join("facts"), &mut facts);
+        facts
+    };
+    let first = analyse();
+    let second = analyse();
+    assert!(first.len() > 1, "no facts written: {:?}", first.keys());
+    let differing: Vec<&PathBuf> = first
+        .iter()
+        .filter(|(path, bytes)| second.get(*path) != Some(*bytes))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>());
+    assert!(differing.is_empty(), "facts differ between runs: {differing:?}");
 }
