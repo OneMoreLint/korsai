@@ -1,0 +1,16 @@
+[package]
+name = "stub_shapes"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["live"]
+live = []
+metrics = []
+
+[dependencies]
+serde_json = "1"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[workspace]

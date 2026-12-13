@@ -1816,3 +1816,83 @@ fn error_source_erasure_reports_err_branches_methods_and_foreign_constructors() 
         "`erasure_arms::method_result` turns the `AtPath` from `read_at` into text with `anyhow::anyhow!`, dropping its `source()` chain"
     );
 }
+
+#[test]
+fn detached_fallible_task_follows_bound_moved_and_collected_handles() {
+    let found = reports(workspace("task_handles", None), "detached-fallible-task");
+    let sites: std::collections::BTreeMap<(&str, u32, u32), &str> = found
+        .iter()
+        .map(|diagnostic| {
+            let location = diagnostic.location.as_ref().unwrap();
+            let how = diagnostic
+                .message
+                .split_once(": its handle is ")
+                .and_then(|(_, rest)| rest.strip_suffix(", so the error is never seen"))
+                .unwrap();
+            ((diagnostic.key.as_str(), location.line, location.column), how)
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        std::collections::BTreeMap::from([
+            (("task_handles::named_unused", 27, 18), "bound to `handle`, which is never used"),
+            (
+                ("task_handles::named_dropped_later", 31, 18),
+                "bound to `handle`, then passed to `drop`"
+            ),
+            (
+                ("task_handles::only_checked", 37, 18),
+                "bound to `handle`, which is only used by `.is_finished()`"
+            ),
+            (
+                ("task_handles::pushed_never_joined", 46, 20),
+                "pushed into `tasks`, which is only used by `.push()` and `.len()`"
+            ),
+            (
+                ("task_handles::collected_never_joined", 52, 41),
+                "collected and bound to `tasks`, which is only used by `.len()`"
+            ),
+            (
+                ("task_handles::moved_then_dropped", 57, 18),
+                "bound to `handle`, then bound to `moved`, then passed to `drop`"
+            ),
+            (("task_handles::tuple_pattern", 63, 23), "bound to `first`, which is never used"),
+            (("task_handles::tuple_pattern", 63, 47), "discarded by a `_` pattern"),
+            (("task_handles::shadowed", 67, 18), "bound to `handle`, which is never used"),
+        ])
+    );
+}
+
+#[test]
+fn fake_implementation_matches_marker_words_log_macros_empty_values_and_platform_cfgs() {
+    let found = reports(workspace("stub_shapes", None), "fake-implementation");
+    let returns: std::collections::BTreeMap<&str, &str> = found
+        .iter()
+        .map(|diagnostic| {
+            let returns = diagnostic.message.split_once("always returns ").unwrap().1;
+            (diagnostic.key.as_str(), returns)
+        })
+        .collect();
+    assert_eq!(
+        returns,
+        std::collections::BTreeMap::from([
+            ("stub_shapes::Feed::details", "`Value::Null`"),
+            ("stub_shapes::Feed::is_banned", "`Ok(false)`"),
+            ("stub_shapes::Feed::names", "`Ok(HashMap::new())`"),
+            ("stub_shapes::Feed::notify", "`Ok(())`"),
+            ("stub_shapes::Feed::price", "`Ok(0.0)`"),
+            ("stub_shapes::Feed::quote", "`Some(Quote::default())`"),
+            ("stub_shapes::Feed::settle", "`Ok(())`"),
+            ("stub_shapes::Feed::status", "`Ok(json!({}))`"),
+            ("stub_shapes::Feed::watched", "`BTreeSet::new()`"),
+        ])
+    );
+    assert_eq!(
+        report(&found, "stub_shapes::Feed::names").notes,
+        ["its comment calls it a placeholder: \"todo: batch lookup\""]
+    );
+    assert_eq!(
+        report(&found, "stub_shapes::Feed::details").notes,
+        ["its comment calls it a placeholder: \"In production this would call the explorer API.\""]
+    );
+}
