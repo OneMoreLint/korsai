@@ -742,14 +742,12 @@ impl<'tcx> Finder<'_, 'tcx> {
         else {
             return;
         };
-        let (end_line, end_column) = span_end(self.tcx, swallow.site.span);
         let body_owner = self.tcx.hir_enclosing_body_owner(swallow.site.hir_id);
         self.facts.log_swallows.push(RawLogSwallow {
             file,
             line,
             column,
-            end_line,
-            end_column,
+            end: span_end(self.tcx, swallow.site.span),
             module: self.keys.module_path(owner.to_def_id()),
             holder: self.keys.holder(owner.to_def_id()),
             shape: swallow.shape.to_owned(),
@@ -984,14 +982,12 @@ impl<'tcx> Finder<'_, 'tcx> {
         let (Some(file), line, column) = span_location(tcx, self.ws_root, conversion.site) else {
             return;
         };
-        let (end_line, end_column) = span_end(tcx, conversion.site);
         let owner = owner.to_def_id();
         self.facts.source_erasures.push(RawSourceErasure {
             file,
             line,
             column,
-            end_line,
-            end_column,
+            end: span_end(tcx, conversion.site),
             module: self.keys.module_path(owner),
             holder: self.keys.holder(owner),
             error: types::path_text(tcx, source),

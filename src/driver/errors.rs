@@ -375,37 +375,33 @@ pub fn is_ignored_err_type<'tcx>(tcx: TyCtxt<'tcx>, err_ty: Ty<'tcx>) -> bool {
     }
 }
 
-/// A discarded error: what kind of discard it is (`let _ = <Result>`, for when the source is
-/// not at hand) and the error type it drops.
-pub type Discard<'tcx> = (&'static str, Ty<'tcx>);
-
 /// Checks statements for `let _ = result_expr;`, `let _x = result_expr;` with `_x` never used,
-/// `drop(result_expr);` and `result_expr.ok();`.
+/// `drop(result_expr);` and `result_expr.ok();`. Gives the error type discarded.
 pub fn check_stmt<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     stmt: &'tcx Stmt<'tcx>,
-) -> Option<Discard<'tcx>> {
+) -> Option<Ty<'tcx>> {
     if stmt.span.from_expansion() {
         return None;
     }
-    let discard = detect_stmt(tcx, typeck, stmt)?;
-    (!is_deliberate(tcx, typeck, stmt.hir_id, stmt.span)).then_some(discard)
+    let error = detect_stmt(tcx, typeck, stmt)?;
+    (!is_deliberate(tcx, typeck, stmt.hir_id, stmt.span)).then_some(error)
 }
 
 /// Checks expressions for `Result::unwrap_or[_default|_else(|_| ...)]`, silent `Err(_) => {}`
 /// arms, `Err(_) => return Ok(..)`-style success on failure, and `if let Ok(..) = fallible()`
-/// without an `else`.
+/// without an `else`. Gives the error type discarded.
 pub fn check_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
-) -> Option<Discard<'tcx>> {
+) -> Option<Ty<'tcx>> {
     if expr.span.from_expansion() {
         return None;
     }
-    let discard = detect_expr(tcx, typeck, expr)?;
-    (!is_deliberate(tcx, typeck, expr.hir_id, expr.span)).then_some(discard)
+    let error = detect_expr(tcx, typeck, expr)?;
+    (!is_deliberate(tcx, typeck, expr.hir_id, expr.span)).then_some(error)
 }
 
 /// A fallible `Result`'s error type when worth reporting if discarded: not an ignored error
@@ -429,17 +425,17 @@ fn detect_stmt<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     stmt: &'tcx Stmt<'tcx>,
-) -> Option<Discard<'tcx>> {
+) -> Option<Ty<'tcx>> {
     match stmt.kind {
         StmtKind::Let(local) => {
             let error = discarded_result(tcx, typeck, local.init?)?;
             match local.pat.kind {
-                PatKind::Wild => Some(("let _ = <Result>", error)),
+                PatKind::Wild => Some(error),
                 PatKind::Binding(_, binding, ident, None)
                     if ident.as_str().starts_with('_')
                         && !is_used_after(tcx, stmt, binding, ident.as_str()) =>
                 {
-                    Some(("let _x = <Result> (never used)", error))
+                    Some(error)
                 }
                 _ => None,
             }
@@ -447,10 +443,9 @@ fn detect_stmt<'tcx>(
         StmtKind::Semi(expr) => match expr.kind {
             ExprKind::MethodCall(seg, receiver, [], _) if seg.ident.as_str() == "ok" => {
                 discarded_result(tcx, typeck, receiver)
-                    .map(|error| ("Result::ok() discarded", error))
             }
             ExprKind::Call(callee, [arg]) if is_mem_drop(tcx, typeck, callee) => {
-                discarded_result(tcx, typeck, arg).map(|error| ("drop(<Result>)", error))
+                discarded_result(tcx, typeck, arg)
             }
             _ => None,
         },
@@ -462,7 +457,7 @@ pub fn detect_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
-) -> Option<Discard<'tcx>> {
+) -> Option<Ty<'tcx>> {
     match expr.kind {
         ExprKind::MethodCall(seg, receiver, args, _) => {
             let name = seg.ident.as_str();
@@ -480,23 +475,15 @@ pub fn detect_expr<'tcx>(
             {
                 return None;
             }
-            let kind = match name {
-                "unwrap_or_default" => "Result::unwrap_or_default()",
+            let silent = match name {
                 "unwrap_or" => {
-                    if err_ty.is_unit()
-                        && args.first().is_some_and(|arg| is_error_sentinel_expr(arg))
-                    {
-                        return None;
-                    }
-                    "Result::unwrap_or()"
+                    !(err_ty.is_unit()
+                        && args.first().is_some_and(|arg| is_error_sentinel_expr(arg)))
                 }
-                "unwrap_or_else" => {
-                    let arg = args.first()?;
-                    closure_ignores_param(tcx, arg).then_some("Result::unwrap_or_else(|_| ...)")?
-                }
-                _ => return None,
+                "unwrap_or_else" => closure_ignores_param(tcx, args.first()?),
+                _ => true,
             };
-            Some((kind, err_ty))
+            silent.then_some(err_ty)
         }
         ExprKind::Match(scrutinee, arms, MatchSource::Normal) => {
             let err_ty = result_err_ty(tcx, typeck.expr_ty_adjusted(scrutinee))?;
@@ -504,8 +491,8 @@ pub fn detect_expr<'tcx>(
                 return None;
             }
             arms.iter()
-                .find_map(|arm| silent_err_arm(tcx, arm))
-                .map(|kind| (kind, err_ty))
+                .any(|arm| silent_err_arm(tcx, arm).is_some())
+                .then_some(err_ty)
         }
         ExprKind::If(cond, _, None) => {
             let ExprKind::Let(let_expr) = cond.kind else {
@@ -521,8 +508,7 @@ pub fn detect_expr<'tcx>(
                 return None;
             }
             let err_ty = discarded_result(tcx, typeck, let_expr.init)?;
-            is_io_or_parse_error(tcx, err_ty)
-                .then_some(("if let Ok(..) = <Result> without else", err_ty))
+            is_io_or_parse_error(tcx, err_ty).then_some(err_ty)
         }
         _ => None,
     }

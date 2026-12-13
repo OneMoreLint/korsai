@@ -17,8 +17,7 @@ pub struct Site {
     pub line: u32,
     pub column: u32,
     /// The last line and the column after the last character.
-    pub end_line: u32,
-    pub end_column: u32,
+    pub end: (u32, u32),
 }
 
 /// Turns spans into workspace locations, and records the workspace files that facts point into
@@ -92,8 +91,7 @@ impl<'tcx> Sites<'tcx> {
             file: rel,
             line: one_based(loc.line),
             column: one_based(loc.col_display + 1),
-            end_line: one_based(end.line),
-            end_column: one_based(end.col_display + 1),
+            end: (one_based(end.line), one_based(end.col_display + 1)),
         })
     }
 

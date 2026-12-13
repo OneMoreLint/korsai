@@ -1,11 +1,12 @@
 //! Errors the code discards without a trace (judged by `errors::check_stmt`/`check_expr`).
 
 use rustc_hir::{self as hir, Expr, ExprKind, MatchSource, StmtKind};
+use rustc_middle::ty::Ty;
 use rustc_span::Span;
 
 use korsai::wire::{CrateFacts, RawSwallowedError};
 
-use crate::errors::{self, Discard};
+use crate::errors;
 use crate::files::one_line;
 use crate::types;
 use crate::walk::{Collector, Cx};
@@ -30,13 +31,7 @@ impl SwallowedErrors {
     }
 
     /// A discard reported at `at` (underlined from there to its end) that reads as `code`.
-    fn record<'tcx>(
-        &mut self,
-        cx: &mut Cx<'_, 'tcx>,
-        at: Span,
-        code: Span,
-        (kind, error): Discard<'tcx>,
-    ) {
+    fn record<'tcx>(&mut self, cx: &mut Cx<'_, 'tcx>, at: Span, code: Span, error: Ty<'tcx>) {
         let Some(site) = cx.position(at) else {
             return;
         };
@@ -44,11 +39,11 @@ impl SwallowedErrors {
             file: site.file,
             line: site.line,
             column: site.column,
-            end_line: site.end_line,
-            end_column: site.end_column,
+            end: site.end,
             module: cx.scope.module(),
             holder: cx.scope.holder(),
-            code: one_line(cx.tcx, code, QUOTED).unwrap_or_else(|| kind.to_owned()),
+            // The discard is in a file of this crate, written by hand: its source is at hand.
+            code: one_line(cx.tcx, code, QUOTED).unwrap_or_default(),
             error: types::path_text(cx.tcx, error),
             in_test: cx.scope.test,
         });
@@ -59,7 +54,7 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
     fn stmt(&mut self, cx: &mut Cx<'_, 'tcx>, stmt: &'tcx hir::Stmt<'tcx>) {
         if Self::judged(cx, stmt.span)
             && let Some(typeck) = cx.scope.typeck_of(stmt.hir_id)
-            && let Some(discard) = errors::check_stmt(cx.tcx, typeck, stmt)
+            && let Some(error) = errors::check_stmt(cx.tcx, typeck, stmt)
         {
             // `fallible().ok();` is reported at the `.ok()` that discards the error; a `let`
             // reads up to its value, without the `;`.
@@ -79,14 +74,14 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
                 }
                 _ => (stmt.span, stmt.span),
             };
-            self.record(cx, at, code, discard);
+            self.record(cx, at, code, error);
         }
     }
 
     fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
         if Self::judged(cx, expr.span)
             && let Some(typeck) = cx.scope.typeck_of(expr.hir_id)
-            && let Some(discard) = errors::check_expr(cx.tcx, typeck, expr)
+            && let Some(error) = errors::check_expr(cx.tcx, typeck, expr)
         {
             // From the `unwrap_or*` call to its end, the arm that drops the error, or the
             // `if let Ok(..) = fallible()` head.
@@ -111,7 +106,7 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
                 }
                 _ => (expr.span, expr.span),
             };
-            self.record(cx, at, code, discard);
+            self.record(cx, at, code, error);
         }
     }
 

@@ -22,6 +22,7 @@ const TAB_WIDTH: usize = 4;
 /// what it is about; findings without a location come last. Then the notes and a summary.
 /// `color` adds tsuka's ANSI colors; without it the text has no escape codes.
 pub fn text(report: &Report, color: bool) -> String {
+    let palette = Palette::new(color);
     let Palette {
         bold,
         bold_red,
@@ -30,7 +31,7 @@ pub fn text(report: &Report, color: bool) -> String {
         bold_green,
         yellow,
         reset,
-    } = Palette::new(color);
+    } = palette;
     let mut sources = Sources::new(&report.root);
     let mut diagnostics: Vec<&Diagnostic> = report.diagnostics.iter().collect();
     diagnostics.sort_by_key(|&d| {
@@ -108,7 +109,7 @@ pub fn text(report: &Report, color: bool) -> String {
     if !report.notes.is_empty() {
         out.push('\n');
     }
-    let _ = writeln!(out, "{}", summary(report, &Palette::new(color)));
+    let _ = writeln!(out, "{}", summary(report, &palette));
     out
 }
 
@@ -125,26 +126,15 @@ struct Palette {
 
 impl Palette {
     fn new(color: bool) -> Palette {
-        if color {
-            Palette {
-                bold: "\x1b[1m",
-                bold_red: "\x1b[1;31m",
-                bold_yellow: "\x1b[1;33m",
-                bold_cyan: "\x1b[1;36m",
-                bold_green: "\x1b[1;32m",
-                yellow: "\x1b[33m",
-                reset: "\x1b[0m",
-            }
-        } else {
-            Palette {
-                bold: "",
-                bold_red: "",
-                bold_yellow: "",
-                bold_cyan: "",
-                bold_green: "",
-                yellow: "",
-                reset: "",
-            }
+        let on = |code: &'static str| if color { code } else { "" };
+        Palette {
+            bold: on("\x1b[1m"),
+            bold_red: on("\x1b[1;31m"),
+            bold_yellow: on("\x1b[1;33m"),
+            bold_cyan: on("\x1b[1;36m"),
+            bold_green: on("\x1b[1;32m"),
+            yellow: on("\x1b[33m"),
+            reset: on("\x1b[0m"),
         }
     }
 }

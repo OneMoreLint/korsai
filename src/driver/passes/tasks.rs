@@ -38,13 +38,11 @@ pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Ve
             let (Some(file), line, column) = span_location(tcx, ws_root, site.span) else {
                 continue;
             };
-            let (end_line, end_column) = span_end(tcx, site.span);
             found.push(RawDetachedTask {
                 file,
                 line,
                 column,
-                end_line,
-                end_column,
+                end: span_end(tcx, site.span),
                 module: keys.module_path(owner.to_def_id()),
                 holder: keys.holder(owner.to_def_id()),
                 spawner: site.spawner,
