@@ -169,7 +169,8 @@ pub(super) fn find_driver() -> Result<PathBuf, String> {
         "korsai-driver"
     };
     if let Ok(exe) = std::env::current_exe() {
-        let resolved = fs::canonicalize(&exe).unwrap_or(exe);
+        // Fine if it fails: the unresolved path is still where the executable runs from.
+        let resolved = crate::wire::canonicalize(&exe).unwrap_or(exe);
         for dir in resolved.ancestors().skip(1).take(6) {
             let candidate = dir.join(name);
             if candidate.is_file() {
@@ -214,7 +215,8 @@ pub(super) fn resolve_sysroot() -> Result<PathBuf, String> {
 
 fn bundled_sysroot() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let resolved = fs::canonicalize(&exe).unwrap_or(exe);
+    // Fine if it fails: the unresolved path is still where the executable runs from.
+    let resolved = crate::wire::canonicalize(&exe).unwrap_or(exe);
     let prefix = resolved.parent()?.parent()?;
     is_valid_sysroot(prefix).then(|| prefix.to_path_buf())
 }

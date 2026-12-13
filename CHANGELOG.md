@@ -13,6 +13,7 @@ All notable changes to `korsai` are documented here. The format follows
 - `impl-away-from-type` (`architecture`): an inherent `impl` block written in a module other than the module of its type, and an `impl` of a workspace trait for a workspace type in a module of neither the type nor the trait. Aliases and re-exported paths resolve to the type. Impls from macros, in tests, of traits from outside the workspace and for types of another package are not judged.
 - Rule options in `korsai.toml` under `[rules.<name>]`, checked like every other key. `enabled` is now optional there, so a table can set options without changing the selection. The first option is `single-impl-trait`'s `count_test_impls` (default `true`); `false` counts only production implementations, so a trait with one production implementation and a test double is reported too.
 - `--color auto|always|never` colors text output with tsuka's palette. `auto`, the default, colors only when standard output is a terminal and `NO_COLOR` is unset or empty; plain output is unchanged.
+- Windows x86_64 (MSVC) support and a release bundle, `korsai-<version>-x86_64-pc-windows-msvc.zip`. korsai used to refuse to run on Windows; it now strips the `\\?\` prefix Windows puts on canonical paths, so the driver's paths match the plan's, and puts the sysroot's `bin` on `PATH` for `korsai-driver.exe`, which finds `rustc_driver`'s DLL there. CI runs the tests and a bundle smoke test on Windows.
 
 ### Changed
 

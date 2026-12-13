@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
@@ -130,6 +131,34 @@ pub const WIRE_VERSION: u32 = 4;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
+
+/// `fs::canonicalize` in the form rustc and Cargo print paths: on Windows without the
+/// `\\?\` prefix, so that the plan, the driver and Cargo's messages name a file alike.
+///
+/// # Errors
+///
+/// Fails like `fs::canonicalize` when the path does not exist.
+pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
+    let path = fs::canonicalize(path)?;
+    if cfg!(windows)
+        && let Some(plain) = path.to_str().and_then(without_verbatim_prefix)
+    {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(path)
+}
+
+/// `\\?\C:\dir` as `C:\dir` and `\\?\UNC\server\share` as `\\server\share`; other
+/// verbatim paths (device paths) have no plain form.
+fn without_verbatim_prefix(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    let mut chars = rest.chars();
+    let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':');
+    drive.then(|| rest.to_owned())
+}
 
 /// The facts file of one Cargo unit. The driver reads `out_dir` and
 /// `extra_filename` (without its leading `-`, empty when absent) from rustc's
@@ -603,4 +632,24 @@ pub struct RawLayerType {
     pub newtype: bool,
     /// Implements `Deref` or `DerefMut`.
     pub deref: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbatim_prefixes_come_off_drive_and_share_paths_only() {
+        assert_eq!(
+            without_verbatim_prefix(r"\\?\C:\work\src\lib.rs").as_deref(),
+            Some(r"C:\work\src\lib.rs")
+        );
+        assert_eq!(
+            without_verbatim_prefix(r"\\?\UNC\server\share\src").as_deref(),
+            Some(r"\\server\share\src")
+        );
+        assert_eq!(without_verbatim_prefix(r"\\?\Volume{1234}\src"), None);
+        assert_eq!(without_verbatim_prefix(r"C:\work"), None);
+        assert_eq!(without_verbatim_prefix("/home/work"), None);
+    }
 }

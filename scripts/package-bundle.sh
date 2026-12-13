@@ -6,6 +6,10 @@
 #   lib/rustlib/<host>/lib/{*.rlib,libstd-*,libtest-*}
 #   lib/rustlib/<host>/bin/
 #
+# On Windows (run from Git Bash) the binaries end in .exe, cargo-korsai.exe is a copy,
+# the compiler DLLs sit in bin/ next to korsai-driver.exe (Windows has no rpath and
+# looks for DLLs next to the executable), and the archive is a .zip.
+#
 # Usage:
 #   scripts/package-bundle.sh [output_dir] [version_tag]
 #
@@ -24,9 +28,23 @@ SYSROOT="$(rustc --print sysroot)"
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
+WINDOWS=0
+EXE=""
+ARCHIVE_EXT="tar.gz"
+# Paths for this shell's own tools; rustc prints C:\... on Windows.
+SYSROOT_DIR="$SYSROOT"
+case "$HOST" in
+  *-windows-*)
+    WINDOWS=1
+    EXE=".exe"
+    ARCHIVE_EXT="zip"
+    SYSROOT_DIR="$(cygpath -u "$SYSROOT")"
+    ;;
+esac
+
 BUNDLE_NAME="korsai-${VERSION}-${HOST}"
 STAGE_DIR="$OUT_DIR/$BUNDLE_NAME"
-ARCHIVE="$OUT_DIR/${BUNDLE_NAME}.tar.gz"
+ARCHIVE="$OUT_DIR/${BUNDLE_NAME}.${ARCHIVE_EXT}"
 
 echo "Building korsai (${VERSION}) for ${HOST} with portable rpath..."
 # rustc-dev ships compiler sources, so panic locations inlined from rustc crates would
@@ -43,29 +61,37 @@ mkdir -p \
   "$STAGE_DIR/lib/rustlib/$HOST/lib"
 
 # 1. korsai binaries + matching rustc & cargo
-cp "$TARGET_DIR/release/korsai" "$STAGE_DIR/bin/korsai"
-cp "$TARGET_DIR/release/korsai-driver" "$STAGE_DIR/bin/korsai-driver"
+cp "$TARGET_DIR/release/korsai$EXE" "$STAGE_DIR/bin/korsai$EXE"
+cp "$TARGET_DIR/release/korsai-driver$EXE" "$STAGE_DIR/bin/korsai-driver$EXE"
 # Cargo runs `cargo-korsai korsai <args>` for `cargo korsai`; korsai skips that argument
 # and finds its driver through the canonicalized executable path, so a symlink suffices.
-ln -s korsai "$STAGE_DIR/bin/cargo-korsai"
-cp "$SYSROOT/bin/rustc" "$STAGE_DIR/bin/rustc"
-if [ -f "$SYSROOT/bin/cargo" ]; then
-  cp "$SYSROOT/bin/cargo" "$STAGE_DIR/bin/cargo"
+# Windows gets the cargo-korsai binary itself.
+if [ "$WINDOWS" -eq 1 ]; then
+  cp "$TARGET_DIR/release/cargo-korsai.exe" "$STAGE_DIR/bin/cargo-korsai.exe"
+else
+  ln -s korsai "$STAGE_DIR/bin/cargo-korsai"
+fi
+cp "$SYSROOT_DIR/bin/rustc$EXE" "$STAGE_DIR/bin/rustc$EXE"
+if [ -f "$SYSROOT_DIR/bin/cargo$EXE" ]; then
+  cp "$SYSROOT_DIR/bin/cargo$EXE" "$STAGE_DIR/bin/cargo$EXE"
 fi
 
 # 2. Core compiler shared libraries needed at runtime by korsai-driver and rustc
 shopt -s nullglob
 for lib in \
-  "$SYSROOT"/lib/libLLVM*.dylib \
-  "$SYSROOT"/lib/libLLVM*.so* \
-  "$SYSROOT"/lib/librustc_driver*.dylib \
-  "$SYSROOT"/lib/librustc_driver*.so*; do
+  "$SYSROOT_DIR"/lib/libLLVM*.dylib \
+  "$SYSROOT_DIR"/lib/libLLVM*.so* \
+  "$SYSROOT_DIR"/lib/librustc_driver*.dylib \
+  "$SYSROOT_DIR"/lib/librustc_driver*.so*; do
   cp -a "$lib" "$STAGE_DIR/lib/"
+done
+for dll in "$SYSROOT_DIR"/bin/*.dll; do
+  cp -a "$dll" "$STAGE_DIR/bin/"
 done
 
 # 3. Standard library rlibs (plus their paired split .rmeta files) and runtime dylibs,
 #    skipping the ~250 MB of rustc-dev compiler-internal .rmeta files.
-TARGET_LIB="$SYSROOT/lib/rustlib/$HOST/lib"
+TARGET_LIB="$SYSROOT_DIR/lib/rustlib/$HOST/lib"
 for f in "$TARGET_LIB"/*.rlib; do
   cp -a "$f" "$STAGE_DIR/lib/rustlib/$HOST/lib/"
   rmeta="${f%.rlib}.rmeta"
@@ -77,13 +103,15 @@ for f in \
   "$TARGET_LIB"/libstd-*.dylib \
   "$TARGET_LIB"/libstd-*.so \
   "$TARGET_LIB"/libtest-*.dylib \
-  "$TARGET_LIB"/libtest-*.so; do
+  "$TARGET_LIB"/libtest-*.so \
+  "$TARGET_LIB"/std-*.dll \
+  "$TARGET_LIB"/test-*.dll; do
   cp -a "$f" "$STAGE_DIR/lib/rustlib/$HOST/lib/"
 done
 
 # 4. Internal linker / helper tools (rust-lld, gcc-ld) used for build scripts & proc-macros
-if [ -d "$SYSROOT/lib/rustlib/$HOST/bin" ]; then
-  cp -a "$SYSROOT/lib/rustlib/$HOST/bin" "$STAGE_DIR/lib/rustlib/$HOST/bin"
+if [ -d "$SYSROOT_DIR/lib/rustlib/$HOST/bin" ]; then
+  cp -a "$SYSROOT_DIR/lib/rustlib/$HOST/bin" "$STAGE_DIR/lib/rustlib/$HOST/bin"
 fi
 shopt -u nullglob
 
@@ -99,7 +127,7 @@ rpaths() {
 }
 
 leaks=0
-for bin in "$STAGE_DIR/bin/korsai" "$STAGE_DIR/bin/korsai-driver"; do
+for bin in "$STAGE_DIR/bin/korsai$EXE" "$STAGE_DIR/bin/korsai-driver$EXE"; do
   if LC_ALL=C grep -aqF "$SYSROOT" "$bin"; then
     echo "error: ${bin#"$OUT_DIR"/} embeds the build sysroot path $SYSROOT" >&2
     leaks=1
@@ -122,7 +150,7 @@ while IFS= read -r -d '' file; do
     echo "error: ${file#"$OUT_DIR"/} has a host-specific rpath: $rpath" >&2
     leaks=1
   done < <(rpaths "$file")
-done < <(find "$STAGE_DIR/bin" "$STAGE_DIR/lib" -type f -print0)
+done < <([ "$WINDOWS" -eq 1 ] || find "$STAGE_DIR/bin" "$STAGE_DIR/lib" -type f -print0)
 if [ "$leaks" -ne 0 ]; then
   echo "error: bundle leaks host build paths; was KORSAI_PORTABLE_RPATH=1 honored?" >&2
   exit 1
@@ -131,12 +159,16 @@ echo "Host path check: no build sysroot or absolute rpath in the bundle."
 
 # 6. Pack the archive
 mkdir -p "$OUT_DIR"
-tar -C "$OUT_DIR" -czf "$ARCHIVE" "$BUNDLE_NAME"
+if [ "$WINDOWS" -eq 1 ]; then
+  (cd "$OUT_DIR" && 7z a -tzip -bd "${BUNDLE_NAME}.zip" "$BUNDLE_NAME" >/dev/null)
+else
+  tar -C "$OUT_DIR" -czf "$ARCHIVE" "$BUNDLE_NAME"
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$OUT_DIR" && sha256sum "${BUNDLE_NAME}.tar.gz" > "${BUNDLE_NAME}.tar.gz.sha256")
+  (cd "$OUT_DIR" && sha256sum "${BUNDLE_NAME}.${ARCHIVE_EXT}" > "${BUNDLE_NAME}.${ARCHIVE_EXT}.sha256")
 else
-  (cd "$OUT_DIR" && shasum -a 256 "${BUNDLE_NAME}.tar.gz" > "${BUNDLE_NAME}.tar.gz.sha256")
+  (cd "$OUT_DIR" && shasum -a 256 "${BUNDLE_NAME}.${ARCHIVE_EXT}" > "${BUNDLE_NAME}.${ARCHIVE_EXT}.sha256")
 fi
 
 echo "Bundle size: $(du -sh "$STAGE_DIR" | awk '{print $1}') unpacked, $(du -h "$ARCHIVE" | awk '{print $1}') compressed"
