@@ -179,7 +179,14 @@ workspace. Code in tests, under `#[cfg(debug_assertions)]`, in
 `debug_assert!` and in `if cfg!(debug_assertions)` is out of scope, and so
 is a panic in a `const` context, which stops the build instead.
 
-There is one finding for each function with a panic and each file.
+There is one finding for each function with a panic and each file. A panic
+that the body of a workspace `macro_rules!` writes is the exception: it gets
+one finding at the macro body, keyed by the crate and the name of the macro
+(`dep::must!`), when the public API reaches any function that calls the
+macro. The finding counts these functions, and the generated files among
+them count too. A `korsai-ignore` comment above the line in the macro body
+silences it. A panic in code that the caller passes to the macro
+(`must!(value.unwrap())`) stays with the caller.
 
 ## Example
 

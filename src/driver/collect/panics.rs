@@ -2,7 +2,7 @@ use rustc_hir::def_id::DefId;
 use rustc_hir::{Expr, ExprKind};
 use rustc_span::Span;
 
-use korsai::wire::{CrateFacts, RawDispatch, RawPanicSite, WirePanicKind};
+use korsai::wire::{CrateFacts, RawDispatch, RawMacroBody, RawPanicSite, WirePanicKind};
 
 use crate::panics::bounds::Bounds;
 use crate::panics::{self, Bound};
@@ -22,6 +22,19 @@ impl Panics {
         let Some(site) = cx.position(span) else {
             return;
         };
+        let written_in = panics::written_by_workspace_macro(cx.tcx, span, |def_id| {
+            cx.keys.is_workspace_def(def_id)
+        })
+        .and_then(|(body, name)| {
+            let at = cx.sites.text_position(body)?;
+            Some(RawMacroBody {
+                name,
+                file: at.file,
+                line: at.line,
+                column: at.column,
+                end: at.end,
+            })
+        });
         self.sites.push(RawPanicSite {
             file: site.file,
             line: site.line,
@@ -31,6 +44,7 @@ impl Panics {
             holder: cx.scope.holder(),
             kind,
             call,
+            written_in,
         });
     }
 

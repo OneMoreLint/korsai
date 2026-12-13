@@ -918,15 +918,26 @@ fn merge_panics(
             ) else {
                 continue;
             };
-            if seen_sites.insert((file_id, raw.line, raw.column, holder)) {
+            let (file_id, line, column, end, macro_body) = match &raw.written_in {
+                Some(body) if let Some(&body_file) = file_ids.get(&body.file) => (
+                    body_file,
+                    body.line,
+                    body.column,
+                    body.end,
+                    Some(body.name.clone()),
+                ),
+                _ => (file_id, raw.line, raw.column, raw.end, None),
+            };
+            if seen_sites.insert((file_id, line, column, holder)) {
                 program.panic_sites.push(PanicSite {
                     file: file_id,
-                    line: raw.line,
-                    column: raw.column,
-                    end: raw.end,
+                    line,
+                    column,
+                    end,
                     holder,
                     kind: raw.kind,
                     call: raw.call.clone(),
+                    macro_body,
                 });
             }
         }

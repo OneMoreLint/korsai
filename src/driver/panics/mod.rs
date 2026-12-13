@@ -1017,6 +1017,43 @@ fn binding_search<'tcx>(
     Some(search)
 }
 
+/// The workspace `macro_rules!` whose body writes the code at `span`, and the span of that
+/// code in the body. The macros of `core`, `std` and `alloc` that the body calls are looked
+/// through. `None` for code that the caller of the macro passes to it.
+pub fn written_by_workspace_macro(
+    tcx: TyCtxt<'_>,
+    span: Span,
+    is_workspace: impl Fn(DefId) -> bool,
+) -> Option<(Span, String)> {
+    let source_map = tcx.sess.source_map();
+    let mut at = span;
+    loop {
+        let expn = at.ctxt().outer_expn_data();
+        let def_id = expn.macro_def_id?;
+        if is_workspace(def_id) {
+            let ExpnKind::Macro(MacroKind::Bang, _) = expn.kind else {
+                return None;
+            };
+            let in_body = source_map.lookup_source_file(at.lo()).start_pos
+                == source_map
+                    .lookup_source_file(tcx.def_span(def_id).lo())
+                    .start_pos;
+            return in_body.then(|| {
+                let name = format!(
+                    "{}::{}!",
+                    tcx.crate_name(def_id.krate),
+                    tcx.item_name(def_id)
+                );
+                (at, name)
+            });
+        }
+        if ![sym::core, sym::std, sym::alloc].contains(&tcx.crate_name(def_id.krate)) {
+            return None;
+        }
+        at = expn.call_site;
+    }
+}
+
 /// Code that a macro of a dependency wrote, such as the `unwrap` inside `serde_json::json!` or
 /// the bounds check an attribute macro generates. Code that the user passes to such a macro
 /// keeps the user's span and is not skipped.

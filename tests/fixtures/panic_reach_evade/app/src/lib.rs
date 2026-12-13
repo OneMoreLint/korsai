@@ -329,3 +329,11 @@ pub fn cleared_after_check(mut slot: Option<u8>) -> u8 {
         0
     }
 }
+
+pub fn get_wide(value: Option<u16>) -> u16 {
+    dep::must!(value)
+}
+
+pub fn unwrap_in_must_args(value: Option<Option<u8>>) -> u8 {
+    dep::must!(value.unwrap())
+}

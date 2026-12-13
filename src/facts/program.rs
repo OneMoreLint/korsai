@@ -233,6 +233,8 @@ pub struct PanicSite {
     pub holder: Option<ItemId>,
     pub kind: PanicKind,
     pub call: String,
+    /// The workspace `macro_rules!` whose body the place is in, such as `dep::must!`.
+    pub macro_body: Option<String>,
 }
 
 #[derive(Debug, Clone)]

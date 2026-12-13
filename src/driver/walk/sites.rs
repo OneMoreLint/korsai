@@ -95,6 +95,21 @@ impl<'tcx> Sites<'tcx> {
         })
     }
 
+    /// Where the text of `span` is, also inside the body of a macro, without recording the
+    /// file. `None` outside the workspace.
+    pub fn text_position(&mut self, span: Span) -> Option<Site> {
+        let source_map = self.tcx.sess.source_map();
+        let loc = source_map.lookup_char_pos(span.lo());
+        let end = source_map.lookup_char_pos(span.hi());
+        let abs = self.cached_file_path(&loc.file)?;
+        Some(Site {
+            file: relative_path(&self.ws_root, &abs)?,
+            line: one_based(loc.line),
+            column: one_based(loc.col_display + 1),
+            end: (one_based(end.line), one_based(end.col_display + 1)),
+        })
+    }
+
     /// Where a definition is written, its macro call site for an expansion; the file is
     /// `None` outside the workspace.
     pub fn definition(&self, span: Span) -> (Option<String>, u32, u32) {

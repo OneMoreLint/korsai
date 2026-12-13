@@ -5,8 +5,16 @@ use super::report::{Site, item_display, legit, summarize_sites};
 use super::{Diagnostic, Lint};
 use crate::facts::{FileId, ItemId, ItemKind, PanicKind, PanicSite, Program};
 
+/// What a finding is about: the panics of one function, or those that one workspace
+/// `macro_rules!` writes into every function that calls it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Subject<'p> {
+    Function(ItemId),
+    Macro(&'p str),
+}
+
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut sites: BTreeMap<(ItemId, FileId), Vec<&PanicSite>> = BTreeMap::new();
+    let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
     for site in &program.panic_sites {
         if program
             .file(site.file)
@@ -17,7 +25,11 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         if let Some(holder) = site.holder
             && is_production_fn(program, holder)
         {
-            sites.entry((holder, site.file)).or_default().push(site);
+            let subject = site
+                .macro_body
+                .as_deref()
+                .map_or(Subject::Function(holder), Subject::Macro);
+            sites.entry((subject, site.file)).or_default().push(site);
         }
     }
     if sites.is_empty() {
@@ -26,9 +38,25 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let reached = reach_from_public_api(program);
     sites
         .into_iter()
-        .filter_map(|((holder, file), found)| {
-            let path = path_to(&reached, holder)?;
-            report(program, file, &path, &found)
+        .filter_map(|((subject, file), found)| {
+            let path = found
+                .iter()
+                .filter_map(|site| path_to(&reached, site.holder?))
+                .min_by_key(|path| (path.len(), path.last().copied()))?;
+            let mut found = found;
+            let written_in = match subject {
+                Subject::Function(_) => None,
+                Subject::Macro(name) => {
+                    let mut callers: Vec<ItemId> =
+                        found.iter().filter_map(|site| site.holder).collect();
+                    callers.sort_unstable();
+                    callers.dedup();
+                    found.sort_by_key(|site| (site.line, site.column));
+                    found.dedup_by_key(|site| (site.line, site.column));
+                    Some((name, callers.len()))
+                }
+            };
+            report(program, file, &path, &found, written_in)
         })
         .collect()
 }
@@ -104,6 +132,7 @@ fn report(
     file: FileId,
     path: &[ItemId],
     found: &[&PanicSite],
+    written_in: Option<(&str, usize)>,
 ) -> Option<Diagnostic> {
     let names = path
         .iter()
@@ -122,25 +151,43 @@ fn report(
         })
         .collect();
     let mut summary = summarize_sites(&program.file(file)?.path, sites, "more panic");
-    let message = if names.len() > 1 {
-        summary.notes = std::iter::once(format!("call path: {}", names.join(" -> ")))
-            .chain(summary.notes)
-            .collect();
-        format!(
+    let call_path = format!("call path: {}", names.join(" -> "));
+    let (key, subject, message) = if let Some((name, callers)) = written_in {
+        summary.notes = std::iter::once(call_path).chain(summary.notes).collect();
+        let functions = if callers == 1 {
+            "function"
+        } else {
+            "functions"
+        };
+        let reach = if names.len() > 1 {
+            format!("the public `{root}` reaches the one in `{holder}`")
+        } else {
+            format!("one of them is the public `{root}`")
+        };
+        let message = format!(
+            "`{name}` writes code that can panic ({}) into {callers} {functions}, and {reach}",
+            summary.labels
+        );
+        (name.to_owned(), name.to_owned(), message)
+    } else if names.len() > 1 {
+        summary.notes = std::iter::once(call_path).chain(summary.notes).collect();
+        let message = format!(
             "`{holder}` can panic ({}) and the public `{root}` reaches it",
             summary.labels
-        )
+        );
+        (holder.clone(), holder.clone(), message)
     } else {
-        format!("the public `{root}` can panic: {}", summary.labels)
+        let message = format!("the public `{root}` can panic: {}", summary.labels);
+        (holder.clone(), holder.clone(), message)
     };
     Some(Diagnostic {
         lint: Lint::PanicReachableFromPub,
-        key: holder.clone(),
+        key,
         message,
         location: summary.location,
         evidence: summary.notes,
         fix: format!(
-            "in `{holder}`, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`), or take a type whose values cannot fail the check"
+            "in `{subject}`, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`), or take a type whose values cannot fail the check"
         ),
         legit_if: legit(
             Lint::PanicReachableFromPub,

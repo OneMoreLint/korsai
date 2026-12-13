@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 28;
+pub const WIRE_VERSION: u32 = 29;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -459,6 +459,23 @@ pub struct RawPanicSite {
     pub kind: WirePanicKind,
     /// What panics, as written: `Option::unwrap`, `panic!`, `assert_eq!`, `[]`.
     pub call: String,
+    /// The workspace `macro_rules!` whose body writes the panic, where the site is a call of
+    /// it.
+    #[serde(default)]
+    pub written_in: Option<RawMacroBody>,
+}
+
+/// Where a workspace `macro_rules!` writes a panic in its body.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawMacroBody {
+    /// The crate and the name of the macro with `!`, such as `dep::must!`.
+    pub name: String,
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end: (u32, u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

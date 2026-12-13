@@ -2822,7 +2822,6 @@ fn panic_reachable_from_pub() {
                 "panic-reachable-from-pub app::either_guard",
                 "panic-reachable-from-pub app::either_tail",
                 "panic-reachable-from-pub app::enumerate_longer",
-                "panic-reachable-from-pub app::get",
                 "panic-reachable-from-pub app::grown_between",
                 "panic-reachable-from-pub app::halves",
                 "panic-reachable-from-pub app::huge_seconds",
@@ -2851,8 +2850,10 @@ fn panic_reachable_from_pub() {
                 "panic-reachable-from-pub app::trimmed_other",
                 "panic-reachable-from-pub app::trimmed_start",
                 "panic-reachable-from-pub app::unordered_drain",
+                "panic-reachable-from-pub app::unwrap_in_must_args",
                 "panic-reachable-from-pub app::wide",
                 "panic-reachable-from-pub app::wide_byte",
+                "panic-reachable-from-pub dep::must!",
             ],
         ),
     ]);
