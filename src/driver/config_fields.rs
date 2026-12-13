@@ -69,6 +69,13 @@ pub fn extract(
     facts.config_uses = walker.uses.into_iter().collect();
 }
 
+/// Crates whose deserializing functions read configuration (files, the environment), as
+/// opposed to `serde_json`/`reqwest`, which mostly read protocol messages.
+const CONFIG_CRATES: [&str; 13] = [
+    "config", "confy", "envy", "figment", "json5", "ron", "serde_env", "serde_ini", "serde_yaml",
+    "serde_yml", "toml", "toml_edit", "twelf",
+];
+
 /// The config trait a derive implements, read off the trait's crate and name.
 fn config_trait(tcx: TyCtxt<'_>, trait_did: DefId) -> Option<ConfigSource> {
     let krate = tcx.crate_name(trait_did.krate);
@@ -389,8 +396,13 @@ impl<'tcx> Walker<'_, 'tcx> {
             let Some(output) = bound_use(self.tcx, bound.def_id()) else {
                 continue;
             };
+            let config_crate = CONFIG_CRATES.contains(&self.tcx.crate_name(callee.krate).as_str());
             for owner in workspace_types(self.keys, bound.self_ty()) {
-                self.uses.insert(RawConfigUse { owner, output });
+                self.uses.insert(RawConfigUse {
+                    owner,
+                    output,
+                    config_crate,
+                });
             }
         }
     }

@@ -8,8 +8,16 @@ use crate::facts::Program;
 use crate::wire::{CanonicalKey, ConfigSource};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let loaded = reached(program, false);
-    let written = reached(program, true);
+    let loaded = reached(program, &configs(program));
+    let written = reached(
+        program,
+        &program
+            .config_uses
+            .iter()
+            .filter(|config_use| config_use.output)
+            .map(|config_use| &config_use.owner)
+            .collect(),
+    );
     let mut diagnostics = Vec::new();
     for config in &program.config_fields {
         let raw = &config.raw;
@@ -69,15 +77,41 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics
 }
 
-/// Config types that production code deserializes (or, with `output`, serializes), directly or
-/// as a nested field of one that it does.
-fn reached(program: &Program, output: bool) -> BTreeSet<&CanonicalKey> {
-    let mut reached: BTreeSet<&CanonicalKey> = program
+/// Configuration types that production code loads: clap parsers, types deserialized through
+/// a configuration crate, and deserialized types named like configuration. A `Deserialize`
+/// type read through `serde_json` or an HTTP client is usually a protocol message, whose unread
+/// fields document the format rather than offer a setting.
+fn configs(program: &Program) -> BTreeSet<&CanonicalKey> {
+    let clap: BTreeSet<&CanonicalKey> = program
+        .config_fields
+        .iter()
+        .filter(|config| config.raw.source == ConfigSource::Clap)
+        .map(|config| &config.raw.owner)
+        .collect();
+    program
         .config_uses
         .iter()
-        .filter(|config_use| config_use.output == output)
+        .filter(|config_use| {
+            !config_use.output
+                && (config_use.config_crate
+                    || clap.contains(&config_use.owner)
+                    || named_like_config(&config_use.owner.name))
+        })
         .map(|config_use| &config_use.owner)
-        .collect();
+        .collect()
+}
+
+fn named_like_config(name: &str) -> bool {
+    const SUFFIXES: [&str; 13] = [
+        "Args", "Arguments", "Cli", "Conf", "Config", "Configuration", "Options", "Opts", "Params",
+        "Parameters", "Preferences", "Prefs", "Settings",
+    ];
+    SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
+/// `start` and every config type nested in the fields of one reached.
+fn reached<'a>(program: &'a Program, start: &BTreeSet<&'a CanonicalKey>) -> BTreeSet<&'a CanonicalKey> {
+    let mut reached = start.clone();
     loop {
         let before = reached.len();
         for config in &program.config_fields {

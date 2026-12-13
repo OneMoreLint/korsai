@@ -273,10 +273,13 @@ fn inert_config_field() {
         "inert-config-field svc::config::Config::verbose_logging",
         "inert-config-field svc::config::DatabaseConfig::pool_size",
         "inert-config-field svc::config::Extra::region",
+        "inert-config-field svc::protocol::Limits::max_bytes",
     ];
     assert_eq!(only("inert_config", None, rule), inert.map(str::to_owned).into());
     // Printing the whole config serializes every field of it, nested ones included.
-    assert_eq!(only("inert_config", Some("serialized"), rule), inert[..2].iter().map(|&key| key.to_owned()).collect());
+    // `Quote` (read through `serde_json`, not named like configuration) is a protocol message.
+    let unserialized = [inert[0], inert[1], inert[7]];
+    assert_eq!(only("inert_config", Some("serialized"), rule), unserialized.map(str::to_owned).into());
     // A publishable library's public config may be read by its users.
     assert_eq!(only("inert_library", None, rule), BTreeSet::new());
     assert_eq!(

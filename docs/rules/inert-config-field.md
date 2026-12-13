@@ -25,11 +25,24 @@ variant's fields. Derive-generated code (the `Deserialize`, `Serialize`,
 field. A read that only tests make does not count either. The finding says
 where that read is.
 
-The rule judges only types that production code loads: a call bounded by
-`Deserialize`/`DeserializeOwned` or a clap trait, such as `serde_json::from_str`,
-`toml::from_str`, `Figment::extract`, `envy::from_env` or `Cli::parse`, and the
-config types nested in their fields (`#[serde(flatten)]` and
-`#[command(subcommand)]` included).
+The rule judges only configuration that production code loads:
+
+- clap parsers (`Cli::parse()`, and the `Args`/`Subcommand` types nested in
+  them);
+- `Deserialize` types loaded through a configuration crate (`toml`,
+  `serde_yaml`, `config`, `figment`, `envy`, `confy`, `ron`, `json5`, ...);
+- `Deserialize` types loaded any other way (`serde_json::from_str`, a generic
+  helper bounded by `DeserializeOwned`) whose name ends in `Config`,
+  `Configuration`, `Settings`, `Options`, `Opts`, `Args`, `Arguments`, `Cli`,
+  `Conf`, `Params`, `Parameters`, `Preferences` or `Prefs`;
+- config types nested in the fields of those (`#[serde(flatten)]` and
+  `#[command(subcommand)]` included).
+
+Loading is a production call whose callee is bounded by `Deserialize`,
+`DeserializeOwned` or a clap trait for that type. A `Deserialize` message read
+from an HTTP API or a JSON protocol (`reqwest::Response::json`,
+`serde_json::from_slice`) is not configuration. Its unread fields document the
+format, so the rule leaves them alone.
 
 ## Why it matters
 
@@ -83,6 +96,10 @@ korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 
+- Configuration loaded through `serde_json` (or another general format) into
+  a type not named like configuration is not judged. Neither is configuration
+  loaded through a helper of your own that does not take the type as a generic
+  parameter.
 - Loading is found through trait bounds of the called function. A load hidden
   behind a non-generic helper of another crate, or through `dyn` erasure, is
   missed, and the type is then not judged.

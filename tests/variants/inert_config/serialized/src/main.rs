@@ -1,5 +1,6 @@
 mod cli;
 mod config;
+mod protocol;
 mod report;
 
 use clap::Parser;
@@ -15,6 +16,6 @@ fn main() {
     println!("{}", config::show(&config));
     match cli.command {
         cli::Command::Serve { port, .. } => println!("serve on {port}"),
-        cli::Command::Check => println!("{}", report::summary(&text)),
+        cli::Command::Check => println!("{} {:?} {:?}", report::summary(&text), protocol::price(&text), protocol::max_items(&text)),
     }
 }

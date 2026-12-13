@@ -383,6 +383,8 @@ pub struct RawFieldRead {
 pub struct RawConfigUse {
     pub owner: CanonicalKey,
     pub output: bool,
+    /// The callee belongs to a configuration crate (`toml`, `config`, `figment`, `envy`, ...).
+    pub config_crate: bool,
 }
 
 /// Where a function lives for `pass-through-layer`: an inherent impl's self type, or a module.
