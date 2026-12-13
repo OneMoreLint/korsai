@@ -13,7 +13,7 @@ use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     self as hir, BodyId, ConstItemRhs, Expr, ExprKind, GenericArg, HirId, ImplItemKind, ItemKind,
-    MatchSource, Pat, PatExprKind, PatKind, QPath, TraitItemKind, TraitRef, TyKind, VariantData,
+    Pat, PatExprKind, PatKind, QPath, TraitItemKind, TraitRef, TyKind, VariantData,
 };
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::Span;
@@ -700,7 +700,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 self.each(|collector, cx| collector.call(cx, &call));
                 offloads = blocking::is_blocking_offload(self.tcx, def_id);
             }
-            let result = access::result(self.tcx, self.scope().typeck, expr.hir_id);
+            let result = access::result(self.tcx, self.scope().typeck_of(expr.hir_id), expr.hir_id);
             self.reference(callee.span, res, true, WireAccess::Work, Some(result));
             self.walk_qpath_args(qpath);
         } else {
@@ -732,7 +732,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             offloads = blocking::is_blocking_offload(self.tcx, def_id);
             let access =
                 access::method_call(self.tcx, Some(def_id), segment.ident.as_str(), args.len());
-            let result = access::result(self.tcx, self.scope().typeck, expr.hir_id);
+            let result = access::result(self.tcx, Some(typeck), expr.hir_id);
             let res = Res::Def(self.tcx.def_kind(def_id), def_id);
             self.reference(span, res, true, access, Some(result));
         }
@@ -833,16 +833,8 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         // `x?` and `x.await` are walked as `x`: the calls they desugar to are not the user's.
-        if let ExprKind::Match(
-            scrutinee,
-            _,
-            MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar,
-        ) = expr.kind
-        {
-            match scrutinee.kind {
-                ExprKind::Call(_, [inner]) => self.visit_expr(inner),
-                _ => self.visit_expr(scrutinee),
-            }
+        if let Some(inner) = access::peel_try_or_await(expr) {
+            self.visit_expr(inner);
             return;
         }
         self.each(|collector, cx| collector.expr(cx, expr));
@@ -873,7 +865,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
                         .fields
                         .get(typeck.field_index(expr.hir_id))
                 {
-                    let access = access::place(self.tcx, self.scope().typeck, expr.hir_id)
+                    let access = access::place(self.tcx, Some(typeck), expr.hir_id)
                         .unwrap_or(WireAccess::CopyOrRead);
                     self.field_reference(ident.span, field.did, access);
                 }

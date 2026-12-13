@@ -1,3 +1,4 @@
+use rustc_hir::Mutability;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 
 use korsai::wire::WireShape;
@@ -47,9 +48,13 @@ const HANDED_OUT: [(&str, &str); 15] = [
     ("AtomicUsize", "usize"),
 ];
 
-const LENDERS: [(&str, bool); 2] = [("Ref", false), ("RefMut", true)];
+const LENDERS: [(&str, Mutability); 2] = [("Ref", Mutability::Not), ("RefMut", Mutability::Mut)];
 
-const LENDER_ENDINGS: [(&str, bool); 3] = [("ReadGuard", false), ("Guard", true), ("Mut", true)];
+const LENDER_ENDINGS: [(&str, Mutability); 3] = [
+    ("ReadGuard", Mutability::Not),
+    ("Guard", Mutability::Mut),
+    ("Mut", Mutability::Mut),
+];
 
 pub fn peel_refs(mut ty: Ty<'_>) -> Ty<'_> {
     while let ty::Ref(_, inner, _) = ty.kind() {
@@ -58,14 +63,14 @@ pub fn peel_refs(mut ty: Ty<'_>) -> Ty<'_> {
     ty
 }
 
-pub fn is_scalar(ty: Ty<'_>) -> bool {
+fn is_scalar(ty: Ty<'_>) -> bool {
     matches!(
         ty.kind(),
         ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_)
     )
 }
 
-pub fn name<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<String> {
+fn name<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<String> {
     match ty.kind() {
         ty::Adt(def, _) => Some(tcx.item_name(def.did()).as_str().to_owned()),
         ty::Str => Some("str".to_owned()),
@@ -78,7 +83,7 @@ pub fn name<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<String> {
     }
 }
 
-pub fn type_args<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Vec<Ty<'tcx>> {
+fn type_args<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Vec<Ty<'tcx>> {
     match ty.kind() {
         ty::Adt(_, args) => args
             .iter()
@@ -91,11 +96,11 @@ pub fn type_args<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Vec<Ty<'tcx>> {
     }
 }
 
-pub fn holds_nothing<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+fn holds_nothing<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     ty.is_unit() || name(tcx, ty).is_some_and(|n| MARKERS.contains(&n.as_str()))
 }
 
-pub fn is_scalar_value<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+fn is_scalar_value<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     if ty.is_ref() {
         return false;
     }
@@ -126,7 +131,7 @@ pub fn shape<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> WireShape {
     }
 }
 
-pub fn is_plain<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+fn is_plain<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     let ty = peel_refs(ty);
     if is_scalar_value(tcx, ty) || matches!(ty.kind(), ty::Str) {
         return true;
@@ -149,9 +154,9 @@ pub fn is_plain<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     }
 }
 
-pub fn lends<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<bool> {
+pub fn lends<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Mutability> {
     if matches!(ty.kind(), ty::Alias(_, alias) if matches!(alias.kind, ty::Opaque { .. })) {
-        return Some(true);
+        return Some(Mutability::Mut);
     }
     let ty_name = name(tcx, ty)?;
     LENDERS
@@ -162,7 +167,7 @@ pub fn lends<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<bool> {
                 .iter()
                 .find(|(ending, _)| ty_name.ends_with(ending))
         })
-        .map(|&(_, to_write)| to_write)
+        .map(|&(_, mutability)| mutability)
 }
 
 pub fn parts(ty: Ty<'_>) -> Vec<Ty<'_>> {

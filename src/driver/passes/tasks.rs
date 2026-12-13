@@ -15,7 +15,7 @@ use rustc_span::{Span, sym};
 use korsai::wire::RawDetachedTask;
 
 use crate::errors;
-use crate::files::span_location;
+use crate::files::{one_based, span_location};
 use crate::keys::KeyBuilder;
 use crate::types;
 
@@ -187,7 +187,7 @@ impl<'tcx> Finder<'tcx> {
         finder.visit_body(self.tcx.hir_body(closure.body));
         let span = finder.found?;
         let loc = self.tcx.sess.source_map().lookup_char_pos(span.lo());
-        Some(u32::try_from(loc.line).unwrap_or(u32::MAX))
+        Some(one_based(loc.line))
     }
 }
 
@@ -224,7 +224,7 @@ impl<'tcx> Visitor<'tcx> for OptionTry<'tcx> {
 
 /// `def_path_str` without generic arguments: `async_task::Task::detach`, not
 /// `async_task::Task::<T, M>::detach`.
-pub fn plain_path(tcx: TyCtxt<'_>, did: DefId) -> String {
+fn plain_path(tcx: TyCtxt<'_>, did: DefId) -> String {
     let full = tcx.def_path_str(did);
     let mut plain = String::with_capacity(full.len());
     let mut depth = 0usize;
@@ -249,13 +249,12 @@ fn is_spawner(tcx: TyCtxt<'_>, did: DefId) -> bool {
 fn is_detach(tcx: TyCtxt<'_>, did: DefId) -> bool {
     tcx.crate_name(did.krate).as_str() == "async_task"
         && tcx.item_name(did).as_str() == "detach"
-        && tcx
-            .opt_parent(did)
-            .filter(|&parent| matches!(tcx.def_kind(parent), DefKind::Impl { of_trait: false }))
-            .is_some_and(|parent| {
-                let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
-                matches!(self_ty.kind(), ty::Adt(adt, _) if tcx.item_name(adt.did()).as_str() == "Task")
-            })
+        && impl_self_adt(tcx, did).is_some_and(|adt| tcx.item_name(adt).as_str() == "Task")
+}
+
+fn is_join_handle(tcx: TyCtxt<'_>, adt: DefId) -> bool {
+    SPAWNER_CRATES.contains(&tcx.crate_name(adt.krate).as_str())
+        && tcx.item_name(adt).as_str() == "JoinHandle"
 }
 
 /// `T` of the `JoinHandle<T>` a spawner returns, also inside `std::thread::Builder::spawn`'s
@@ -270,10 +269,11 @@ fn join_output<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
     let ty::Adt(adt, generics) = handle.kind() else {
         return None;
     };
-    (SPAWNER_CRATES.contains(&tcx.crate_name(adt.did().krate).as_str())
-        && tcx.item_name(adt.did()).as_str() == "JoinHandle")
-        .then(|| generics.types().next())
-        .flatten()
+    if is_join_handle(tcx, adt.did()) {
+        generics.types().next()
+    } else {
+        None
+    }
 }
 
 /// A `Result` whose error is a real failure (not `Infallible`, `!` or a channel's
@@ -356,14 +356,14 @@ fn fate<'tcx>(
                     parent
                 }
                 ExprKind::MethodCall(segment, receiver, _, _) if receiver.hir_id == expr.hir_id => {
-                    let method = typeck.type_dependent_def_id(parent.hir_id);
-                    if matches!(segment.ident.as_str(), "unwrap" | "expect") {
-                        if method.is_some_and(|did| tcx.crate_name(did.krate) == sym::core) {
-                            parent
-                        } else {
-                            return Fate::Kept;
-                        }
-                    } else if method.is_some_and(|did| is_touch(tcx, did)) {
+                    let Some(did) = typeck.type_dependent_def_id(parent.hir_id) else {
+                        return Fate::Kept;
+                    };
+                    if matches!(segment.ident.as_str(), "unwrap" | "expect")
+                        && tcx.crate_name(did.krate) == sym::core
+                    {
+                        parent
+                    } else if is_touch(tcx, did) {
                         return Fate::Touched(segment.ident.to_string());
                     } else {
                         return Fate::Kept;
@@ -516,19 +516,15 @@ fn binding_fate<'tcx>(
             }
         }
     }
-    Fate::Lost(match lost {
-        Some(how) => format!("then {how}"),
-        None if touched.is_empty() => "which is never used".to_owned(),
-        None => {
-            let final_method = touched.pop().unwrap_or_default();
-            if touched.is_empty() {
-                format!("which is only used by {final_method}")
-            } else {
-                format!(
-                    "which is only used by {} and {final_method}",
-                    touched.join(", ")
-                )
-            }
+    Fate::Lost(match (lost, touched.as_slice()) {
+        (Some(how), _) => format!("then {how}"),
+        (None, []) => "which is never used".to_owned(),
+        (None, [only]) => format!("which is only used by {only}"),
+        (None, [rest @ .., final_method]) => {
+            format!(
+                "which is only used by {} and {final_method}",
+                rest.join(", ")
+            )
         }
     })
 }
@@ -549,10 +545,7 @@ fn let_local(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> Option<hir::HirId> {
 fn is_touch(tcx: TyCtxt<'_>, did: DefId) -> bool {
     let name = tcx.item_name(did);
     match name.as_str() {
-        "is_finished" => impl_self_adt(tcx, did).is_some_and(|adt| {
-            SPAWNER_CRATES.contains(&tcx.crate_name(adt.krate).as_str())
-                && tcx.item_name(adt).as_str() == "JoinHandle"
-        }),
+        "is_finished" => impl_self_adt(tcx, did).is_some_and(|adt| is_join_handle(tcx, adt)),
         "push" | "len" | "is_empty" | "capacity" | "reserve" => is_vec_method(tcx, did),
         _ => false,
     }
@@ -599,8 +592,7 @@ fn is_iterator_method(
 /// inside included).
 fn local_uses(tcx: TyCtxt<'_>, binding: hir::HirId) -> Vec<&Expr<'_>> {
     let owner = tcx.hir_enclosing_body_owner(binding);
-    let root = tcx.typeck_root_def_id(owner.to_def_id());
-    let Some(root) = root.as_local() else {
+    let Some(root) = tcx.typeck_root_def_id(owner.to_def_id()).as_local() else {
         return Vec::new();
     };
     let mut finder = LocalUse {

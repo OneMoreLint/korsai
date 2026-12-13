@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::Location;
@@ -10,25 +11,27 @@ pub const HELD_IN_MIND: usize = 7;
 #[derive(Default)]
 pub struct Tie {
     items: BTreeSet<ItemId>,
-    holders: BTreeSet<ItemId>,
-    sites: BTreeSet<(String, u32, u32)>,
     written: BTreeMap<NodeId, (String, u32, u32)>,
 }
 
 impl Tie {
     pub fn add(&mut self, program: &Program, item: ItemId, reference: &Reference, module: NodeId) {
         self.items.insert(item);
-        self.holders.extend(reference.holder);
-        let site = (
-            program.file(reference.file).path.clone(),
-            reference.line,
-            reference.column,
-        );
-        let first = self.written.entry(module).or_insert_with(|| site.clone());
-        if site < *first {
-            first.clone_from(&site);
+        let path = &program.file(reference.file).path;
+        let candidate = (path.as_str(), reference.line, reference.column);
+        match self.written.entry(module) {
+            Entry::Vacant(entry) => {
+                entry.insert((path.clone(), reference.line, reference.column));
+            }
+            Entry::Occupied(mut entry) => {
+                let first = entry.get_mut();
+                if candidate < (first.0.as_str(), first.1, first.2) {
+                    first.0.clone_from(path);
+                    first.1 = reference.line;
+                    first.2 = reference.column;
+                }
+            }
         }
-        self.sites.insert(site);
     }
 
     fn cost(&self) -> usize {
@@ -36,11 +39,14 @@ impl Tie {
     }
 
     fn site(&self) -> Option<Location> {
-        self.sites.first().map(|(file, line, column)| Location {
-            file: file.clone(),
-            line: *line,
-            column: *column,
-        })
+        self.written
+            .values()
+            .min()
+            .map(|(file, line, column)| Location {
+                file: file.clone(),
+                line: *line,
+                column: *column,
+            })
     }
 
     fn note(&self, program: &Program, verb: &str, (from, to): &(String, String)) -> String {
@@ -150,15 +156,74 @@ pub fn subject(program: &Program, file: FileId, holder: Option<ItemId>) -> Strin
 
 /// `package::module::name` of a key.
 pub fn key_path(key: &CanonicalKey) -> String {
-    std::iter::once(key.package.as_str())
-        .chain(key.module.iter().map(String::as_str))
-        .chain(std::iter::once(key.name.as_str()))
-        .collect::<Vec<_>>()
-        .join("::")
+    if key.module.is_empty() {
+        format!("{}::{}", key.package, key.name)
+    } else {
+        format!("{}::{}::{}", key.package, key.module.join("::"), key.name)
+    }
 }
 
 pub fn clickable(location: &Location) -> String {
     format!("{}:{}:{}", location.file, location.line, location.column)
+}
+
+pub fn item_location(program: &Program, id: ItemId) -> Option<Location> {
+    let item = program.item(id);
+    item.file.map(|f| Location {
+        file: program.file(f).path.clone(),
+        line: item.line,
+        column: item.column,
+    })
+}
+
+pub struct Site<'a> {
+    pub line: u32,
+    pub column: u32,
+    pub label: &'a str,
+}
+
+pub struct SiteSummary {
+    pub location: Option<Location>,
+    pub labels: String,
+    pub notes: Vec<String>,
+}
+
+pub fn summarize_sites(path: &str, mut sites: Vec<Site<'_>>, more_noun: &str) -> SiteSummary {
+    sites.sort_by_key(|site| (site.line, site.column, site.label));
+    let mut notes: Vec<String> = sites
+        .iter()
+        .take(HELD_IN_MIND)
+        .map(|site| format!("{path}:{}:{}: `{}`", site.line, site.column, site.label))
+        .collect();
+    if sites.len() > HELD_IN_MIND {
+        notes.push(format!(
+            "and {}",
+            counted(sites.len() - HELD_IN_MIND, more_noun)
+        ));
+    }
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for site in &sites {
+        *counts.entry(site.label).or_default() += 1;
+    }
+    let mut ranked: Vec<(usize, &str)> = counts
+        .into_iter()
+        .map(|(label, count)| (count, label))
+        .collect();
+    ranked.sort_by(|(a, la), (b, lb)| b.cmp(a).then_with(|| la.cmp(lb)));
+    let named: Vec<String> = ranked
+        .iter()
+        .map(|(_, label)| format!("`{label}`"))
+        .collect();
+    let location = sites.first().map(|site| Location {
+        file: path.to_owned(),
+        line: site.line,
+        column: site.column,
+    });
+    SiteSummary {
+        location,
+        labels: listed(&named),
+        notes,
+    }
 }
 
 pub fn full_name(program: &Program, graph: &Graph, thing: ThingId) -> String {
@@ -171,15 +236,10 @@ pub fn full_name(program: &Program, graph: &Graph, thing: ThingId) -> String {
 }
 
 pub fn listed(names: &[String]) -> String {
-    let shown = names
-        .iter()
-        .take(HELD_IN_MIND)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    match names.len().checked_sub(HELD_IN_MIND) {
-        Some(more) if more > 0 => format!("{shown}, +{more} more"),
-        _ => shown,
+    let shown = names[..names.len().min(HELD_IN_MIND)].join(", ");
+    match names.len().saturating_sub(HELD_IN_MIND) {
+        0 => shown,
+        more => format!("{shown}, +{more} more"),
     }
 }
 

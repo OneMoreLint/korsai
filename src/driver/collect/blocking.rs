@@ -14,8 +14,8 @@ impl<'tcx> Collector<'tcx> for BlockingCalls {
         let scope = cx.scope;
         if scope.test
             || scope.in_offload
-            || cx.sites.written_by_another_package(call.span)
             || cx.keys.is_workspace_def(call.def_id)
+            || cx.sites.written_by_another_package(call.span)
         {
             return;
         }

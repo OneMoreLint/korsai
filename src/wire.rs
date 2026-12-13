@@ -34,6 +34,23 @@ pub struct WireFieldFacts {
     pub may_escape: bool,
 }
 
+impl WireFieldFacts {
+    #[must_use]
+    pub fn holds_nothing(self) -> bool {
+        self.shape == WireShape::Nothing
+    }
+
+    #[must_use]
+    pub fn plain(self) -> bool {
+        matches!(self.shape, WireShape::Scalar | WireShape::Plain)
+    }
+
+    #[must_use]
+    pub fn scalar(self) -> bool {
+        self.shape == WireShape::Scalar
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WireAccess {
     CopyOrRead,

@@ -1,21 +1,20 @@
 use super::report::item_display;
-use super::unwired;
+use super::unwired::Liveness;
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{Program, StubFn};
 
 /// Functions production can run whose body is a constant success value that ignores their
 /// parameters.
-pub fn check(program: &Program) -> Vec<Diagnostic> {
+pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
     if program.stub_fns.is_empty() {
         return Vec::new();
     }
-    let reachable = unwired::reachable(program);
     program
         .stub_fns
         .iter()
         .filter(|stub| {
             let file = program.file(stub.file);
-            !file.generated && !file.test && reachable[stub.item.index()]
+            !file.generated && !file.test && liveness.is_reachable(stub.item)
         })
         .map(|stub| report(program, stub))
         .collect()

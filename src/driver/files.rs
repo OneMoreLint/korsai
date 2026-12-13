@@ -5,15 +5,11 @@ use rustc_span::source_map::SourceMap;
 use rustc_span::{FileName, Span};
 
 pub fn file_name_to_path(name: &FileName) -> Option<PathBuf> {
-    match name {
-        FileName::Real(real) => {
-            let path = real.local_path()?;
-            std::fs::canonicalize(path)
-                .ok()
-                .or_else(|| Some(path.to_path_buf()))
-        }
-        _ => None,
-    }
+    let FileName::Real(real) = name else {
+        return None;
+    };
+    let path = real.local_path()?;
+    Some(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
 pub fn relative_path(root: &Path, path: &Path) -> Option<String> {
@@ -88,12 +84,10 @@ pub fn span_file_path(source_map: &SourceMap, span: Span) -> Option<PathBuf> {
 /// File (relative to `ws_root`, `None` outside it), line and 1-based column of `span`, at the
 /// macro call site for code a macro expanded.
 pub fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<String>, u32, u32) {
-    let span = if span.from_expansion() {
-        span.source_callsite()
-    } else {
-        span
-    };
-    let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
+    let loc = tcx
+        .sess
+        .source_map()
+        .lookup_char_pos(span.source_callsite().lo());
     let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(ws_root, &abs));
     (file, one_based(loc.line), one_based(loc.col_display + 1))
 }

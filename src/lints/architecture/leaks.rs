@@ -6,32 +6,35 @@ use crate::lints::report::{HELD_IN_MIND, clickable, counted, item_display, liste
 use crate::lints::{Diagnostic, Lint, Location};
 
 pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
-    let mut fields: BTreeMap<ItemId, (ThingId, Vec<ItemId>)> = BTreeMap::new();
+    let mut fields_by_type: BTreeMap<ItemId, (ThingId, Vec<ItemId>)> = BTreeMap::new();
     for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
-        let owner = item
-            .parent
-            .filter(|&parent| program.item(parent).kind == ItemKind::Type);
-        if item.kind == ItemKind::Field
-            && !program.field(id).holds_nothing()
-            && let Some(owner) = owner
-            && let Some(thing) = graph.thing_of(id)
-        {
-            fields
-                .entry(owner)
-                .or_insert_with(|| (thing, Vec::new()))
-                .1
-                .push(id);
+        if item.kind != ItemKind::Field || program.field(id).holds_nothing() {
+            continue;
         }
+        let Some(owner_type) = item
+            .parent
+            .filter(|&parent| program.item(parent).kind == ItemKind::Type)
+        else {
+            continue;
+        };
+        let Some(thing) = graph.thing_of(id) else {
+            continue;
+        };
+        fields_by_type
+            .entry(owner_type)
+            .or_insert_with(|| (thing, Vec::new()))
+            .1
+            .push(id);
     }
     let mut outside: HashMap<ItemId, Vec<&Use>> = HashMap::new();
     let mut working: HashSet<ItemId> = HashSet::new();
     for usage in &graph.uses {
         let field = program.item(usage.item);
-        let Some(owner) = graph
-            .thing_of(usage.item)
-            .filter(|_| field.kind == ItemKind::Field)
-        else {
+        if field.kind != ItemKind::Field {
+            continue;
+        }
+        let Some(owner) = graph.thing_of(usage.item) else {
             continue;
         };
         let tangle = graph.tangle_of(owner);
@@ -50,19 +53,19 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         }
     }
     let mut diagnostics = Vec::new();
-    for (owner_type, (thing, fields)) in fields {
+    for (owner_type, (thing, type_fields)) in fields_by_type {
         if program.item(owner_type).is_cli_dto {
             continue;
         }
-        let kept = fields
+        let kept = type_fields
             .iter()
             .any(|&field| !program.field(field).may_escape && !outside.contains_key(&field));
         if !kept || !working.contains(&owner_type) {
             continue;
         }
-        for &field in &fields {
+        let owner_home = graph.thing(thing).home;
+        for &field in &type_fields {
             let field_private = !program.field(field).may_escape;
-            let owner_home = graph.thing(thing).home;
             let uses: Vec<&Use> = outside
                 .get(&field)
                 .into_iter()
@@ -73,7 +76,7 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
             if uses.is_empty() {
                 continue;
             }
-            let others = others(program, field, &fields, &outside);
+            let others = others(program, field, &type_fields, &outside);
             diagnostics.push(diagnostic(
                 program, graph, owner_type, thing, field, &uses, &others,
             ));
@@ -181,13 +184,13 @@ fn diagnostic(
             format!(", through `{}`", program.item(wrapper).name)
         });
         // One place per line: the first reference on it gives the column.
-        let line = (program.file(reference.file).path.clone(), reference.line);
+        let site_key = (program.file(reference.file).path.clone(), reference.line);
         places
             .entry(reference.from)
             .or_default()
-            .insert(line.clone());
+            .insert(site_key.clone());
         sites
-            .entry(line)
+            .entry(site_key)
             .or_insert((reference.column, format!("`{from}`{through}")));
     }
     let home = tree.display(graph.thing(thing).home);
@@ -221,8 +224,7 @@ fn diagnostic(
             counted(places.len(), "module")
         ),
         location: sites
-            .iter()
-            .next()
+            .first_key_value()
             .map(|((file, line), (column, _))| Location {
                 file: file.clone(),
                 line: *line,

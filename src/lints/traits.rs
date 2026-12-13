@@ -4,7 +4,7 @@ use super::report::item_display;
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{ItemId, Program};
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct ImplStats {
     prod_impls: usize,
     test_impls: usize,
@@ -51,38 +51,40 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             continue;
         }
 
-        let trait_stats = stats.get(&info.item).map_or((0, 0, false, false), |s| {
-            (s.prod_impls, s.test_impls, s.has_blanket, s.has_foreign)
-        });
-        let (prod_impls, test_impls, has_blanket, has_foreign) = trait_stats;
-        if has_blanket || has_foreign {
+        let trait_stats = stats.get(&info.item).copied().unwrap_or_default();
+        if trait_stats.has_blanket || trait_stats.has_foreign {
             continue;
         }
-        if prod_impls == 0 || (prod_impls == 1 && test_impls == 0) {
-            let name = item_display(program, info.item);
-            let location = info.file.map(|f| Location {
-                file: program.file(f).path.clone(),
-                line: info.line,
-                column: info.column,
-            });
-            let message = if prod_impls == 0 {
-                format!("trait `{name}` has no production implementations")
-            } else {
-                format!("trait `{name}` has only 1 implementation and no test doubles")
-            };
-            let note = if prod_impls == 0 {
-                "remove the unused trait or wire an implementation".to_owned()
-            } else {
-                "inline the methods onto the concrete type unless polymorphism is needed".to_owned()
-            };
-            diagnostics.push(Diagnostic {
-                lint: Lint::SingleImplTrait,
-                key: name,
-                message,
-                location,
-                notes: vec![note],
-            });
+        if !matches!(
+            (trait_stats.prod_impls, trait_stats.test_impls),
+            (0, _) | (1, 0)
+        ) {
+            continue;
         }
+        let name = item_display(program, info.item);
+        let location = info.file.map(|f| Location {
+            file: program.file(f).path.clone(),
+            line: info.line,
+            column: info.column,
+        });
+        let (message, note) = if trait_stats.prod_impls == 0 {
+            (
+                format!("trait `{name}` has no production implementations"),
+                "remove the unused trait or wire an implementation",
+            )
+        } else {
+            (
+                format!("trait `{name}` has only 1 implementation and no test doubles"),
+                "inline the methods onto the concrete type unless polymorphism is needed",
+            )
+        };
+        diagnostics.push(Diagnostic {
+            lint: Lint::SingleImplTrait,
+            key: name,
+            message,
+            location,
+            notes: vec![note.to_owned()],
+        });
     }
     diagnostics
 }

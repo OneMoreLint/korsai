@@ -57,7 +57,7 @@ const MUTATES: [&str; 24] = [
     "swap_remove",
 ];
 
-pub fn method_takes_mut_self(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+fn method_takes_mut_self(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     if !matches!(tcx.def_kind(def_id), DefKind::AssocFn) {
         return false;
     }
@@ -99,7 +99,19 @@ pub fn pattern_field(pat: &Pat<'_>) -> WireAccess {
     }
 }
 
-pub fn is_try_or_await_match(expr: &Expr<'_>) -> bool {
+pub(crate) fn peel_try_or_await<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar) =
+        expr.kind
+    else {
+        return None;
+    };
+    match scrutinee.kind {
+        ExprKind::Call(_, [arg]) => Some(arg),
+        _ => Some(scrutinee),
+    }
+}
+
+fn is_try_or_await_match(expr: &Expr<'_>) -> bool {
     matches!(
         expr.kind,
         ExprKind::Match(_, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar)
@@ -108,14 +120,13 @@ pub fn is_try_or_await_match(expr: &Expr<'_>) -> bool {
 
 /// Walks up the HIR parent chain from `start`, collecting enclosing place expressions.
 /// Handles `?` and `.await` desugars transparently.
-pub fn places(tcx: TyCtxt<'_>, start: HirId, through_borrows: bool) -> Vec<HirId> {
+fn places(tcx: TyCtxt<'_>, start: HirId, through_borrows: bool) -> Vec<HirId> {
     let mut chain = vec![start];
     let mut at = start;
     while let Some(parent_expr) = enclosing_expr(tcx, at) {
-        let (steps, new_at) = step_projection(tcx, parent_expr, at, through_borrows);
-        if !steps {
+        let Some(new_at) = step_projection(tcx, parent_expr, at, through_borrows) else {
             break;
-        }
+        };
         chain.push(new_at);
         at = new_at;
     }
@@ -137,30 +148,27 @@ fn step_projection<'tcx>(
     parent: &'tcx Expr<'tcx>,
     child: HirId,
     through_borrows: bool,
-) -> (bool, HirId) {
+) -> Option<HirId> {
     match parent.kind {
-        ExprKind::Field(base, _) if base.hir_id == child => (true, parent.hir_id),
-        ExprKind::Index(base, _, _) if base.hir_id == child => (true, parent.hir_id),
-        ExprKind::Unary(UnOp::Deref, inner) if inner.hir_id == child => (true, parent.hir_id),
-        ExprKind::DropTemps(inner) if inner.hir_id == child => (true, parent.hir_id),
+        ExprKind::Field(base, _) if base.hir_id == child => Some(parent.hir_id),
+        ExprKind::Index(base, _, _) if base.hir_id == child => Some(parent.hir_id),
+        ExprKind::Unary(UnOp::Deref, inner) if inner.hir_id == child => Some(parent.hir_id),
+        ExprKind::DropTemps(inner) if inner.hir_id == child => Some(parent.hir_id),
         ExprKind::AddrOf(_, _, inner) if through_borrows && inner.hir_id == child => {
-            (true, parent.hir_id)
+            Some(parent.hir_id)
         }
         ExprKind::Call(_, [arg]) if arg.hir_id == child => {
             // Check if this Call is the synthetic branch/into_future inside `?` or `.await`.
-            if let Some(grandparent) = enclosing_expr(tcx, parent.hir_id)
-                && is_try_or_await_match(grandparent)
-            {
-                return (true, grandparent.hir_id);
-            }
-            (false, parent.hir_id)
+            enclosing_expr(tcx, parent.hir_id)
+                .filter(|grandparent| is_try_or_await_match(grandparent))
+                .map(|grandparent| grandparent.hir_id)
         }
         ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar)
             if scrutinee.hir_id == child =>
         {
-            (true, parent.hir_id)
+            Some(parent.hir_id)
         }
-        _ => (false, parent.hir_id),
+        _ => None,
     }
 }
 
@@ -171,6 +179,10 @@ pub enum Assignment<'tcx> {
 
 pub fn assignment(tcx: TyCtxt<'_>, start: HirId) -> Option<Assignment<'_>> {
     let top = *places(tcx, start, false).last()?;
+    assignment_at(tcx, top)
+}
+
+fn assignment_at(tcx: TyCtxt<'_>, top: HirId) -> Option<Assignment<'_>> {
     let parent = enclosing_expr(tcx, top)?;
     match parent.kind {
         ExprKind::Assign(lhs, rhs, _) if lhs.hir_id == top => Some(Assignment::Plain(rhs)),
@@ -193,7 +205,7 @@ pub fn reaches_inside(tcx: TyCtxt<'_>, start: HirId) -> bool {
         })
 }
 
-fn is_called(tcx: TyCtxt<'_>, id: HirId) -> bool {
+pub(crate) fn is_called(tcx: TyCtxt<'_>, id: HirId) -> bool {
     enclosing_expr(tcx, id).is_some_and(
         |parent| matches!(parent.kind, ExprKind::Call(callee, _) if callee.hir_id == id),
     )
@@ -204,11 +216,15 @@ pub fn place<'tcx>(
     typeck: Option<&TypeckResults<'tcx>>,
     start: HirId,
 ) -> Option<WireAccess> {
-    if assignment(tcx, start).is_some() {
+    let chain = places(tcx, start, false);
+    if chain
+        .last()
+        .is_some_and(|&top| assignment_at(tcx, top).is_some())
+    {
         return Some(WireAccess::Work);
     }
     let mut indexed = false;
-    for id in places(tcx, start, false) {
+    for id in chain {
         if let Node::Expr(expr) = tcx.hir_node(id) {
             indexed |= matches!(expr.kind, ExprKind::Index(..));
         }

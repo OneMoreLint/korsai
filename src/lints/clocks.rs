@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use super::report::{HELD_IN_MIND, clickable, counted, listed, subject};
-use super::{Diagnostic, Lint, Location};
+use super::report::{Site, subject, summarize_sites};
+use super::{Diagnostic, Lint};
 use crate::facts::{ClockUse, FileId, ItemId, Program};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -22,42 +22,24 @@ fn report(
     program: &Program,
     file: FileId,
     holder: Option<ItemId>,
-    mut uses: Vec<&ClockUse>,
+    uses: Vec<&ClockUse>,
 ) -> Diagnostic {
     let path = &program.file(file).path;
     let test = subject(program, file, holder);
-    uses.sort_by_key(|clock| (clock.line, clock.column, clock.call));
-    let site = |clock: &ClockUse| Location {
-        file: path.clone(),
-        line: clock.line,
-        column: clock.column,
-    };
-    let mut notes: Vec<String> = uses
-        .iter()
-        .take(HELD_IN_MIND)
-        .map(|clock| format!("{}: `{}`", clickable(&site(clock)), clock.call))
-        .collect();
-    if uses.len() > HELD_IN_MIND {
-        notes.push(format!(
-            "and {}",
-            counted(uses.len() - HELD_IN_MIND, "more call")
-        ));
-    }
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for clock in &uses {
-        *counts.entry(clock.call).or_default() += 1;
-    }
-    let mut calls: Vec<(usize, &str)> = counts
+    let sites = uses
         .into_iter()
-        .map(|(call, count)| (count, call))
+        .map(|clock| Site {
+            line: clock.line,
+            column: clock.column,
+            label: clock.call,
+        })
         .collect();
-    calls.sort_by(|(a, call_a), (b, call_b)| b.cmp(a).then_with(|| call_a.cmp(call_b)));
-    let named: Vec<String> = calls.iter().map(|(_, call)| format!("`{call}`")).collect();
+    let summary = summarize_sites(path, sites, "more call");
     Diagnostic {
         lint: Lint::TimeInTest,
-        key: test.clone(),
-        message: format!("`{test}` uses the real clock: {}", listed(&named)),
-        location: uses.first().map(|clock| site(clock)),
-        notes,
+        message: format!("`{test}` uses the real clock: {}", summary.labels),
+        key: test,
+        location: summary.location,
+        notes: summary.notes,
     }
 }

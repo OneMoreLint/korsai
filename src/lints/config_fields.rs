@@ -9,8 +9,8 @@ use crate::facts::Program;
 use crate::wire::{CanonicalKey, ConfigSource};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let loaded = reached(program, &configs(program));
-    let written = reached(program, &outputs(program));
+    let loaded = reached(program, configs(program));
+    let written = reached(program, outputs(program));
     let mut diagnostics = Vec::new();
     for config in &program.config_fields {
         let raw = &config.raw;
@@ -93,7 +93,7 @@ fn configs(program: &Program) -> BTreeSet<&CanonicalKey> {
 fn outputs(program: &Program) -> BTreeSet<&CanonicalKey> {
     let deserialized = reached(
         program,
-        &program
+        program
             .config_uses
             .iter()
             .filter(|config_use| !config_use.output)
@@ -127,12 +127,11 @@ fn named_like_config(name: &str) -> bool {
     SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
-/// `start` and every config type nested in the fields of one reached.
+/// `reached` and every config type nested in the fields of one reached.
 fn reached<'a>(
     program: &'a Program,
-    start: &BTreeSet<&'a CanonicalKey>,
+    mut reached: BTreeSet<&'a CanonicalKey>,
 ) -> BTreeSet<&'a CanonicalKey> {
-    let mut reached = start.clone();
     loop {
         let before = reached.len();
         for config in &program.config_fields {

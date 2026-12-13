@@ -8,15 +8,12 @@ mod tree;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 
-pub use program::{
-    BlockingCall, ClockUse, CrateAllow, File, FileId, ItemId, ItemKind, Program, Reference,
-    SwallowedError, Wrapper,
-};
-pub use program::{DetachedTask, StubFn};
-pub use program::{LogSwallow, SourceErasure};
-pub use tree::{NodeId, NodeKind, Tree};
-
 pub use load::Located;
+pub use program::{
+    BlockingCall, ClockUse, CrateAllow, DetachedTask, File, FileId, ItemId, ItemKind, LogSwallow,
+    Program, Reference, SourceErasure, StubFn, SwallowedError, Wrapper,
+};
+pub use tree::{NodeId, NodeKind, Tree};
 
 /// Finds the workspace through `cargo metadata` without compiling anything.
 pub fn locate(configuration: &Configuration) -> Result<Located, Error> {

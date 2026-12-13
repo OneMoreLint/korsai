@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use super::report::{HELD_IN_MIND, clickable, counted, item_display, listed, subject};
+use super::report::{
+    HELD_IN_MIND, Site, clickable, item_display, item_location, listed, subject, summarize_sites,
+};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{BlockingCall, FileId, ItemId, ItemKind, Program};
 
@@ -140,7 +142,7 @@ fn report_direct(
     program: &Program,
     file: FileId,
     holder: Option<ItemId>,
-    mut calls: Vec<&BlockingCall>,
+    calls: Vec<&BlockingCall>,
 ) -> Diagnostic {
     let path = &program.file(file).path;
     let subject = subject(program, file, holder);
@@ -148,44 +150,28 @@ fn report_direct(
         || format!("async code in `{subject}`"),
         |id| runs_async(program, id),
     );
-    calls.sort_by(|a, b| (a.line, a.column, &a.call).cmp(&(b.line, b.column, &b.call)));
-    let site_loc = |entry: &BlockingCall| Location {
-        file: path.clone(),
-        line: entry.line,
-        column: entry.column,
-    };
-    let mut notes: Vec<String> = calls
-        .iter()
-        .take(HELD_IN_MIND)
-        .map(|entry| format!("{}: `{}`", clickable(&site_loc(entry)), entry.call))
-        .collect();
-    if calls.len() > HELD_IN_MIND {
-        notes.push(format!(
-            "and {}",
-            counted(calls.len() - HELD_IN_MIND, "more call")
-        ));
-    }
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for entry in &calls {
-        *counts.entry(entry.call.as_str()).or_default() += 1;
-    }
-    let mut names: Vec<(usize, &str)> = counts
+    let sites = calls
         .into_iter()
-        .map(|(call, count)| (count, call))
+        .map(|entry| Site {
+            line: entry.line,
+            column: entry.column,
+            label: entry.call.as_str(),
+        })
         .collect();
-    names.sort_by(|(a, ca), (b, cb)| b.cmp(a).then_with(|| ca.cmp(cb)));
-    let formatted: Vec<String> = names.iter().map(|(_, call)| format!("`{call}`")).collect();
-    notes.extend(holder.and_then(|id| startup_note(program, id)));
+    let mut summary = summarize_sites(path, sites, "more call");
+    summary
+        .notes
+        .extend(holder.and_then(|id| startup_note(program, id)));
 
     Diagnostic {
         lint: Lint::BlockingInAsync,
-        key: subject.clone(),
+        key: subject,
         message: format!(
             "{runs} calls blocking operations directly: {}",
-            listed(&formatted)
+            summary.labels
         ),
-        location: calls.first().map(|entry| site_loc(entry)),
-        notes,
+        location: summary.location,
+        notes: summary.notes,
     }
 }
 
@@ -196,12 +182,7 @@ fn report_transitive(
     calls: &[&BlockingCall],
 ) -> Diagnostic {
     let subject = item_display(program, async_fn);
-    let item = program.item(async_fn);
-    let location = item.file.map(|f| Location {
-        file: program.file(f).path.clone(),
-        line: item.line,
-        column: item.column,
-    });
+    let location = item_location(program, async_fn);
     let mut sorted_calls: Vec<&BlockingCall> = calls.to_vec();
     sorted_calls.sort_by(|a, b| (a.line, a.column, &a.call).cmp(&(b.line, b.column, &b.call)));
     let chain_str = chain

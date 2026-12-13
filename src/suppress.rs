@@ -14,13 +14,14 @@ struct Directive {
     line: u32,
     file_level: bool,
     rules: Vec<String>,
-    reason: bool,
+    has_reason: bool,
 }
 
 #[derive(Default)]
 struct Source {
     lines: Vec<String>,
     directives: Vec<Directive>,
+    matched: BTreeSet<(usize, Lint)>,
 }
 
 impl Source {
@@ -29,25 +30,25 @@ impl Source {
             return Source::default();
         };
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-        let mut header = true;
+        let mut in_header = true;
         let mut directives = Vec::new();
         for (index, text) in lines.iter().enumerate() {
             let trimmed = text.trim_start();
-            header = header
+            in_header = in_header
                 && (trimmed.is_empty()
                     || ["//", "/*", "*", "#!["]
                         .iter()
                         .any(|p| trimmed.starts_with(p)));
-            if let Some((rules, reason, inner)) = parse(text) {
-                directives.push(Directive {
-                    line: u32::try_from(index + 1).unwrap_or(u32::MAX),
-                    file_level: inner && header,
-                    rules,
-                    reason,
-                });
+            let line = u32::try_from(index + 1).unwrap_or(u32::MAX);
+            if let Some(directive) = parse_directive(text, line, in_header) {
+                directives.push(directive);
             }
         }
-        Source { lines, directives }
+        Source {
+            lines,
+            directives,
+            matched: BTreeSet::new(),
+        }
     }
 
     /// Directives that cover `line`: file-level ones, one on the line itself
@@ -74,12 +75,11 @@ impl Source {
     }
 }
 
-/// Reads a suppression comment: its rule names, whether it gives a reason, and
-/// whether it is an inner doc comment.
-fn parse(text: &str) -> Option<(Vec<String>, bool, bool)> {
+/// Reads a suppression comment at `line`.
+fn parse_directive(text: &str, line: u32, in_header: bool) -> Option<Directive> {
     let at = text.find(MARK)?;
     let before = text[..at].trim_end();
-    let (opener, inner) = ["//!", "///", "//"].into_iter().find_map(|opener| {
+    let (opener, is_inner) = ["//!", "///", "//"].into_iter().find_map(|opener| {
         before
             .strip_suffix(opener)
             .map(|rest| (rest, opener == "//!"))
@@ -91,17 +91,24 @@ fn parse(text: &str) -> Option<(Vec<String>, bool, bool)> {
     let after = text[at + MARK.len()..].trim_start().strip_prefix("allow")?;
     let after = after.trim_start().strip_prefix('(')?;
     let close = after.find(')')?;
-    let rules: Vec<String> = after[..close]
+    let is_rule_name = |name: &str| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let mut rules = Vec::new();
+    for name in after[..close]
         .split(',')
         .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
-    let is_name = |name: &String| {
-        name.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    };
-    if rules.is_empty() || !rules.iter().all(is_name) {
+        .filter(|s| !s.is_empty())
+    {
+        if !is_rule_name(name) {
+            return None;
+        }
+        rules.push(name.to_owned());
+    }
+    if rules.is_empty() {
         return None;
     }
     let rest = after[close + 1..].trim();
@@ -109,7 +116,12 @@ fn parse(text: &str) -> Option<(Vec<String>, bool, bool)> {
         .into_iter()
         .find_map(|separator| rest.strip_prefix(separator))
         .unwrap_or(rest);
-    Some((rules, !reason.trim().is_empty(), inner))
+    Some(Directive {
+        line,
+        file_level: is_inner && in_header,
+        rules,
+        has_reason: !reason.trim().is_empty(),
+    })
 }
 
 pub struct Outcome {
@@ -128,31 +140,34 @@ pub fn apply(
     diagnostics: Vec<Diagnostic>,
 ) -> Outcome {
     let mut sources: BTreeMap<String, Source> = BTreeMap::new();
-    let mut matched: BTreeSet<(String, usize, &'static str)> = BTreeSet::new();
     let mut kept = Vec::new();
     let mut suppressed = 0;
     for mut diagnostic in diagnostics {
-        let Some(location) = diagnostic.location.clone() else {
+        let Some(location) = &diagnostic.location else {
             kept.push(diagnostic);
             continue;
         };
         let source = sources
             .entry(location.file.clone())
             .or_insert_with(|| Source::read(&workspace.join(&location.file)));
-        let name = diagnostic.lint.name();
+        let lint = diagnostic.lint;
+        let name = lint.name();
         let mut allowed = false;
+        let mut matching: Vec<(usize, bool, u32)> = Vec::new();
         for index in source.covering(location.line) {
             let directive = &source.directives[index];
-            if !directive.rules.iter().any(|rule| rule == name) {
-                continue;
+            if directive.rules.iter().any(|rule| rule == name) {
+                matching.push((index, directive.has_reason, directive.line));
             }
-            matched.insert((location.file.clone(), index, name));
-            if directive.reason {
+        }
+        for (index, has_reason, directive_line) in matching {
+            source.matched.insert((index, lint));
+            if has_reason {
                 allowed = true;
             } else {
                 diagnostic.notes.push(format!(
-                    "`korsai: allow({name})` at {}:{} is ignored because it gives no reason; write `// korsai: allow({name}) — <reason>`",
-                    location.file, directive.line
+                    "`korsai: allow({name})` at {}:{directive_line} is ignored because it gives no reason; write `// korsai: allow({name}) — <reason>`",
+                    location.file
                 ));
             }
         }
@@ -175,8 +190,7 @@ pub fn apply(
                         directive.line
                     )),
                     Some(lint)
-                        if selected.contains(&lint)
-                            && !matched.contains(&(file.clone(), index, lint.name())) =>
+                        if selected.contains(&lint) && !source.matched.contains(&(index, lint)) =>
                     {
                         notes.push(format!(
                             "{file}:{}: unused suppression `korsai: allow({rule})`",

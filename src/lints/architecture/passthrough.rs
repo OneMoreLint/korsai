@@ -137,9 +137,7 @@ fn location(program: &Program, layer: &WireLayer, functions: &[&RawLayerFn]) -> 
 fn display(layer: &WireLayer) -> String {
     match layer {
         WireLayer::Type(key) | WireLayer::Trait(key) => key_path(key),
-        WireLayer::Module { package, path } => std::iter::once(package.as_str())
-            .chain(path.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join("::"),
+        WireLayer::Module { package, path } if path.is_empty() => package.clone(),
+        WireLayer::Module { package, path } => format!("{package}::{}", path.join("::")),
     }
 }

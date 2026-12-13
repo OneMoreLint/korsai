@@ -17,7 +17,7 @@ use crate::wire::{
 #[derive(Deserialize)]
 struct Metadata {
     workspace_root: String,
-    workspace_members: Vec<String>,
+    workspace_members: HashSet<String>,
     packages: Vec<MetaPackage>,
 }
 
@@ -46,13 +46,13 @@ struct MetaDep {
     kind: Option<String>,
 }
 
-pub struct LoadedWorkspace {
-    pub crates: Vec<CrateFacts>,
-    pub publishable_packages: HashSet<String>,
+pub(super) struct LoadedWorkspace {
+    pub(super) crates: Vec<CrateFacts>,
+    pub(super) publishable_packages: HashSet<String>,
     /// Publishable libraries that a registry would accept: `publish` names a registry, or the
     /// package has the `description` and `license` (or `license-file`) crates.io requires.
-    pub registry_packages: HashSet<String>,
-    pub dev_only_packages: HashSet<String>,
+    pub(super) registry_packages: HashSet<String>,
+    pub(super) dev_only_packages: HashSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,7 +81,7 @@ impl Located {
 }
 
 /// Resolves the toolchain and the driver and asks Cargo for the workspace.
-pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
+pub(super) fn locate(configuration: &Configuration) -> Result<Located, Error> {
     if cfg!(windows) {
         // `fs::canonicalize` yields `\\?\` verbatim paths there that never
         // match rustc's source paths, so every crate would silently get empty facts.
@@ -107,7 +107,10 @@ pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
     })
 }
 
-pub fn load(located: Located, configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
+pub(super) fn load(
+    located: Located,
+    configuration: &Configuration,
+) -> Result<LoadedWorkspace, Error> {
     let Located {
         sysroot,
         cargo_bin,
@@ -116,8 +119,12 @@ pub fn load(located: Located, configuration: &Configuration) -> Result<LoadedWor
         metadata,
         workspace_root,
     } = located;
-    let (packages, publishable_packages, registry_packages, targets) =
-        collect_workspace_targets(&metadata, &workspace_root, &configuration.exclude)?;
+    let WorkspaceTargets {
+        packages,
+        targets,
+        publishable_packages,
+        registry_packages,
+    } = collect_workspace_targets(&metadata, &workspace_root, &configuration.exclude)?;
     let dev_only_packages = collect_dev_only_packages(&metadata);
 
     let target_dir = workspace_root.join("target").join("korsai");
@@ -139,12 +146,13 @@ pub fn load(located: Located, configuration: &Configuration) -> Result<LoadedWor
     fs::write(&plan_path, &plan_bytes)
         .map_err(|e| format!("failed to write workspace plan: {e}"))?;
 
-    let mut members = HashMap::new();
-    for pkg in &metadata.packages {
-        if let Some(package) = plan_package(pkg, &metadata) {
-            members.insert(pkg.id.clone(), package);
-        }
-    }
+    // Units of excluded members match no plan target and are skipped by `Build::units`.
+    let members: HashMap<String, String> = metadata
+        .packages
+        .iter()
+        .filter(|pkg| metadata.workspace_members.contains(&pkg.id))
+        .map(|pkg| (pkg.id.clone(), package_crate_name(pkg)))
+        .collect();
     let check = CargoCheck {
         lockfile: seed_lockfile(&workspace_root, &target_dir)?,
         plan_hash: format!("{:016x}", hash_bytes(&plan_bytes)),
@@ -183,15 +191,6 @@ pub fn load(located: Located, configuration: &Configuration) -> Result<LoadedWor
     })
 }
 
-/// The plan's package name for a workspace member. Units of excluded members
-/// match no plan target and are skipped by [`Build::units`].
-fn plan_package(pkg: &MetaPackage, metadata: &Metadata) -> Option<String> {
-    if !metadata.workspace_members.contains(&pkg.id) {
-        return None;
-    }
-    Some(package_crate_name(pkg))
-}
-
 /// A package's name in the plan and in facts: its lib target's crate name, else the package
 /// name, with `-` as `_`. `Build::units` matches Cargo units to plan targets by it.
 fn package_crate_name(pkg: &MetaPackage) -> String {
@@ -202,46 +201,41 @@ fn package_crate_name(pkg: &MetaPackage) -> String {
 }
 
 fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
-    let mut pkg_name_to_crate: HashMap<&str, String> = HashMap::new();
-    let mut has_bin: HashSet<String> = HashSet::new();
     let mut ws_members: Vec<&MetaPackage> = Vec::new();
+    let mut pkg_name_to_crate: HashMap<&str, String> = HashMap::new();
     for pkg in &metadata.packages {
-        if !metadata.workspace_members.contains(&pkg.id) {
-            continue;
+        if metadata.workspace_members.contains(&pkg.id) {
+            ws_members.push(pkg);
+            pkg_name_to_crate.insert(pkg.name.as_str(), package_crate_name(pkg));
         }
-        ws_members.push(pkg);
-        let crate_name = package_crate_name(pkg);
+    }
+
+    let mut has_bin: HashSet<&str> = HashSet::new();
+    let mut dependents: HashMap<&str, Vec<(&str, bool)>> = HashMap::new();
+    for pkg in &ws_members {
+        let Some(parent) = pkg_name_to_crate.get(pkg.name.as_str()).map(String::as_str) else {
+            continue;
+        };
         if pkg
             .targets
             .iter()
             .any(|t| t.kind.iter().any(|k| k == "bin"))
         {
-            has_bin.insert(crate_name.clone());
+            has_bin.insert(parent);
         }
-        pkg_name_to_crate.insert(pkg.name.as_str(), crate_name);
-    }
-
-    let mut dependents: HashMap<String, Vec<(String, bool)>> = HashMap::new();
-    for pkg in &ws_members {
-        let Some(parent) = pkg_name_to_crate.get(pkg.name.as_str()) else {
-            continue;
-        };
         for dep in &pkg.dependencies {
-            if let Some(child) = pkg_name_to_crate.get(dep.name.as_str()) {
+            if let Some(child) = pkg_name_to_crate.get(dep.name.as_str()).map(String::as_str) {
                 let is_dev = dep.kind.as_deref() == Some("dev");
-                dependents
-                    .entry(child.clone())
-                    .or_default()
-                    .push((parent.clone(), is_dev));
+                dependents.entry(child).or_default().push((parent, is_dev));
             }
         }
     }
 
-    let mut dev_only: HashSet<String> = HashSet::new();
+    let mut dev_only: HashSet<&str> = HashSet::new();
     let mut changed = true;
     while changed {
         changed = false;
-        for crate_name in pkg_name_to_crate.values() {
+        for crate_name in pkg_name_to_crate.values().map(String::as_str) {
             if dev_only.contains(crate_name) || has_bin.contains(crate_name) {
                 continue;
             }
@@ -249,22 +243,22 @@ fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
                 && !deps.is_empty()
                 && deps
                     .iter()
-                    .all(|(parent, is_dev)| *is_dev || dev_only.contains(parent))
+                    .all(|&(parent, is_dev)| is_dev || dev_only.contains(parent))
             {
-                dev_only.insert(crate_name.clone());
+                dev_only.insert(crate_name);
                 changed = true;
             }
         }
     }
-    dev_only
+    dev_only.into_iter().map(str::to_owned).collect()
 }
 
-type CollectedWorkspace = (
-    Vec<PackageInfo>,
-    HashSet<String>,
-    HashSet<String>,
-    Vec<TargetInfo>,
-);
+struct WorkspaceTargets {
+    packages: Vec<PackageInfo>,
+    targets: Vec<TargetInfo>,
+    publishable_packages: HashSet<String>,
+    registry_packages: HashSet<String>,
+}
 
 /// Excluded packages stay out of the plan: the driver compiles them like any
 /// other dependency and the lints see them as external crates.
@@ -272,7 +266,7 @@ fn collect_workspace_targets(
     metadata: &Metadata,
     workspace_root: &Path,
     exclude: &[String],
-) -> Result<CollectedWorkspace, String> {
+) -> Result<WorkspaceTargets, String> {
     let mut packages = Vec::new();
     let mut publishable_packages = HashSet::new();
     let mut registry_packages = HashSet::new();
@@ -297,7 +291,9 @@ fn collect_workspace_targets(
 
         let lib_target = own.iter().find(|(_, target)| is_lib(&target.kind));
         let lib_crate = lib_target.map(|(_, target)| target.name.replace('-', "_"));
-        let package_name = package_crate_name(pkg);
+        let package_name = lib_crate
+            .clone()
+            .unwrap_or_else(|| pkg.name.replace('-', "_"));
         let publishable_lib =
             lib_crate.is_some() && !matches!(&pkg.publish, Some(list) if list.is_empty());
         if publishable_lib {
@@ -327,7 +323,12 @@ fn collect_workspace_targets(
             });
         }
     }
-    Ok((packages, publishable_packages, registry_packages, targets))
+    Ok(WorkspaceTargets {
+        packages,
+        targets,
+        publishable_packages,
+        registry_packages,
+    })
 }
 
 fn driver_stamp(driver_bin: &Path) -> String {

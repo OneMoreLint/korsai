@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rustc_hir::def::Res;
 use rustc_hir::{Expr, ExprKind, HirId, QPath};
 
-use korsai::wire::{CanonicalKey, CrateFacts, RawClock, Role};
+use korsai::wire::{CanonicalKey, CrateFacts, RawClock};
 
 use crate::clock::{self, Clock};
 use crate::walk::sites::Site;
@@ -21,9 +21,8 @@ struct Timed {
 
 /// Tests that wait on or measure the real clock. Finishes after the items and references,
 /// which tell which tests run on a paused Tokio clock.
+#[derive(Default)]
 pub struct Clocks {
-    /// Clocks matter in test code only: a test target or the `--test` build, not a bench.
-    enabled: bool,
     timed: Vec<Timed>,
     /// Holders that pause Tokio's clock: `None` for a pause outside any item.
     paused: Vec<Option<CanonicalKey>>,
@@ -31,18 +30,6 @@ pub struct Clocks {
     measured: BTreeSet<Option<CanonicalKey>>,
     /// Locals holding an elapsed-time measurement, until an assertion reads them.
     measured_locals: HashSet<HirId>,
-}
-
-impl Clocks {
-    pub fn new(role: Role, is_test_harness: bool) -> Clocks {
-        Clocks {
-            enabled: role == Role::Test || (role == Role::Normal && is_test_harness),
-            timed: Vec::new(),
-            paused: Vec::new(),
-            measured: BTreeSet::new(),
-            measured_locals: HashSet::new(),
-        }
-    }
 }
 
 impl<'tcx> Collector<'tcx> for Clocks {
@@ -69,7 +56,7 @@ impl<'tcx> Collector<'tcx> for Clocks {
     }
 
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
-        if !self.enabled || cx.keys.is_workspace_def(call.def_id) {
+        if cx.keys.is_workspace_def(call.def_id) {
             return;
         }
         if clock::is_tokio_start_paused_true(cx.tcx, call.def_id, call.args) {
@@ -113,6 +100,9 @@ impl<'tcx> Collector<'tcx> for Clocks {
             measured,
             ..
         } = *self;
+        if timed.is_empty() {
+            return;
+        }
         let parents: HashMap<&CanonicalKey, Option<&CanonicalKey>> = facts
             .items
             .iter()
@@ -140,8 +130,9 @@ impl<'tcx> Collector<'tcx> for Clocks {
                 .references
                 .iter()
                 .filter(|reference| paused.contains(&reference.item))
-                .filter_map(|reference| reference.holder.clone())
-                .filter(|holder| !paused.contains(holder))
+                .filter_map(|reference| reference.holder.as_ref())
+                .filter(|holder| !paused.contains(*holder))
+                .cloned()
                 .collect();
             if callers.is_empty() {
                 break;

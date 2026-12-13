@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use rustc_middle::ty::TyCtxt;
-use rustc_span::{ExpnKind, MacroKind, Span};
+use rustc_span::{BytePos, ExpnKind, MacroKind, SourceFile, Span};
 
 use korsai::wire::RawFile;
 
@@ -24,6 +24,7 @@ pub struct Sites<'tcx> {
     tcx: TyCtxt<'tcx>,
     ws_root: PathBuf,
     manifest_dir: PathBuf,
+    files: HashMap<BytePos, Option<PathBuf>>,
     known: BTreeSet<String>,
     /// Files outside the module files, in the order the walk first reached them.
     included: Vec<RawFile>,
@@ -40,9 +41,17 @@ impl<'tcx> Sites<'tcx> {
             tcx,
             ws_root: ws_root.to_path_buf(),
             manifest_dir: manifest_dir.to_path_buf(),
+            files: HashMap::new(),
             known: module_files,
             included: Vec::new(),
         }
+    }
+
+    fn cached_file_path(&mut self, file: &SourceFile) -> Option<PathBuf> {
+        self.files
+            .entry(file.start_pos)
+            .or_insert_with(|| file_name_to_path(&file.name))
+            .clone()
     }
 
     /// Where code at `span` is written: an `include!`d workspace file keeps its own place,
@@ -51,19 +60,22 @@ impl<'tcx> Sites<'tcx> {
     pub fn position(&mut self, span: Span, module: &[String], test: bool) -> Option<Site> {
         let source_map = self.tcx.sess.source_map();
         let keeps_own_place = !span.from_expansion()
-            || (is_include(span)
-                && span_file_path(source_map, span)
-                    .is_some_and(|file| file.starts_with(&self.ws_root)));
+            || (is_include(span) && {
+                let file = source_map.lookup_source_file(span.lo());
+                self.cached_file_path(&file)
+                    .is_some_and(|path| path.starts_with(&self.ws_root))
+            });
         let effective = if keeps_own_place {
             span
         } else {
             span.source_callsite()
         };
         let loc = source_map.lookup_char_pos(effective.lo());
-        let abs = file_name_to_path(&loc.file.name)?;
+        let abs = self.cached_file_path(&loc.file)?;
         let rel = relative_path(&self.ws_root, &abs)?;
-        if self.known.insert(rel.clone()) {
+        if !self.known.contains(&rel) {
             let (lines, generated) = file_stats(&abs);
+            self.known.insert(rel.clone());
             self.included.push(RawFile {
                 path: rel.clone(),
                 module: module.to_vec(),

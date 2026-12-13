@@ -1,15 +1,79 @@
 use std::collections::{BTreeMap, HashSet};
 
-use super::report::{HELD_IN_MIND, clickable, counted, item_display};
-use super::{Diagnostic, Lint, Location};
+use super::report::{HELD_IN_MIND, counted, item_display, item_location};
+use super::{Diagnostic, Lint};
 use crate::facts::{ItemId, ItemKind, Program};
+
+const MAX_ANCESTOR_DEPTH: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CrateAllowPolicy {
+    Honor,
+    Judge,
+}
+
+/// Shared workspace reference and production-liveness facts for `unwired-code`,
+/// `crate_allow` and `fake-implementation`.
+pub struct Liveness {
+    refs: Refs,
+    judged: Vec<bool>,
+    alive: Vec<bool>,
+    hidden_by_crate_allow: Vec<bool>,
+}
+
+impl Liveness {
+    pub fn new(program: &Program) -> Self {
+        let refs = collect_refs(program);
+        let trait_ids: HashSet<ItemId> = program.traits.iter().map(|t| t.item).collect();
+        let (judged, alive) = compute_liveness(program, &refs, &trait_ids, CrateAllowPolicy::Honor);
+        let hidden_by_crate_allow = if program.items.iter().any(|item| item.crate_allow.is_some()) {
+            let (judged_all, alive_all) =
+                compute_liveness(program, &refs, &trait_ids, CrateAllowPolicy::Judge);
+            program
+                .items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    item.crate_allow.is_some() && judged_all[index] && !alive_all[index]
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            refs,
+            judged,
+            alive,
+            hidden_by_crate_allow,
+        }
+    }
+
+    pub fn is_reachable(&self, id: ItemId) -> bool {
+        self.alive.get(id.index()).copied().unwrap_or(false)
+    }
+
+    pub fn has_hidden_by_crate_allow(&self) -> bool {
+        !self.hidden_by_crate_allow.is_empty()
+    }
+
+    pub fn is_hidden_by_crate_allow(&self, id: ItemId) -> bool {
+        self.hidden_by_crate_allow
+            .get(id.index())
+            .copied()
+            .unwrap_or(false)
+    }
+}
 
 /// Dead code is whatever production cannot reach: liveness spreads from the roots
 /// (entry points, exported API of publishable libraries, dev-only packages, items the
 /// rule never judges) along production references, and each dead group is reported once.
-pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let refs = collect_refs(program);
-    let (judged, alive) = liveness(program, &refs, false);
+pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
+    let Liveness {
+        refs,
+        judged,
+        alive,
+        ..
+    } = liveness;
 
     let dead = |id: ItemId| judged[id.index()] && !alive[id.index()];
     let mut diagnostics = Vec::new();
@@ -23,7 +87,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             diagnostics.push(report_suppressed(program, id));
             continue;
         }
-        if let Some(parent) = nearest_judged_ancestor(program, &judged, id)
+        if let Some(parent) = nearest_judged_ancestor(program, judged, id)
             && dead(parent)
             && !program.item(parent).allow_dead_code
         {
@@ -37,13 +101,13 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         if alive[holder.index()] || program.item(holder).is_test() {
             continue;
         }
-        let Some(from) = anchor(program, &judged, holder).filter(|&a| groupable(program, a, &dead))
+        let Some(from) = anchor(program, judged, holder).filter(|&a| groupable(program, a, &dead))
         else {
             continue;
         };
         for &target in used {
             if let Some(to) =
-                anchor(program, &judged, target).filter(|&a| groupable(program, a, &dead))
+                anchor(program, judged, target).filter(|&a| groupable(program, a, &dead))
             {
                 groups.join(from, to);
             }
@@ -60,34 +124,25 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(
         members
             .into_values()
-            .map(|group| report_group(program, &refs, group)),
+            .filter_map(|group| report_group(program, refs, &group)),
     );
     diagnostics
 }
 
-/// Which items the rule judges and which of them production reaches. With
-/// `judge_crate_allowed`, items silenced only by a bare crate-root `#![allow(dead_code)]` are
-/// judged too instead of acting as roots (what the allow hides, for `crate_allow`).
-fn liveness(program: &Program, refs: &Refs, judge_crate_allowed: bool) -> (Vec<bool>, Vec<bool>) {
-    let trait_ids: HashSet<ItemId> = program.traits.iter().map(|t| t.item).collect();
+/// Which items the rule judges and which of them production reaches. Under
+/// [`CrateAllowPolicy::Judge`], items silenced only by a bare crate-root `#![allow(dead_code)]`
+/// are judged too instead of acting as roots (what the allow hides, for `crate_allow`).
+fn compute_liveness(
+    program: &Program,
+    refs: &Refs,
+    trait_ids: &HashSet<ItemId>,
+    policy: CrateAllowPolicy,
+) -> (Vec<bool>, Vec<bool>) {
     let judged: Vec<bool> = (0..program.items.len())
-        .map(|index| is_judged(program, &trait_ids, ItemId::new(index), judge_crate_allowed))
+        .map(|index| is_judged(program, trait_ids, ItemId::new(index), policy))
         .collect();
     let alive = sweep(program, refs, &judged);
     (judged, alive)
-}
-
-/// Items a bare crate-root `#![allow(dead_code)]` keeps out of this rule although production
-/// does not reach them.
-pub fn hidden_by_crate_allow(program: &Program) -> Vec<bool> {
-    let refs = collect_refs(program);
-    let (judged, alive) = liveness(program, &refs, true);
-    program
-        .items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| item.crate_allow.is_some() && judged[index] && !alive[index])
-        .collect()
 }
 
 struct Refs {
@@ -144,7 +199,7 @@ fn is_judged(
     program: &Program,
     trait_ids: &HashSet<ItemId>,
     id: ItemId,
-    judge_crate_allowed: bool,
+    policy: CrateAllowPolicy,
 ) -> bool {
     let item = program.item(id);
     if item.is_test()
@@ -163,6 +218,7 @@ fn is_judged(
     if program.file(file).generated || program.file(file).test {
         return false;
     }
+    let judge_crate_allowed = policy == CrateAllowPolicy::Judge;
     if item.is_entry_or_ffi
         || item.from_macro
         || (item.dead_code_justified && !(judge_crate_allowed && item.crate_allow.is_some()))
@@ -246,16 +302,15 @@ fn anchor(program: &Program, judged: &[bool], id: ItemId) -> Option<ItemId> {
     nearest_judged_ancestor(program, judged, id)
 }
 
+fn strict_ancestors(program: &Program, id: ItemId) -> impl Iterator<Item = ItemId> + '_ {
+    std::iter::successors(program.item(id).parent, |&parent| {
+        program.item(parent).parent
+    })
+    .take(MAX_ANCESTOR_DEPTH)
+}
+
 fn nearest_judged_ancestor(program: &Program, judged: &[bool], id: ItemId) -> Option<ItemId> {
-    let mut cursor = program.item(id).parent;
-    for _ in 0..8 {
-        let parent = cursor?;
-        if judged[parent.index()] {
-            return Some(parent);
-        }
-        cursor = program.item(parent).parent;
-    }
-    None
+    strict_ancestors(program, id).find(|&parent| judged[parent.index()])
 }
 
 struct Groups {
@@ -293,40 +348,57 @@ fn report_suppressed(program: &Program, id: ItemId) -> Diagnostic {
             "`{name}` is unused in production and suppressed with `#[allow(dead_code)]`"
         ),
         key: name,
-        location: location(program, id),
+        location: item_location(program, id),
         notes: Vec::new(),
     }
 }
 
-fn report_group(program: &Program, refs: &Refs, mut group: Vec<ItemId>) -> Diagnostic {
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct MemberPlace<'a> {
+    path: &'a str,
+    line: u32,
+    name: String,
+    column: u32,
+}
+
+fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diagnostic> {
     let in_group: HashSet<ItemId> = group.iter().copied().collect();
     let mut entered: HashSet<ItemId> = HashSet::new();
-    for &holder in &group {
+    for &holder in group {
         for &target in &refs.uses[holder.index()] {
             if in_group.contains(&target) {
                 entered.insert(target);
             }
         }
     }
-    let place = |id: ItemId| {
-        let item = program.item(id);
-        let path = item.file.map_or("", |f| program.file(f).path.as_str());
-        (path, item.line, item_display(program, id), item.column)
-    };
+    let mut members: Vec<(ItemId, MemberPlace<'_>)> = group
+        .iter()
+        .map(|&id| {
+            let item = program.item(id);
+            let path = item.file.map_or("", |f| program.file(f).path.as_str());
+            let place = MemberPlace {
+                path,
+                line: item.line,
+                name: item_display(program, id),
+                column: item.column,
+            };
+            (id, place)
+        })
+        .collect();
+    members.sort_by(|(_, a), (_, b)| a.cmp(b));
+
     // Lead with what nothing else in the group uses, types first: deleting it frees the rest.
-    group.sort_by_cached_key(|&id| {
+    let &(lead, ref lead_place) = members.iter().min_by_key(|&&(id, _)| {
         (
             entered.contains(&id),
             program.item(id).kind != ItemKind::Type,
-            place(id),
         )
-    });
-    let lead = group[0];
-    let name = item_display(program, lead);
-    let location = location(program, lead);
+    })?;
+    let name = lead_place.name.clone();
+    let location = item_location(program, lead);
     let test_count: usize = group.iter().map(|id| refs.test[id.index()]).sum();
 
-    if let [only] = group.as_slice() {
+    if let [(only, _)] = members.as_slice() {
         let message = if test_count > 0 {
             format!(
                 "`{name}` is only referenced from tests ({})",
@@ -337,16 +409,16 @@ fn report_group(program: &Program, refs: &Refs, mut group: Vec<ItemId>) -> Diagn
         } else {
             format!("`{name}` is never referenced in production code")
         };
-        return Diagnostic {
+        return Some(Diagnostic {
             lint: Lint::UnwiredCode,
             key: name,
             message,
             location,
             notes: Vec::new(),
-        };
+        });
     }
 
-    let size = counted(group.len(), "item");
+    let size = counted(members.len(), "item");
     let message = if test_count > 0 {
         format!(
             "{size} around `{name}` are only referenced from tests ({})",
@@ -355,81 +427,48 @@ fn report_group(program: &Program, refs: &Refs, mut group: Vec<ItemId>) -> Diagn
     } else {
         format!("{size} around `{name}` are unreachable from production code")
     };
-    let mut shown = group.clone();
-    shown.sort_by_cached_key(|&id| place(id));
-    let mut notes: Vec<String> = shown
+    let mut notes: Vec<String> = members
         .iter()
         .take(HELD_IN_MIND)
-        .map(|&id| {
-            let (path, line, member, column) = place(id);
+        .map(|(id, place)| {
             let tests = refs.test[id.index()];
             let tested = if tests > 0 {
                 format!(" ({})", counted(tests, "test reference"))
             } else {
                 String::new()
             };
-            let at = clickable(&Location {
-                file: path.to_owned(),
-                line,
-                column,
-            });
-            format!("{at}: `{member}`{tested}")
+            format!(
+                "{}:{}:{}: `{}`{tested}",
+                place.path, place.line, place.column, place.name
+            )
         })
         .collect();
-    if shown.len() > HELD_IN_MIND {
+    if members.len() > HELD_IN_MIND {
         notes.push(format!(
             "and {}",
-            counted(shown.len() - HELD_IN_MIND, "more item")
+            counted(members.len() - HELD_IN_MIND, "more item")
         ));
     }
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::UnwiredCode,
         key: name,
         message,
         location,
         notes,
-    }
-}
-
-fn location(program: &Program, id: ItemId) -> Option<Location> {
-    let item = program.item(id);
-    item.file.map(|f| Location {
-        file: program.file(f).path.clone(),
-        line: item.line,
-        column: item.column,
     })
 }
 
 fn mark_with_parents(program: &Program, bucket: &mut [usize], start: ItemId) {
-    let mut cursor = Some(start);
-    for _ in 0..8 {
-        let Some(id) = cursor else {
-            break;
-        };
+    for id in std::iter::once(start)
+        .chain(strict_ancestors(program, start))
+        .take(MAX_ANCESTOR_DEPTH)
+    {
         if let Some(slot) = bucket.get_mut(id.index()) {
             *slot += 1;
         }
-        cursor = program.item(id).parent;
     }
 }
 
 fn is_ancestor(program: &Program, child: ItemId, candidate: ItemId) -> bool {
-    let mut cursor = program.item(child).parent;
-    for _ in 0..8 {
-        let Some(parent) = cursor else {
-            return false;
-        };
-        if parent == candidate {
-            return true;
-        }
-        cursor = program.item(parent).parent;
-    }
-    false
-}
-
-/// Which items production reaches, by `ItemId` index: the liveness this rule judges dead
-/// code by, for rules that only report what production can run.
-pub fn reachable(program: &Program) -> Vec<bool> {
-    let refs = collect_refs(program);
-    liveness(program, &refs, false).1
+    strict_ancestors(program, child).any(|parent| parent == candidate)
 }

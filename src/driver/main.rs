@@ -97,8 +97,9 @@ fn main() -> ExitCode {
         args
     };
 
-    if !is_probe(&rustc_args)
-        && !has_sysroot_arg(&rustc_args)
+    let probe = is_probe(&rustc_args);
+    if !probe
+        && !has_flag(&rustc_args, "--sysroot")
         && let Ok(sysroot) = std::env::var("KORSAI_RUNTIME_SYSROOT")
         && !sysroot.is_empty()
     {
@@ -106,16 +107,14 @@ fn main() -> ExitCode {
         rustc_args.push(sysroot);
     }
 
-    let plan_and_target = match load_context(&rustc_args) {
-        Ok(context) => context,
+    let callbacks = match load_context(&rustc_args, probe) {
+        Ok(callbacks) => callbacks,
         Err(error) => {
             eprintln!("korsai-driver: {error}");
             return ExitCode::FAILURE;
         }
     };
-    if !is_probe(&rustc_args)
-        && std::env::var_os("KORSAI_PLAN").is_some()
-        && !has_cap_lints_arg(&rustc_args)
+    if !probe && std::env::var_os("KORSAI_PLAN").is_some() && !has_flag(&rustc_args, "--cap-lints")
     {
         // `#![deny(warnings)]`, `-D warnings` or a lint new in korsai's nightly
         // must not stop the analysis of code that compiles with the user's rustc.
@@ -126,13 +125,7 @@ fn main() -> ExitCode {
 
     rustc_driver::install_ice_hook(BUG_REPORT_URL, |_| ());
     rustc_driver::catch_with_exit_code(|| {
-        if let Some((plan, target, is_test_harness)) = plan_and_target {
-            let mut callbacks = ExtractCallbacks {
-                facts_file: facts_file_name(&rustc_args, &target),
-                plan,
-                target,
-                is_test_harness,
-            };
+        if let Some(mut callbacks) = callbacks {
             rustc_driver::compiler_entrypoint(&rustc_args, &mut callbacks);
         } else {
             let mut callbacks = DefaultCallbacks;
@@ -141,9 +134,9 @@ fn main() -> ExitCode {
     })
 }
 
-fn load_context(args: &[String]) -> Result<Option<(WorkspacePlan, TargetInfo, bool)>, String> {
+fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>, String> {
     // Skip Cargo probe calls (`rustc -vV`, `--print ...`, `--crate-name ___`).
-    if is_probe(args) {
+    if probe {
         return Ok(None);
     }
     let Some(plan_path) = std::env::var_os("KORSAI_PLAN") else {
@@ -182,28 +175,29 @@ fn load_context(args: &[String]) -> Result<Option<(WorkspacePlan, TargetInfo, bo
         .or_else(|| plan.targets.iter().find(|t| t.src_path == canonical_src))
         .cloned();
 
-    Ok(target.map(|target| (plan, target, is_test_harness)))
+    Ok(target.map(|target| ExtractCallbacks {
+        facts_file: facts_file_name(args, &target),
+        plan,
+        target,
+        is_test_harness,
+    }))
 }
 
-fn has_cap_lints_arg(args: &[String]) -> bool {
-    args.iter()
-        .any(|arg| arg == "--cap-lints" || arg.starts_with("--cap-lints="))
-}
-
-fn has_sysroot_arg(args: &[String]) -> bool {
-    args.iter()
-        .any(|arg| arg == "--sysroot" || arg.starts_with("--sysroot="))
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|arg| {
+        arg == flag
+            || arg
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+    })
 }
 
 fn is_probe(args: &[String]) -> bool {
-    if args.iter().any(|arg| {
-        matches!(arg.as_str(), "-vV" | "-V" | "--version" | "--help" | "-h")
-            || arg == "--print"
-            || arg.starts_with("--print=")
-    }) {
-        return true;
-    }
-    flag_value(args, "--crate-name").as_deref() == Some("___")
+    has_flag(args, "--print")
+        || args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "-vV" | "-V" | "--version" | "--help" | "-h"))
+        || flag_value(args, "--crate-name").as_deref() == Some("___")
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {

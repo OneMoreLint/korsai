@@ -92,9 +92,9 @@ fn diagnostic(
         .filter(|((user, used), _)| members.contains(user) && members.contains(used))
         .map(|(&(user, used), tie)| ((name(user), name(used)), tie))
         .collect();
-    let (location, ties) = circle_report(program, "uses", inside);
+    let (location, tie_notes) = circle_report(program, "uses", inside);
     let mut notes = vec![format!("members: {}", listed(&names))];
-    notes.extend(ties);
+    notes.extend(tie_notes);
     Diagnostic {
         lint: Lint::ModuleCycle,
         key: keys.join(","),

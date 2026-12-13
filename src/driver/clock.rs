@@ -135,8 +135,8 @@ fn written_zero(expr: &Expr<'_>) -> bool {
         ExprKind::Lit(lit) => match lit.node {
             LitKind::Int(val, _) => val.get() == 0,
             LitKind::Float(sym, _) => {
-                let s = sym.as_str().replace('_', "");
-                s.contains('0') && s.chars().all(|c| c == '0' || c == '.')
+                let s = sym.as_str();
+                s.contains('0') && s.bytes().all(|b| matches!(b, b'0' | b'.' | b'_'))
             }
             _ => false,
         },
@@ -164,11 +164,14 @@ pub fn starts_paused_attr(attrs: &[Attribute]) -> bool {
         let Attribute::Tool { item, .. } = attr else {
             return false;
         };
-        let is_test = item
+        if item
             .path
             .segments
             .last()
-            .is_some_and(|seg| seg.as_str() == "test");
+            .is_none_or(|seg| seg.as_str() != "test")
+        {
+            return false;
+        }
         let AttrArgs::Delimited(args) = &item.args else {
             return false;
         };
@@ -180,13 +183,12 @@ pub fn starts_paused_attr(attrs: &[Attribute]) -> bool {
                 TokenTree::Delimited(..) => None,
             })
             .collect();
-        is_test
-            && tokens.windows(3).any(|window| {
-                matches!(
-                    window,
-                    [TokenKind::Ident(key, _), TokenKind::Eq, TokenKind::Ident(value, _)]
-                        if key.as_str() == "start_paused" && value.as_str() == "true"
-                )
-            })
+        tokens.windows(3).any(|window| {
+            matches!(
+                window,
+                [TokenKind::Ident(key, _), TokenKind::Eq, TokenKind::Ident(value, _)]
+                    if key.as_str() == "start_paused" && value.as_str() == "true"
+            )
+        })
     })
 }

@@ -259,15 +259,16 @@ impl Build {
                 }
                 let crashed = diagnostic.level.contains("internal compiler error")
                     || diagnostic.message.contains("unexpectedly panicked");
+                let missing_std = missing_std(&diagnostic);
+                let rendered = diagnostic
+                    .rendered
+                    .unwrap_or_else(|| format!("error: {}", diagnostic.message));
                 self.errors.push(CompileError {
                     package_id: message.package_id,
                     crate_name: message.target.map_or_else(String::new, |t| t.name),
-                    rendered: diagnostic
-                        .rendered
-                        .clone()
-                        .unwrap_or_else(|| format!("error: {}", diagnostic.message)),
+                    rendered,
                     crashed,
-                    missing_std: missing_std(&diagnostic),
+                    missing_std,
                 });
             }
             _ => {}
@@ -287,16 +288,15 @@ impl Build {
                 "korsai's toolchain has no standard library for `{triple}`; install it with `korsai setup --target {triple}`, or analyze for the host target"
             );
         }
-        let mut errors: Vec<&CompileError> = self
+        let errors = self
             .errors
             .iter()
             .filter(|e| members.contains_key(&e.package_id))
-            .collect();
-        errors.extend(
-            self.errors
-                .iter()
-                .filter(|e| !members.contains_key(&e.package_id)),
-        );
+            .chain(
+                self.errors
+                    .iter()
+                    .filter(|e| !members.contains_key(&e.package_id)),
+            );
         let mut text =
             String::from("cargo check failed, so korsai cannot analyze the workspace:\n");
         let mut seen = HashSet::new();
@@ -390,22 +390,25 @@ impl Build {
                         artifact.target.name
                     )
                 })?;
-            let unit = Unit {
-                package: package.clone(),
-                target_src: relative(ws_root, &src),
-                crate_name: target.crate_name.clone(),
-                test: artifact.test,
-                facts_file,
-                filenames: artifact.filenames.clone(),
-                rank: unit_rank(artifact, target_dir, requested_target),
-            };
-            let key = (unit.package.clone(), unit.target_src.clone(), unit.test);
-            match chosen.get(&key) {
-                Some(current)
-                    if (&current.rank, &current.facts_file) >= (&unit.rank, &unit.facts_file) => {}
-                _ => {
-                    chosen.insert(key, unit);
-                }
+            let target_src = relative(ws_root, &src);
+            let rank = unit_rank(artifact, target_dir, requested_target);
+            let key = (package.clone(), target_src.clone(), artifact.test);
+            if chosen
+                .get(&key)
+                .is_none_or(|current| (&rank, &facts_file) > (&current.rank, &current.facts_file))
+            {
+                chosen.insert(
+                    key,
+                    Unit {
+                        package: package.clone(),
+                        target_src,
+                        crate_name: target.crate_name.clone(),
+                        test: artifact.test,
+                        facts_file,
+                        filenames: artifact.filenames.clone(),
+                        rank,
+                    },
+                );
             }
         }
         Ok(chosen.into_values().collect())
@@ -420,7 +423,7 @@ pub(super) struct Unit {
     test: bool,
     facts_file: String,
     filenames: Vec<PathBuf>,
-    rank: (bool, usize, usize),
+    rank: UnitRank,
 }
 
 impl Unit {
@@ -438,6 +441,13 @@ impl Unit {
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct UnitRank {
+    requested_target: bool,
+    path_depth: usize,
+    feature_count: usize,
+}
+
 /// The preference among units of the same target, highest first. A target is
 /// compiled twice when it is needed both for the host (build scripts,
 /// proc-macros) and for `--target`, or as a build-dependency with other
@@ -449,21 +459,21 @@ impl Unit {
 /// 3. more enabled features, as a normal dependency usually enables a superset
 ///    of what a build script needs;
 /// 4. the facts file name, so that the choice is deterministic.
-fn unit_rank(
-    artifact: &Artifact,
-    target_dir: &Path,
-    requested_target: Option<&str>,
-) -> (bool, usize, usize) {
+fn unit_rank(artifact: &Artifact, target_dir: &Path, requested_target: Option<&str>) -> UnitRank {
     let relative = artifact
         .filenames
         .first()
         .and_then(|f| f.strip_prefix(target_dir).ok());
-    let requested = match (relative, requested_target) {
+    let requested_target = match (relative, requested_target) {
         (Some(relative), Some(triple)) => relative.starts_with(triple),
         _ => false,
     };
-    let depth = relative.map_or(0, |r| r.components().count());
-    (requested, depth, artifact.features.len())
+    let path_depth = relative.map_or(0, |r| r.components().count());
+    UnitRank {
+        requested_target,
+        path_depth,
+        feature_count: artifact.features.len(),
+    }
 }
 
 /// The facts file the driver wrote for the unit that produced `artifact`, see

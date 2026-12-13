@@ -24,13 +24,13 @@ impl<'tcx> Collector<'tcx> for References {
             | Res::SelfCtor(def_id) => def_id,
             _ => return,
         };
+        let Some(item) = cx.keys.key_for_def(def_id) else {
+            return;
+        };
         // A reference expanded from another package's macro (`common::log_event!` expanding to
         // `$crate::telemetry::emit(..)`) still keeps its target alive; it is recorded at the
         // user's call site and flagged so structural rules can ignore it.
         let foreign_macro = cx.sites.written_by_another_package(reference.span);
-        let Some(item) = cx.keys.key_for_def(def_id) else {
-            return;
-        };
         let span = if foreign_macro {
             reference.span.source_callsite()
         } else {

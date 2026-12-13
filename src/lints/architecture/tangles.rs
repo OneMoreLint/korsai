@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::facts::{ItemKind, NodeId, Program};
+use crate::facts::{ItemId, ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId};
 use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, listed};
 use crate::lints::{Diagnostic, Lint};
@@ -47,52 +47,61 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         let tie = written.ties.entry((from, to)).or_default();
         tie.add(program, usage.item, reference, reference.from);
     }
+    if graph.tangles.is_empty() {
+        return Vec::new();
+    }
+    let trait_ids: HashSet<ItemId> = program.traits.iter().map(|t| t.item).collect();
     let mut diagnostics = Vec::new();
     for (members, written) in graph.tangles.iter().zip(written) {
-        let all_generated = !written.modules.is_empty()
-            && written.modules.iter().all(|&module| {
-                let mut has_file = false;
-                let all_gen = program
-                    .files
-                    .iter()
-                    .filter(|f| f.module == module)
-                    .all(|f| {
-                        has_file = true;
-                        f.generated
-                    });
-                has_file && all_gen
-            });
-        let single_module_recursive_logic = written.modules.len() == 1
-            && members.iter().all(|&member| {
-                let item_id = graph.thing(member).item;
-                let kind = program.item(item_id).kind;
-                matches!(kind, ItemKind::Function | ItemKind::Constant)
-                    || (kind == ItemKind::Type && program.traits.iter().any(|t| t.item == item_id))
-            });
-        let static_lookup_table = {
-            let mut types = 0usize;
-            let mut non_const_or_type = false;
-            for &member in members {
-                match program.item(graph.thing(member).item).kind {
-                    ItemKind::Type => types += 1,
-                    ItemKind::Constant => {}
-                    _ => {
-                        non_const_or_type = true;
-                        break;
-                    }
-                }
-            }
-            !non_const_or_type && types <= 1
-        };
-        if !all_generated
-            && !single_module_recursive_logic
-            && !static_lookup_table
+        if !is_all_generated(program, &written.modules)
+            && !is_single_module_recursion(program, graph, &trait_ids, &written.modules, members)
+            && !is_static_lookup_table(program, graph, members)
             && (written.modules.len() > 1 || members.len() > HELD_IN_MIND)
         {
             diagnostics.push(diagnostic(program, graph, members, &written));
         }
     }
     diagnostics
+}
+
+fn is_all_generated(program: &Program, modules: &BTreeSet<NodeId>) -> bool {
+    !modules.is_empty()
+        && modules.iter().all(|&module| {
+            let mut files = program
+                .files
+                .iter()
+                .filter(|f| f.module == module)
+                .peekable();
+            files.peek().is_some() && files.all(|f| f.generated)
+        })
+}
+
+fn is_single_module_recursion(
+    program: &Program,
+    graph: &Graph,
+    trait_ids: &HashSet<ItemId>,
+    modules: &BTreeSet<NodeId>,
+    members: &[ThingId],
+) -> bool {
+    modules.len() == 1
+        && members.iter().all(|&member| {
+            let item_id = graph.thing(member).item;
+            let kind = program.item(item_id).kind;
+            matches!(kind, ItemKind::Function | ItemKind::Constant)
+                || (kind == ItemKind::Type && trait_ids.contains(&item_id))
+        })
+}
+
+fn is_static_lookup_table(program: &Program, graph: &Graph, members: &[ThingId]) -> bool {
+    let mut types = 0usize;
+    for &member in members {
+        match program.item(graph.thing(member).item).kind {
+            ItemKind::Type => types += 1,
+            ItemKind::Constant => {}
+            _ => return false,
+        }
+    }
+    types <= 1
 }
 
 fn diagnostic(
@@ -117,7 +126,7 @@ fn diagnostic(
             (names, tie)
         })
         .collect();
-    let (location, ties) = circle_report(program, "knows", ties);
+    let (location, tie_notes) = circle_report(program, "knows", ties);
     let mut notes = vec![format!("members: {}", listed(&names))];
     if written.modules.len() > 1 {
         let mut modules: Vec<String> = written
@@ -128,12 +137,12 @@ fn diagnostic(
         modules.sort();
         notes.push(format!("written in: {}", listed(&modules)));
     }
-    notes.extend(ties);
+    notes.extend(tie_notes);
     let count = names.len();
-    let message = match written.modules.iter().collect::<Vec<_>>()[..] {
-        [only] => format!(
+    let message = match (written.modules.len(), written.modules.first()) {
+        (1, Some(&only)) => format!(
             "{count} things know each other in a circle, all in `{}`",
-            program.tree.display(*only)
+            program.tree.display(only)
         ),
         _ => format!(
             "{count} things know each other in a circle, across {}",

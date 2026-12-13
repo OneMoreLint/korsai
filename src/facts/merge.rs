@@ -1,19 +1,15 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::program::{
-    BlockingCall, ClockUse, CrateAllow, FieldFacts, File, FileId, Gate, Item, ItemId, ItemKind,
-    Program, Reference, Shape, SwallowedError, TraitImpl, TraitInfo, Wrapper,
+    BlockingCall, ClockUse, ConfigField, DetachedTask, FieldReads, File, FileId, Gate, Item,
+    ItemId, ItemKind, LogSwallow, Program, Reference, SourceErasure, StubFn, SwallowedError,
+    TraitImpl, TraitInfo, Wrapper,
 };
-use super::program::{ConfigField, FieldReads};
-use super::program::{DetachedTask, LogSwallow, SourceErasure, StubFn};
 use super::tree::{NodeId, NodeKind, Tree};
-use crate::wire::TargetKind;
 use crate::wire::{
-    CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawItem, Role, WireAccess, WireFieldFacts,
-    WireItemKind, WireShape, intern_clock_call,
+    CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawLayerFn, Role, TargetKind, WireAccess,
+    WireLayer, intern_clock_call,
 };
-use crate::wire::{RawLayerFn, WireLayer};
-use std::collections::BTreeMap;
 
 type RefDedupKey = (
     FileId,
@@ -78,6 +74,10 @@ fn target_segment(krate: &CrateFacts) -> Option<&str> {
     }
 }
 
+fn is_production_unit(krate: &CrateFacts) -> bool {
+    krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness
+}
+
 /// Folds non-library targets into their package's plain namespace where that is safe.
 ///
 /// The driver keys a non-library target's own items under a leading segment (`bin:tool`), so
@@ -91,27 +91,29 @@ fn target_segment(krate: &CrateFacts) -> Option<&str> {
 fn fold_targets(crates: &mut [CrateFacts]) {
     // Several definitions can share a key (split `impl Foo` blocks), so a key maps to every place
     // it is defined at.
-    let mut namespace: HashMap<(String, CanonicalKey), HashSet<Defined>> = HashMap::new();
+    let mut namespace: HashMap<String, HashMap<CanonicalKey, HashSet<Defined>>> = HashMap::new();
+    let mut seen_targets: HashSet<(String, String)> = HashSet::new();
     let mut targets: Vec<(String, String)> = Vec::new();
     for krate in crates.iter() {
         match target_segment(krate) {
             None => {
+                let pkg_ns = namespace.entry(krate.package.clone()).or_default();
                 for item in &krate.items {
-                    namespace
-                        .entry((krate.package.clone(), item.key.clone()))
+                    pkg_ns
+                        .entry(item.key.clone())
                         .or_default()
                         .insert((item.file.clone(), item.line));
                 }
             }
             Some(segment) => {
                 let target = (krate.package.clone(), segment.to_owned());
-                if !targets.contains(&target) {
+                if seen_targets.insert(target.clone()) {
                     targets.push(target);
                 }
             }
         }
     }
-    let mut folded: HashSet<(String, String)> = HashSet::new();
+    let mut folded: HashMap<String, HashSet<String>> = HashMap::new();
     for (package, segment) in targets {
         let items: Vec<(CanonicalKey, Defined)> = crates
             .iter()
@@ -123,28 +125,32 @@ fn fold_targets(crates: &mut [CrateFacts]) {
                 (key, (item.file.clone(), item.line))
             })
             .collect();
+        let pkg_ns = namespace.get(&package);
         let agrees = items.iter().all(|(key, at)| {
-            namespace
-                .get(&(package.clone(), key.clone()))
+            pkg_ns
+                .and_then(|ns| ns.get(key))
                 .is_none_or(|known| known.contains(at))
         });
         if agrees {
+            let pkg_ns = namespace.entry(package.clone()).or_default();
             for (key, at) in items {
-                namespace
-                    .entry((package.clone(), key))
-                    .or_default()
-                    .insert(at);
+                pkg_ns.entry(key).or_default().insert(at);
             }
-            folded.insert((package, segment));
+            folded.entry(package).or_default().insert(segment);
         }
     }
     for krate in crates.iter_mut() {
-        let Some(segment) = target_segment(krate).map(str::to_owned) else {
+        let Some(segment) = target_segment(krate)
+            .filter(|&seg| {
+                folded
+                    .get(&krate.package)
+                    .is_some_and(|segs| segs.contains(seg))
+            })
+            .map(str::to_owned)
+        else {
             continue;
         };
-        if folded.contains(&(krate.package.clone(), segment.clone())) {
-            unsegment_crate(krate, &segment);
-        }
+        unsegment_crate(krate, &segment);
     }
 }
 
@@ -266,24 +272,44 @@ fn unsegment_layer(layer: &mut WireLayer, package: &str, segment: &str) {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct SeenPasses {
+    prod: bool,
+    test: bool,
+}
+
+impl SeenPasses {
+    fn record(&mut self, is_test: bool) {
+        if is_test {
+            self.test = true;
+        } else {
+            self.prod = true;
+        }
+    }
+
+    fn is_test_only(self) -> bool {
+        self.test && !self.prod
+    }
+}
+
 fn merge_modules_and_files(
     crates: &[CrateFacts],
     program: &mut Program,
 ) -> HashMap<String, FileId> {
-    let mut module_flags: HashMap<NodeId, (bool, bool)> = HashMap::new();
+    let mut module_passes: HashMap<NodeId, SeenPasses> = HashMap::new();
     let mut file_ids: HashMap<String, FileId> = HashMap::new();
-    let mut file_flags: HashMap<FileId, (bool, bool)> = HashMap::new();
+    let mut file_passes: HashMap<FileId, SeenPasses> = HashMap::new();
     let mut inline_mods: HashMap<NodeId, (String, usize)> = HashMap::new();
 
     for krate in crates {
-        let role = krate.role.unwrap_or(Role::Normal);
+        let non_prod_unit = !is_production_unit(krate);
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for module in &krate.modules {
             let node = ensure_module(&mut program.tree, package, &module.path);
-            let test = role != Role::Normal || krate.is_test_harness || module.test_only;
-            mark_flag(module_flags.entry(node).or_default(), test);
+            let test = non_prod_unit || module.test_only;
+            module_passes.entry(node).or_default().record(test);
             if let Some((ref file_path, span_lines)) = module.inline_in_file {
                 inline_mods
                     .entry(node)
@@ -298,12 +324,12 @@ fn merge_modules_and_files(
                     module.lines,
                     module.generated,
                 );
-                mark_flag(file_flags.entry(file_id).or_default(), test);
+                file_passes.entry(file_id).or_default().record(test);
             }
         }
         for file in &krate.files {
             let node = ensure_module(&mut program.tree, package, &file.module);
-            let test = role != Role::Normal || krate.is_test_harness || file.test;
+            let test = non_prod_unit || file.test;
             let file_id = register_file(
                 program,
                 &mut file_ids,
@@ -312,21 +338,20 @@ fn merge_modules_and_files(
                 file.lines,
                 file.generated,
             );
-            mark_flag(file_flags.entry(file_id).or_default(), test);
+            file_passes.entry(file_id).or_default().record(test);
         }
     }
 
-    let ids: Vec<NodeId> = program.tree.ids().collect();
-    for node in ids {
-        let (normal, test) = module_flags.get(&node).copied().unwrap_or_default();
+    for node in program.tree.ids() {
+        let passes = module_passes.get(&node).copied().unwrap_or_default();
         if program.tree.node(node).kind == NodeKind::Module {
-            program.tree.set_test(node, test && !normal);
+            program.tree.set_test(node, passes.is_test_only());
         }
     }
     for (index, file) in program.files.iter_mut().enumerate() {
         let id = FileId::new(index);
-        let (normal, test) = file_flags.get(&id).copied().unwrap_or_default();
-        file.test = (test && !normal) || program.tree.is_test(file.module);
+        let passes = file_passes.get(&id).copied().unwrap_or_default();
+        file.test = passes.is_test_only() || program.tree.is_test(file.module);
     }
 
     // Subtract top-level inline `#[cfg(test)]` module lines from each file's `prod_lines`.
@@ -346,12 +371,11 @@ fn merge_modules_and_files(
     file_ids
 }
 
-fn mark_flag(flags: &mut (bool, bool), test: bool) {
-    if test {
-        flags.1 = true;
-    } else {
-        flags.0 = true;
-    }
+struct ItemGateFacts<'a> {
+    parent: Option<&'a CanonicalKey>,
+    in_normal_role: bool,
+    in_prod_pass: bool,
+    own_test: bool,
 }
 
 fn merge_items(
@@ -359,12 +383,8 @@ fn merge_items(
     file_ids: &HashMap<String, FileId>,
     program: &mut Program,
 ) -> HashMap<CanonicalKey, ItemId> {
-    let mut prod_items: HashSet<CanonicalKey> = HashSet::new();
-    let mut normal_role_items: HashSet<CanonicalKey> = HashSet::new();
-    let mut own_test_map: HashMap<CanonicalKey, bool> = HashMap::new();
     let mut key_to_id: HashMap<CanonicalKey, ItemId> = HashMap::new();
-    let mut raw_parents: Vec<Option<CanonicalKey>> = Vec::new();
-    let mut raw_keys: Vec<CanonicalKey> = Vec::new();
+    let mut gate_facts: Vec<ItemGateFacts<'_>> = Vec::new();
 
     for krate in crates {
         let role = krate.role.unwrap_or(Role::Normal);
@@ -372,16 +392,7 @@ fn merge_items(
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for item in &krate.items {
-            if role == Role::Normal {
-                normal_role_items.insert(item.key.clone());
-                if !krate.is_test_harness && !item.own_test {
-                    prod_items.insert(item.key.clone());
-                }
-            }
-            if item.own_test {
-                own_test_map.insert(item.key.clone(), true);
-            }
-            if let Some(&existing) = key_to_id.get(&item.key) {
+            let id = if let Some(&existing) = key_to_id.get(&item.key) {
                 if let Some(entry) = program.items.get_mut(existing.index()) {
                     entry.exported |= item.exported;
                     entry.allow_dead_code |= item.allow_dead_code;
@@ -393,91 +404,84 @@ fn merge_items(
                     entry.from_macro |= item.from_macro;
                     entry.is_cli_dto |= item.is_cli_dto;
                     if entry.crate_allow.is_none() {
-                        entry.crate_allow = crate_allow(item);
+                        entry.crate_allow.clone_from(&item.crate_allow);
                     }
                     if let (Some(dst), Some(src)) = (entry.field.as_mut(), item.field) {
                         dst.may_escape |= src.may_escape;
                     }
                 }
-                continue;
+                existing
+            } else {
+                let owner = ensure_module(&mut program.tree, package, &item.owner);
+                let file = item
+                    .file
+                    .as_deref()
+                    .and_then(|path| file_ids.get(path).copied());
+                let id = ItemId::new(program.items.len());
+                program.items.push(Item {
+                    name: item.name.clone(),
+                    owner,
+                    kind: item.kind,
+                    parent: None,
+                    file,
+                    line: item.line,
+                    column: item.column,
+                    trait_impl: item.trait_impl,
+                    takes_self: item.takes_self,
+                    exported: item.exported,
+                    allow_dead_code: item.allow_dead_code,
+                    dead_code_justified: item.dead_code_justified,
+                    is_entry_or_ffi: item.is_entry_or_ffi,
+                    is_async: item.is_async,
+                    async_like: item.async_like,
+                    stringly_error: item.stringly_error,
+                    from_macro: item.from_macro,
+                    is_cli_dto: item.is_cli_dto,
+                    gate: Gate::Production,
+                    field: item.field,
+                    crate_allow: item.crate_allow.clone(),
+                });
+                key_to_id.insert(item.key.clone(), id);
+                gate_facts.push(ItemGateFacts {
+                    parent: item.parent.as_ref(),
+                    in_normal_role: false,
+                    in_prod_pass: false,
+                    own_test: false,
+                });
+                id
+            };
+            if let Some(facts) = gate_facts.get_mut(id.index()) {
+                if role == Role::Normal {
+                    facts.in_normal_role = true;
+                    if !krate.is_test_harness && !item.own_test {
+                        facts.in_prod_pass = true;
+                    }
+                }
+                facts.own_test |= item.own_test;
             }
-            let owner = ensure_module(&mut program.tree, package, &item.owner);
-            let file = item
-                .file
-                .as_deref()
-                .and_then(|path| file_ids.get(path).copied());
-            let id = ItemId::new(program.items.len());
-            program.items.push(Item {
-                name: item.name.clone(),
-                owner,
-                kind: convert_item_kind(item.kind),
-                parent: None,
-                file,
-                line: item.line,
-                column: item.column,
-                trait_impl: item.trait_impl,
-                takes_self: item.takes_self,
-                exported: item.exported,
-                allow_dead_code: item.allow_dead_code,
-                dead_code_justified: item.dead_code_justified,
-                is_entry_or_ffi: item.is_entry_or_ffi,
-                is_async: item.is_async,
-                async_like: item.async_like,
-                stringly_error: item.stringly_error,
-                from_macro: item.from_macro,
-                is_cli_dto: item.is_cli_dto,
-                gate: Gate::Production,
-                field: item.field.map(convert_field_facts),
-                crate_allow: crate_allow(item),
-            });
-            key_to_id.insert(item.key.clone(), id);
-            raw_parents.push(item.parent.clone());
-            raw_keys.push(item.key.clone());
         }
     }
 
-    for (index, parent_key) in raw_parents.into_iter().enumerate() {
-        if let Some(parent_id) = parent_key.and_then(|key| key_to_id.get(&key).copied())
+    for (index, facts) in gate_facts.iter().enumerate() {
+        if let Some(parent_id) = facts.parent.and_then(|key| key_to_id.get(key).copied())
             && let Some(item) = program.items.get_mut(index)
         {
             item.parent = Some(parent_id);
         }
     }
 
-    settle_item_gates(
-        program,
-        &raw_keys,
-        &prod_items,
-        &normal_role_items,
-        &own_test_map,
-    );
+    settle_item_gates(program, &gate_facts);
     key_to_id
 }
 
-fn crate_allow(item: &RawItem) -> Option<CrateAllow> {
-    item.crate_allow.as_ref().map(|raw| CrateAllow {
-        file: raw.file.clone(),
-        line: raw.line,
-        column: raw.column,
-        lint: raw.lint.clone(),
-    })
-}
-
-fn settle_item_gates(
-    program: &mut Program,
-    raw_keys: &[CanonicalKey],
-    prod_items: &HashSet<CanonicalKey>,
-    normal_role_items: &HashSet<CanonicalKey>,
-    own_test_map: &HashMap<CanonicalKey, bool>,
-) {
+fn settle_item_gates(program: &mut Program, gate_facts: &[ItemGateFacts<'_>]) {
     let item_count = program.items.len();
     let mut initial_test = vec![false; item_count];
     let mut scope_test_flags = vec![false; item_count];
-    for index in 0..item_count {
-        let key = &raw_keys[index];
+    for (index, facts) in gate_facts.iter().enumerate() {
         let owner = program.items[index].owner;
-        let scope_test = program.tree.is_test(owner) || !normal_role_items.contains(key);
-        let own_test = own_test_map.get(key).copied().unwrap_or(false) || !prod_items.contains(key);
+        let scope_test = program.tree.is_test(owner) || !facts.in_normal_role;
+        let own_test = facts.own_test || !facts.in_prod_pass;
         scope_test_flags[index] = scope_test;
         initial_test[index] = own_test || scope_test;
     }
@@ -521,7 +525,7 @@ fn merge_references_and_clocks<'a>(
 
     let targets_with_prod: HashSet<(&str, &str)> = crates
         .iter()
-        .filter(|k| k.role.unwrap_or(Role::Normal) == Role::Normal && !k.is_test_harness)
+        .filter(|k| is_production_unit(k))
         .map(|k| (k.package.as_str(), k.target_src.as_str()))
         .collect();
 
@@ -554,19 +558,16 @@ fn merge_references_and_clocks<'a>(
                 raw.result,
                 raw.foreign_macro,
             );
-            let Some(test) = classify_ref_test(
-                program,
-                role,
-                krate.is_test_harness,
-                has_prod_pass,
-                raw.test,
-                from,
-                holder,
-                &dedup_key,
-                &seen_prod_refs,
-            ) else {
+            if role == Role::Normal && krate.is_test_harness && seen_prod_refs.contains(&dedup_key)
+            {
                 continue;
-            };
+            }
+            // Under `--test`, a reference absent from the target's production pass is test-only.
+            let test = role != Role::Normal
+                || (krate.is_test_harness && has_prod_pass)
+                || raw.test
+                || program.tree.is_test(from)
+                || holder.is_some_and(|h| program.item(h).is_test());
             if !test {
                 seen_prod_refs.insert(dedup_key);
             }
@@ -647,41 +648,6 @@ fn merge_crate_clocks(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn classify_ref_test(
-    program: &Program,
-    role: Role,
-    is_test_harness: bool,
-    has_prod_pass: bool,
-    raw_test: bool,
-    from: NodeId,
-    holder: Option<ItemId>,
-    dedup_key: &RefDedupKey,
-    seen_prod_refs: &HashSet<RefDedupKey>,
-) -> Option<bool> {
-    if role != Role::Normal {
-        return Some(true);
-    }
-    let holder_is_test = holder.is_some_and(|h| program.item(h).is_test());
-    if is_test_harness {
-        if seen_prod_refs.contains(dedup_key) {
-            return None;
-        }
-        if has_prod_pass {
-            // This target ran a production pass and this reference only exists under `--test`.
-            return Some(true);
-        }
-        let holder_prod = holder.is_some_and(|h| !program.item(h).is_test());
-        if !raw_test && !program.tree.is_test(from) && holder_prod {
-            Some(false)
-        } else {
-            Some(raw_test || program.tree.is_test(from) || holder_is_test)
-        }
-    } else {
-        Some(raw_test || program.tree.is_test(from) || holder_is_test)
-    }
-}
-
 fn merge_anti_slop_facts(
     crates: &[CrateFacts],
     file_ids: &HashMap<String, FileId>,
@@ -704,8 +670,7 @@ fn merge_errors_and_blocking(
     let mut seen_blocking: HashSet<(FileId, u32, Option<ItemId>, String, bool)> = HashSet::new();
 
     for krate in crates {
-        let role = krate.role.unwrap_or(Role::Normal);
-        if role != Role::Normal || krate.is_test_harness {
+        if !is_production_unit(krate) {
             continue;
         }
         let package = program
@@ -776,8 +741,8 @@ fn merge_traits(
     let mut seen_test_impls: HashSet<CanonicalKey> = HashSet::new();
 
     for krate in crates {
-        let role = krate.role.unwrap_or(Role::Normal);
-        if role == Role::Normal && !krate.is_test_harness {
+        let production = is_production_unit(krate);
+        if production {
             for key in &krate.derive_used {
                 if let Some(&id) = key_to_id.get(key) {
                     program.derive_used.insert(id);
@@ -816,30 +781,23 @@ fn merge_traits(
             let Some(&trait_item) = key_to_id.get(&raw.trait_key) else {
                 continue;
             };
-            let is_prod_pass = role == Role::Normal && !krate.is_test_harness && !raw.test;
-            if is_prod_pass {
-                if !seen_prod_impls.insert(raw.impl_key.clone()) {
-                    continue;
-                }
-                program.trait_impls.push(TraitImpl {
-                    trait_item,
-                    self_is_local_adt: raw.self_is_local_adt,
-                    is_blanket: raw.is_blanket,
-                    test: false,
-                });
-            } else {
-                if seen_prod_impls.contains(&raw.impl_key)
-                    || !seen_test_impls.insert(raw.impl_key.clone())
-                {
-                    continue;
-                }
-                program.trait_impls.push(TraitImpl {
-                    trait_item,
-                    self_is_local_adt: raw.self_is_local_adt,
-                    is_blanket: raw.is_blanket,
-                    test: true,
-                });
+            let test = !production || raw.test;
+            if seen_prod_impls.contains(&raw.impl_key)
+                || (test && seen_test_impls.contains(&raw.impl_key))
+            {
+                continue;
             }
+            if test {
+                seen_test_impls.insert(raw.impl_key.clone());
+            } else {
+                seen_prod_impls.insert(raw.impl_key.clone());
+            }
+            program.trait_impls.push(TraitImpl {
+                trait_item,
+                self_is_local_adt: raw.self_is_local_adt,
+                is_blanket: raw.is_blanket,
+                test,
+            });
         }
     }
 }
@@ -905,29 +863,19 @@ fn resolve_wrappers(
         }
         wrappers.insert(item, Wrapper::Forwarder { target, fields });
     }
+    let resolve_ids = |keys: &[CanonicalKey]| -> Vec<ItemId> {
+        keys.iter()
+            .filter_map(|key| key_to_id.get(key).copied())
+            .collect()
+    };
     for raw in raw_accessors {
         let Some(&item) = key_to_id.get(&raw.item) else {
             continue;
         };
-        let lent: Vec<ItemId> = raw
-            .lent
-            .iter()
-            .filter_map(|key| key_to_id.get(key).copied())
-            .collect();
-        let copied: Vec<ItemId> = raw
-            .copied
-            .iter()
-            .filter_map(|key| key_to_id.get(key).copied())
-            .collect();
-        let stored: Vec<ItemId> = raw
-            .stored
-            .iter()
-            .filter_map(|key| key_to_id.get(key).copied())
-            .collect();
-        wrappers.entry(item).or_insert(Wrapper::Accessor {
-            lent,
-            copied,
-            stored,
+        wrappers.entry(item).or_insert_with(|| Wrapper::Accessor {
+            lent: resolve_ids(&raw.lent),
+            copied: resolve_ids(&raw.copied),
+            stored: resolve_ids(&raw.stored),
             to_read: raw.to_read,
         });
     }
@@ -1023,33 +971,6 @@ fn relax(program: &mut Program, accesses: &[WireAccess]) {
         {
             reference.copies = copies;
         }
-    }
-}
-
-fn convert_item_kind(kind: WireItemKind) -> ItemKind {
-    match kind {
-        WireItemKind::Type => ItemKind::Type,
-        WireItemKind::Impl => ItemKind::Impl,
-        WireItemKind::Function => ItemKind::Function,
-        WireItemKind::Field => ItemKind::Field,
-        WireItemKind::Variant => ItemKind::Variant,
-        WireItemKind::Constant => ItemKind::Constant,
-    }
-}
-
-fn convert_shape(shape: WireShape) -> Shape {
-    match shape {
-        WireShape::Nothing => Shape::Nothing,
-        WireShape::Scalar => Shape::Scalar,
-        WireShape::Plain => Shape::Plain,
-        WireShape::Other => Shape::Other,
-    }
-}
-
-fn convert_field_facts(facts: WireFieldFacts) -> FieldFacts {
-    FieldFacts {
-        shape: convert_shape(facts.shape),
-        may_escape: facts.may_escape,
     }
 }
 
@@ -1152,10 +1073,7 @@ fn merge_tasks_and_stubs(
     let mut seen_tasks: HashSet<(FileId, u32, u32)> = HashSet::new();
     let mut seen_stubs: HashSet<ItemId> = HashSet::new();
     for krate in crates {
-        if krate.role.unwrap_or(Role::Normal) != Role::Normal
-            || krate.is_test_harness
-            || krate.target_kind == TargetKind::Example
-        {
+        if !is_production_unit(krate) || krate.target_kind == TargetKind::Example {
             continue;
         }
         let package = program
@@ -1227,8 +1145,7 @@ fn merge_config_and_layers(
     let mut fields: BTreeMap<CanonicalKey, ConfigField> = BTreeMap::new();
     let mut layer_fns: BTreeMap<CanonicalKey, RawLayerFn> = BTreeMap::new();
     for krate in crates {
-        let production =
-            krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness;
+        let production = is_production_unit(krate);
         for raw in &krate.config_fields {
             fields
                 .entry(raw.field.clone())

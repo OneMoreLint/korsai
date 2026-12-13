@@ -133,9 +133,7 @@ pub fn blocking_file_io<'tcx>(
 
 fn is_file<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> bool {
     for _ in 0..4 {
-        while let ty::Ref(_, inner, _) = ty.kind() {
-            ty = inner;
-        }
+        ty = ty.peel_refs();
         let ty::Adt(adt, args) = ty.kind() else {
             return false;
         };
@@ -149,10 +147,7 @@ fn is_file<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> bool {
         if !FILE_WRAPPERS.contains(&name.as_str()) {
             return false;
         }
-        let Some(inner) = args.iter().find_map(|arg| match arg.kind() {
-            GenericArgKind::Type(inner) => Some(inner),
-            _ => None,
-        }) else {
+        let Some(inner) = args.types().next() else {
             return false;
         };
         ty = inner;

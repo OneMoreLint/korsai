@@ -147,11 +147,9 @@ impl CrateScan {
         let decl_file = span_file_path(source_map, item.span);
         let inner_file = span_file_path(source_map, module.spans.inner_span);
         // A module in a file of its own (`mod util;`); an inline one shares its parent's file.
-        let own_file = match (&decl_file, &inner_file) {
-            (Some(decl), Some(inner)) if decl != inner => Some(inner),
-            (None, Some(inner)) => Some(inner),
-            _ => None,
-        };
+        let own_file = inner_file
+            .as_ref()
+            .filter(|inner| decl_file.as_ref() != Some(*inner));
         let raw = if let Some(abs) = own_file {
             let rel = relative_path(ws_root, abs);
             let (lines, generated) = file_stats(abs);
@@ -224,7 +222,7 @@ fn wasm_bindgen_exports(tcx: TyCtxt<'_>) -> Vec<String> {
             if let Attribute::Parsed(AttributeKind::ExportName { name, .. }) = attr {
                 let name = name.as_str();
                 if name.starts_with("__wbg_") || name.starts_with("__wasm_bindgen") {
-                    exports.push(name.to_owned());
+                    exports.push(name.to_ascii_lowercase());
                 }
             }
         }

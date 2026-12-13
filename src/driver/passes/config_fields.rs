@@ -43,7 +43,7 @@ pub fn extract<'tcx>(
         reads: BTreeMap::new(),
         uses: BTreeSet::new(),
     };
-    for owner in tcx.hir_crate_items(()).body_owners() {
+    for owner in tcx.hir_body_owners() {
         if in_derived_code(tcx, owner) {
             continue;
         }
@@ -93,11 +93,22 @@ const EXTRACTORS: [&str; 5] = [
     "rmcp::handler::server::tool::Parameters",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundDirection {
+    Load,
+    Output,
+}
+
 /// The config trait a derive implements, read off the trait's crate and name.
 fn config_trait(tcx: TyCtxt<'_>, trait_did: DefId) -> Option<ConfigSource> {
-    let krate = tcx.crate_name(trait_did.krate);
-    let name = tcx.item_name(trait_did);
-    match (krate.as_str(), name.as_str()) {
+    config_trait_name(
+        tcx.crate_name(trait_did.krate).as_str(),
+        tcx.item_name(trait_did).as_str(),
+    )
+}
+
+fn config_trait_name(krate: &str, name: &str) -> Option<ConfigSource> {
+    match (krate, name) {
         ("serde" | "serde_core", "Deserialize") => Some(ConfigSource::Deserialize),
         ("clap" | "clap_builder", "Parser" | "Args" | "Subcommand" | "FromArgMatches") => {
             Some(ConfigSource::Clap)
@@ -106,16 +117,18 @@ fn config_trait(tcx: TyCtxt<'_>, trait_did: DefId) -> Option<ConfigSource> {
     }
 }
 
-/// Whether a bound on `trait_did` deserializes (`Some(false)`) or serializes (`Some(true)`).
-fn bound_use(tcx: TyCtxt<'_>, trait_did: DefId) -> Option<bool> {
-    if config_trait(tcx, trait_did).is_some() {
-        return Some(false);
-    }
+/// Whether a bound on `trait_did` deserializes ([`BoundDirection::Load`]) or serializes
+/// ([`BoundDirection::Output`]).
+fn bound_direction(tcx: TyCtxt<'_>, trait_did: DefId) -> Option<BoundDirection> {
     let krate = tcx.crate_name(trait_did.krate);
     let name = tcx.item_name(trait_did);
-    match (krate.as_str(), name.as_str()) {
-        ("serde" | "serde_core", "DeserializeOwned") => Some(false),
-        ("serde" | "serde_core", "Serialize") => Some(true),
+    let (krate, name) = (krate.as_str(), name.as_str());
+    if config_trait_name(krate, name).is_some() {
+        return Some(BoundDirection::Load);
+    }
+    match (krate, name) {
+        ("serde" | "serde_core", "DeserializeOwned") => Some(BoundDirection::Load),
+        ("serde" | "serde_core", "Serialize") => Some(BoundDirection::Output),
         _ => None,
     }
 }
@@ -138,14 +151,8 @@ fn is_derived(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
 
 /// Whether `owner` is (inside) a derive-generated item, such as serde's `impl Deserialize`.
 fn in_derived_code(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
-    let mut at = Some(owner);
-    while let Some(def_id) = at {
-        if is_derived(tcx, def_id) {
-            return true;
-        }
-        at = tcx.opt_local_parent(def_id);
-    }
-    false
+    std::iter::successors(Some(owner), |&def_id| tcx.opt_local_parent(def_id))
+        .any(|def_id| is_derived(tcx, def_id))
 }
 
 /// Workspace types whose config trait impl is derived in this crate.
@@ -321,11 +328,13 @@ impl<'tcx> Walker<'_, 'tcx> {
         expr: &'tcx Expr<'tcx>,
         base: &'tcx Expr<'tcx>,
     ) {
-        let assigned = matches!(
+        if matches!(
             self.tcx.parent_hir_node(expr.hir_id),
-            Node::Expr(parent) if matches!(parent.kind, ExprKind::Assign(lhs, ..) if lhs.hir_id == expr.hir_id)
-        );
-        if assigned {
+            Node::Expr(Expr {
+                kind: ExprKind::Assign(lhs, ..),
+                ..
+            }) if lhs.hir_id == expr.hir_id
+        ) {
             return;
         }
         let ty::Adt(adt, _) = types::peel_refs(typeck.expr_ty_adjusted(base)).kind() else {
@@ -372,18 +381,24 @@ impl<'tcx> Walker<'_, 'tcx> {
     /// Records a production call whose callee is bounded by a config or `Serialize` trait.
     fn call(&mut self, typeck: &'tcx TypeckResults<'tcx>, expr: &'tcx Expr<'tcx>) {
         let (callee, args_at) = match expr.kind {
-            ExprKind::MethodCall(..) => (typeck.type_dependent_def_id(expr.hir_id), expr.hir_id),
-            ExprKind::Call(func, _) => match func.kind {
-                ExprKind::Path(ref qpath) => match typeck.qpath_res(qpath, func.hir_id) {
-                    Res::Def(DefKind::Fn | DefKind::AssocFn, did) => (Some(did), func.hir_id),
-                    _ => (None, func.hir_id),
-                },
-                _ => (None, func.hir_id),
-            },
+            ExprKind::MethodCall(..) => {
+                let Some(did) = typeck.type_dependent_def_id(expr.hir_id) else {
+                    return;
+                };
+                (did, expr.hir_id)
+            }
+            ExprKind::Call(func, _) => {
+                let ExprKind::Path(ref qpath) = func.kind else {
+                    return;
+                };
+                let Res::Def(DefKind::Fn | DefKind::AssocFn, did) =
+                    typeck.qpath_res(qpath, func.hir_id)
+                else {
+                    return;
+                };
+                (did, func.hir_id)
+            }
             _ => return,
-        };
-        let Some(callee) = callee else {
-            return;
         };
         let Some(args) = typeck.node_args_opt(args_at) else {
             return;
@@ -397,14 +412,14 @@ impl<'tcx> Walker<'_, 'tcx> {
                 continue;
             };
             let bound = bound.skip_binder();
-            let Some(output) = bound_use(self.tcx, bound.def_id()) else {
+            let Some(direction) = bound_direction(self.tcx, bound.def_id()) else {
                 continue;
             };
             let config_crate = CONFIG_CRATES.contains(&self.tcx.crate_name(callee.krate).as_str());
             for owner in workspace_types(self.keys, bound.self_ty()) {
                 self.uses.insert(RawConfigUse {
                     owner,
-                    output,
+                    output: direction == BoundDirection::Output,
                     config_crate,
                 });
             }

@@ -20,7 +20,8 @@ use rustc_span::Span;
 
 use korsai::wire::{CanonicalKey, CrateFacts, RawLayerFn, RawLayerType, WireLayer};
 
-use crate::body::{peel_try_or_await, single_name};
+use crate::access::peel_try_or_await;
+use crate::body::single_name;
 use crate::errors;
 use crate::files::span_location;
 use crate::keys::KeyBuilder;
@@ -52,7 +53,7 @@ pub fn extract<'tcx>(
 ) {
     let derefs = deref_types(tcx);
     let mut types: BTreeMap<CanonicalKey, RawLayerType> = BTreeMap::new();
-    for owner in tcx.hir_crate_items(()).body_owners() {
+    for owner in tcx.hir_body_owners() {
         let Some((layer, adt)) = own_layer(tcx, keys, owner) else {
             continue;
         };
@@ -69,32 +70,10 @@ pub fn extract<'tcx>(
         if let (WireLayer::Type(key), Some(adt)) = (&layer, adt)
             && !types.contains_key(key)
         {
-            let at = tcx.def_ident_span(adt).unwrap_or_else(|| tcx.def_span(adt));
-            let (file, line, column) = span_location(tcx, ws_root, at);
-            let def = tcx.adt_def(adt);
-            types.insert(
-                key.clone(),
-                RawLayerType {
-                    key: key.clone(),
-                    file,
-                    line,
-                    column,
-                    newtype: def.is_struct()
-                        && def.non_enum_variant().ctor_kind() == Some(CtorKind::Fn)
-                        && def.non_enum_variant().fields.len() == 1,
-                    deref: derefs.contains(&adt),
-                },
-            );
+            types.insert(key.clone(), layer_type(tcx, ws_root, key, adt, &derefs));
         }
         let (file, line, column) = span_location(tcx, ws_root, span);
-        let reader = Reader {
-            tcx,
-            keys,
-            typeck: tcx.typeck(owner),
-            params: Vec::new(),
-        };
-        let target = reader
-            .forwards_to(tcx.hir_body_owned_by(owner))
+        let target = forwards_to(tcx, keys, owner)
             .filter(|&callee| callee != owner.to_def_id())
             .and_then(|callee| Some((keys.key_for_def(callee)?, target_layer(tcx, keys, callee)?)))
             .filter(|(_, target)| *target != layer);
@@ -113,6 +92,39 @@ pub fn extract<'tcx>(
     facts.layer_types = types.into_values().collect();
 }
 
+fn layer_type(
+    tcx: TyCtxt<'_>,
+    ws_root: &Path,
+    key: &CanonicalKey,
+    adt: DefId,
+    derefs: &HashSet<DefId>,
+) -> RawLayerType {
+    let at = tcx.def_ident_span(adt).unwrap_or_else(|| tcx.def_span(adt));
+    let (file, line, column) = span_location(tcx, ws_root, at);
+    let def = tcx.adt_def(adt);
+    RawLayerType {
+        key: key.clone(),
+        file,
+        line,
+        column,
+        newtype: def.is_struct()
+            && def.non_enum_variant().ctor_kind() == Some(CtorKind::Fn)
+            && def.non_enum_variant().fields.len() == 1,
+        deref: derefs.contains(&adt),
+    }
+}
+
+fn impl_adt(tcx: TyCtxt<'_>, impl_did: DefId) -> Option<DefId> {
+    let self_ty = tcx
+        .type_of(impl_did)
+        .instantiate_identity()
+        .skip_normalization();
+    match self_ty.kind() {
+        ty::Adt(adt, _) => Some(adt.did()),
+        _ => None,
+    }
+}
+
 /// The layer of a function defined here: its inherent impl's self type, or its module.
 fn own_layer(
     tcx: TyCtxt<'_>,
@@ -123,7 +135,7 @@ fn own_layer(
     match tcx.def_kind(owner) {
         DefKind::Fn if tcx.def_kind(parent) == DefKind::Mod => {
             let did = owner.to_def_id();
-            let package = keys.package_for_def(did)?;
+            let package = keys.package_for_def(did)?.to_owned();
             Some((
                 WireLayer::Module {
                     package,
@@ -133,17 +145,8 @@ fn own_layer(
             ))
         }
         DefKind::AssocFn if matches!(tcx.def_kind(parent), DefKind::Impl { of_trait: false }) => {
-            let self_ty = tcx
-                .type_of(parent.to_def_id())
-                .instantiate_identity()
-                .skip_normalization();
-            let ty::Adt(adt, _) = self_ty.kind() else {
-                return None;
-            };
-            Some((
-                WireLayer::Type(keys.key_for_def(adt.did())?),
-                Some(adt.did()),
-            ))
+            let adt = impl_adt(tcx, parent.to_def_id())?;
+            Some((WireLayer::Type(keys.key_for_def(adt)?), Some(adt)))
         }
         _ => None,
     }
@@ -157,19 +160,13 @@ fn target_layer(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, callee: DefId) -> Op
     let parent = tcx.opt_parent(callee)?;
     match (tcx.def_kind(callee), tcx.def_kind(parent)) {
         (DefKind::Fn, DefKind::Mod) => Some(WireLayer::Module {
-            package: keys.package_for_def(callee)?,
+            package: keys.package_for_def(callee)?.to_owned(),
             path: keys.module_path(callee),
         }),
         (DefKind::AssocFn, DefKind::Trait) => Some(WireLayer::Trait(keys.key_for_def(parent)?)),
         (DefKind::AssocFn, DefKind::Impl { .. }) => {
-            let self_ty = tcx
-                .type_of(parent)
-                .instantiate_identity()
-                .skip_normalization();
-            match self_ty.kind() {
-                ty::Adt(adt, _) => Some(WireLayer::Type(keys.key_for_def(adt.did())?)),
-                _ => None,
-            }
+            let adt = impl_adt(tcx, parent)?;
+            Some(WireLayer::Type(keys.key_for_def(adt)?))
         }
         _ => None,
     }
@@ -228,12 +225,8 @@ fn deref_types(tcx: TyCtxt<'_>) -> HashSet<DefId> {
         if !wanted.contains(&Some(trait_did)) {
             continue;
         }
-        let self_ty = tcx
-            .type_of(impl_did)
-            .instantiate_identity()
-            .skip_normalization();
-        if let ty::Adt(adt, _) = self_ty.kind() {
-            found.insert(adt.did());
+        if let Some(adt) = impl_adt(tcx, impl_did) {
+            found.insert(adt);
         }
     }
     found
@@ -263,25 +256,32 @@ fn is_ffi(tcx: TyCtxt<'_>, owner: LocalDefId, span: Span) -> bool {
     )
 }
 
+fn forwards_to<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    keys: &KeyBuilder<'_, 'tcx>,
+    owner: LocalDefId,
+) -> Option<DefId> {
+    let body = tcx.hir_body_owned_by(owner);
+    let reader = Reader {
+        tcx,
+        keys,
+        typeck: tcx.typeck(owner),
+        params: body.params,
+    };
+    reader.target(body)
+}
+
 struct Reader<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
-    params: Vec<String>,
+    params: &'tcx [hir::Param<'tcx>],
 }
 
 impl<'tcx> Reader<'_, 'tcx> {
     /// The function a body only forwards to, passing its parameters (or `self`) unchanged:
     /// `self.repo.get_user(id)`, `self.repo.get_user(id).await?`, `Ok(store::load(path)?)`.
-    fn forwards_to(mut self, body: &'tcx Body<'tcx>) -> Option<DefId> {
-        self.params = body
-            .params
-            .iter()
-            .filter_map(|param| match param.pat.kind {
-                PatKind::Binding(_, _, ident, None) => Some(ident.as_str().to_owned()),
-                _ => None,
-            })
-            .collect();
+    fn target(&self, body: &'tcx Body<'tcx>) -> Option<DefId> {
         let mut value = body.value;
         if let ExprKind::Closure(closure) = value.kind
             && matches!(
@@ -427,11 +427,16 @@ impl<'tcx> Reader<'_, 'tcx> {
 
     /// An argument that hands on a parameter, `self`, or a field of either unchanged.
     fn is_passed(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        let root = self.peel_fields(expr);
+        self.is_param(root) || single_name(root) == Some("self")
+    }
+
+    fn peel_fields(&self, expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
         let mut expr = self.peel_arg(expr);
         while let ExprKind::Field(base, _) = expr.kind {
             expr = self.peel_arg(base);
         }
-        self.is_param(expr) || single_name(expr) == Some("self")
+        expr
     }
 
     fn peel_arg(&self, mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
@@ -453,16 +458,19 @@ impl<'tcx> Reader<'_, 'tcx> {
 
     /// `self`, or a chain of field projections on it (`self.repo`, `self.inner.store`).
     fn is_self_path(&self, expr: &'tcx Expr<'tcx>) -> bool {
-        let mut expr = self.peel_arg(expr);
-        while let ExprKind::Field(base, _) = expr.kind {
-            expr = self.peel_arg(base);
-        }
-        single_name(expr) == Some("self")
+        single_name(self.peel_fields(expr)) == Some("self")
     }
 
     fn is_param(&self, expr: &Expr<'_>) -> bool {
-        single_name(expr)
-            .is_some_and(|name| name != "self" && self.params.iter().any(|p| p == name))
+        single_name(expr).is_some_and(|name| {
+            name != "self"
+                && self.params.iter().any(|param| {
+                    matches!(
+                        param.pat.kind,
+                        PatKind::Binding(_, _, ident, None) if ident.as_str() == name
+                    )
+                })
+        })
     }
 
     fn is_std_method(&self, call: &Expr<'_>, names: &[&str]) -> bool {
@@ -489,7 +497,7 @@ impl<'tcx> Reader<'_, 'tcx> {
         [LangItem::ResultOk, LangItem::OptionSome]
             .into_iter()
             .any(|item| self.tcx.is_lang_item(variant, item) || self.tcx.is_lang_item(ctor, item))
-            && self.keys.package_for_def(ctor).is_none()
+            && !self.keys.is_workspace_def(ctor)
     }
 }
 

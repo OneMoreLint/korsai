@@ -128,21 +128,11 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         };
         match &item.kind {
             ItemKind::Struct(_, _, fields) | ItemKind::Union(_, _, fields) => {
-                let mut raw = self.raw(key.clone(), None, &written);
-                self.set_dead_code(&mut raw, local_did);
-                raw.is_entry_or_ffi =
-                    errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, item.span);
-                raw.is_cli_dto = self.scan.cli_dto_types.contains(&def_id);
-                self.out.items.push(raw);
+                self.push_adt(local_did, &key, &written, item.span);
                 self.fields(fields, &written.owner, &key);
             }
             ItemKind::Enum(_, _, enum_def) => {
-                let mut raw = self.raw(key.clone(), None, &written);
-                self.set_dead_code(&mut raw, local_did);
-                raw.is_entry_or_ffi =
-                    errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, item.span);
-                raw.is_cli_dto = self.scan.cli_dto_types.contains(&def_id);
-                self.out.items.push(raw);
+                self.push_adt(local_did, &key, &written, item.span);
                 for variant in enum_def.variants {
                     if let Some(variant_key) = self.keys.key_for_def(variant.def_id.to_def_id()) {
                         let at = Written {
@@ -171,6 +161,20 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             ItemKind::Fn { sig, body, .. } => self.function(item, key, &written, sig, *body),
             _ => {}
         }
+    }
+
+    fn push_adt(
+        &mut self,
+        local_did: LocalDefId,
+        key: &CanonicalKey,
+        written: &Written,
+        span: Span,
+    ) {
+        let mut raw = self.raw(key.clone(), None, written);
+        self.set_dead_code(&mut raw, local_did);
+        raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, span);
+        raw.is_cli_dto = self.scan.cli_dto_types.contains(&local_did.to_def_id());
+        self.out.items.push(raw);
     }
 
     fn trait_items(
@@ -304,31 +308,26 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     || (public && parent_exported),
                 from_macro: impl_from_macro || is_non_include_macro(impl_item.span),
             };
-            let (takes_self, is_async, is_extern, async_like) = match &impl_item.kind {
-                ImplItemKind::Fn(sig, body) => (
-                    sig.decl.implicit_self().has_implicit_self(),
-                    sig.header.is_async(),
-                    !matches!(sig.header.abi, ExternAbi::Rust),
-                    !sig.header.is_async()
-                        && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body)),
-                ),
-                _ => (false, false, false, false),
-            };
+            let is_extern = matches!(
+                &impl_item.kind,
+                ImplItemKind::Fn(sig, _) if !matches!(sig.header.abi, ExternAbi::Rust)
+            );
             let name = impl_item.ident.as_str();
             let ffi = errors::is_entry_or_ffi(self.tcx, local_did, is_extern, name, impl_item.span)
                 || is_wasm_bindgen_export(&self.scan.wasm_exports, name);
-            let stringly = matches!(impl_item.kind, ImplItemKind::Fn(..))
-                && public
-                && !ffi
-                && errors::is_stringly_error_fn(self.tcx, local_did, is_async);
             let mut raw = self.raw(key, Some(parent.clone()), &written);
             raw.trait_impl = trait_impl;
-            raw.takes_self = takes_self;
             self.set_dead_code(&mut raw, local_did);
             raw.is_entry_or_ffi = ffi;
-            raw.is_async = is_async;
-            raw.async_like = async_like;
-            raw.stringly_error = stringly;
+            if let ImplItemKind::Fn(sig, body) = &impl_item.kind {
+                let is_async = sig.header.is_async();
+                raw.takes_self = sig.decl.implicit_self().has_implicit_self();
+                raw.is_async = is_async;
+                raw.async_like = !is_async
+                    && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body));
+                raw.stringly_error =
+                    public && !ffi && errors::is_stringly_error_fn(self.tcx, local_did, is_async);
+            }
             self.out.items.push(raw);
         }
     }
@@ -416,8 +415,7 @@ fn is_wasm_bindgen_export(exports: &[String], fn_name: &str) -> bool {
     let lowered = fn_name.to_ascii_lowercase();
     let needle = format!("_{lowered}_");
     let suffix = format!("_{lowered}");
-    exports.iter().any(|export| {
-        let export = export.to_ascii_lowercase();
-        export.contains(&needle) || export.ends_with(&suffix)
-    })
+    exports
+        .iter()
+        .any(|export| export.contains(&needle) || export.ends_with(&suffix))
 }

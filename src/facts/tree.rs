@@ -14,15 +14,14 @@ pub enum NodeKind {
 pub struct Node {
     pub name: String,
     pub kind: NodeKind,
-    pub parent: Option<NodeId>,
-    pub depth: u32,
+    parent: Option<NodeId>,
     pub test: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct Tree {
     nodes: Vec<Node>,
-    children: HashMap<(NodeId, String), NodeId>,
+    children: HashMap<NodeId, HashMap<String, NodeId>>,
 }
 
 impl Default for Tree {
@@ -37,7 +36,6 @@ impl Tree {
             name: String::new(),
             kind: NodeKind::Workspace,
             parent: None,
-            depth: 0,
             test: false,
         };
         Tree {
@@ -51,20 +49,24 @@ impl Tree {
     }
 
     pub fn child(&mut self, parent: NodeId, kind: NodeKind, name: &str) -> NodeId {
-        let key = (parent, name.to_owned());
-        if let Some(&id) = self.children.get(&key) {
+        if let Some(&id) = self
+            .children
+            .get(&parent)
+            .and_then(|by_name| by_name.get(name))
+        {
             return id;
         }
         let id = NodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
-        let depth = self.node(parent).depth + 1;
         self.nodes.push(Node {
             name: name.to_owned(),
             kind,
             parent: Some(parent),
-            depth,
             test: false,
         });
-        self.children.insert(key, id);
+        self.children
+            .entry(parent)
+            .or_default()
+            .insert(name.to_owned(), id);
         id
     }
 

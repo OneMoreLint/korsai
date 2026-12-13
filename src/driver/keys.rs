@@ -14,7 +14,7 @@ pub struct KeyBuilder<'a, 'tcx> {
     /// Leading module segment for items defined in this target, `None` for the package's
     /// primary target (see [`target_segment`]).
     target_segment: Option<String>,
-    lib_crate_to_package: HashMap<String, String>,
+    lib_crate_to_package: HashMap<&'a str, &'a str>,
 }
 
 impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
@@ -22,7 +22,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         let mut lib_crate_to_package = HashMap::new();
         for pkg in &plan.packages {
             if let Some(lib_crate) = &pkg.lib_crate {
-                lib_crate_to_package.insert(lib_crate.clone(), pkg.package.clone());
+                lib_crate_to_package.insert(lib_crate.as_str(), pkg.package.as_str());
             }
         }
         Self {
@@ -39,12 +39,12 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         self.target_segment.iter().cloned().collect()
     }
 
-    pub fn package_for_def(&self, def_id: DefId) -> Option<String> {
+    pub fn package_for_def(&self, def_id: DefId) -> Option<&'a str> {
         if def_id.is_local() {
-            return Some(self.current_package.to_owned());
+            return Some(self.current_package);
         }
         let krate = self.tcx.crate_name(def_id.krate);
-        self.lib_crate_to_package.get(krate.as_str()).cloned()
+        self.lib_crate_to_package.get(krate.as_str()).copied()
     }
 
     pub fn is_workspace_def(&self, def_id: DefId) -> bool {
@@ -116,7 +116,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         let (kind, name) = self.kind_and_name(def_id)?;
         let module = self.module_path(def_id);
         Some(CanonicalKey {
-            package,
+            package: package.to_owned(),
             module,
             kind,
             name,
@@ -167,12 +167,12 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
                 WireItemKind::Constant,
                 self.tcx.item_name(def_id).as_str().to_owned(),
             )),
-            DefKind::Impl { .. } => Some((WireItemKind::Impl, self.impl_names(def_id).1)),
+            DefKind::Impl { .. } => Some((WireItemKind::Impl, self.impl_name(def_id))),
             DefKind::AssocFn | DefKind::AssocConst | DefKind::AssocTy => {
                 let parent_did = self.tcx.parent(def_id);
                 let prefix = match self.tcx.def_kind(parent_did) {
                     DefKind::Trait => self.tcx.item_name(parent_did).as_str().to_owned(),
-                    DefKind::Impl { .. } => self.impl_names(parent_did).0,
+                    DefKind::Impl { .. } => self.impl_assoc_prefix(parent_did),
                     _ => return None,
                 };
                 let kind = match def_kind {
@@ -208,13 +208,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
 
     pub fn local_impl_target(&self, impl_did: DefId) -> Option<CanonicalKey> {
         let impl_pkg = self.package_for_def(impl_did)?;
-        let self_ty = types::peel_refs(
-            self.tcx
-                .type_of(impl_did)
-                .instantiate_identity()
-                .skip_normalization(),
-        );
-        let ty::Adt(adt_def, _) = self_ty.kind() else {
+        let ty::Adt(adt_def, _) = self.impl_self_ty(impl_did).kind() else {
             return None;
         };
         let adt_pkg = self.package_for_def(adt_def.did())?;
@@ -224,40 +218,52 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         self.key_for_def(adt_def.did())
     }
 
-    /// Returns `(assoc item prefix, impl item name)` for an impl block.
-    ///
-    /// Generic arguments of the trait and of the self type are part of the name, so
-    /// `impl Handler<u8> for Svc` and `impl Handler<u16> for Svc` stay apart
-    /// (`<Svc as Handler<u8>>`, `<Svc as Handler<u16>>`), as do `impl Foo<u8>` and `impl Foo<u16>`.
-    /// Lifetimes are left out. An inherent impl over the type's own parameters keeps the bare
-    /// type name as prefix (`Foo::new`), a concrete instantiation spells it out (`Foo<u8>::new`).
-    fn impl_names(&self, impl_did: DefId) -> (String, String) {
-        let self_ty = types::peel_refs(
+    fn impl_self_ty(&self, impl_did: DefId) -> ty::Ty<'tcx> {
+        types::peel_refs(
             self.tcx
                 .type_of(impl_did)
                 .instantiate_identity()
                 .skip_normalization(),
-        );
-        let type_text = self.ty_text(self_ty);
-        if let Some(tr) = self.tcx.impl_opt_trait_ref(impl_did) {
-            let trait_ref = tr.instantiate_identity().skip_normalization();
-            let trait_name = self.tcx.item_name(trait_ref.def_id);
-            let args = self.args_text(trait_ref.args.iter().skip(1));
-            let prefix = format!("<{type_text} as {trait_name}{args}>");
-            (prefix.clone(), prefix)
-        } else {
-            let assoc_prefix = match self_ty.kind() {
-                ty::Adt(adt_def, args)
-                    if args.types().all(|arg| matches!(arg.kind(), ty::Param(_)))
-                        && args
-                            .consts()
-                            .all(|arg| matches!(arg.kind(), ty::ConstKind::Param(_))) =>
-                {
-                    self.tcx.item_name(adt_def.did()).as_str().to_owned()
-                }
-                _ => type_text.clone(),
-            };
-            (assoc_prefix, format!("impl {type_text}"))
+        )
+    }
+
+    fn trait_impl_text(&self, impl_did: DefId, self_ty: ty::Ty<'tcx>) -> Option<String> {
+        let tr = self.tcx.impl_opt_trait_ref(impl_did)?;
+        let trait_ref = tr.instantiate_identity().skip_normalization();
+        let trait_name = self.tcx.item_name(trait_ref.def_id);
+        let args = self.args_text(trait_ref.args.iter().skip(1));
+        Some(format!("<{} as {trait_name}{args}>", self.ty_text(self_ty)))
+    }
+
+    /// Canonical name of an `impl` item itself (`impl Foo<u8>` or `<Svc as Handler<u8>>`).
+    ///
+    /// Generic arguments of the trait and of the self type are part of the name, so
+    /// `impl Handler<u8> for Svc` and `impl Handler<u16> for Svc` stay apart, as do
+    /// `impl Foo<u8>` and `impl Foo<u16>`. Lifetimes are left out.
+    fn impl_name(&self, impl_did: DefId) -> String {
+        let self_ty = self.impl_self_ty(impl_did);
+        self.trait_impl_text(impl_did, self_ty)
+            .unwrap_or_else(|| format!("impl {}", self.ty_text(self_ty)))
+    }
+
+    /// Prefix for associated items of an `impl` block. An inherent impl over the type's own
+    /// parameters keeps the bare type name (`Foo::new`); a concrete instantiation spells it out
+    /// (`Foo<u8>::new`).
+    fn impl_assoc_prefix(&self, impl_did: DefId) -> String {
+        let self_ty = self.impl_self_ty(impl_did);
+        if let Some(trait_text) = self.trait_impl_text(impl_did, self_ty) {
+            return trait_text;
+        }
+        match self_ty.kind() {
+            ty::Adt(adt_def, args)
+                if args.types().all(|arg| matches!(arg.kind(), ty::Param(_)))
+                    && args
+                        .consts()
+                        .all(|arg| matches!(arg.kind(), ty::ConstKind::Param(_))) =>
+            {
+                self.tcx.item_name(adt_def.did()).as_str().to_owned()
+            }
+            _ => self.ty_text(self_ty),
         }
     }
 

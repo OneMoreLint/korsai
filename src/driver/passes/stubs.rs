@@ -82,16 +82,36 @@ fn stub(
     if !matches!(kind, DefKind::Fn | DefKind::AssocFn) || tcx.def_span(did).from_expansion() {
         return None;
     }
-    let item = keys.key_for_def(did)?;
-    let trait_impl = trait_of(tcx, did)?;
     let body = tcx.hir_body_owned_by(owner);
     let has_self = kind == DefKind::AssocFn && tcx.associated_item(did).is_method();
-    let params: Vec<&hir::Param<'_>> = body.params.iter().skip(usize::from(has_self)).collect();
-    if params.is_empty() {
+    let params = body
+        .params
+        .get(usize::from(has_self)..)
+        .filter(|params| !params.is_empty())?;
+    let trait_impl = trait_of(tcx, did)?;
+    let value = constant_body(
+        tcx,
+        tcx.typeck(owner),
+        body.value,
+        tcx.asyncness(did).is_async(),
+    )?;
+    if is_noop_by_name(tcx, did) || is_platform_variant(tcx, owner) {
         return None;
     }
-    let typeck = tcx.typeck(owner);
-    let value = constant_body(tcx, typeck, body.value, tcx.asyncness(did).is_async())?;
+    let item = keys.key_for_def(did)?;
+    let (Some(file), line, column) = span_location(tcx, ws_root, tcx.def_ident_span(did)?) else {
+        return None;
+    };
+
+    // Only a placeholder comment tells an unfinished body from a constant that is the right
+    // answer (vtable slots, protocol methods, platform fallbacks): without one, no finding.
+    let hir_id = tcx.local_def_id_to_hir_id(owner);
+    let marker = comments_around(tcx, tcx.hir_span_with_body(hir_id))
+        .into_iter()
+        .find(|line| is_placeholder_comment(line))?
+        .chars()
+        .take(100)
+        .collect();
     let source_map = tcx.sess.source_map();
     let returns = source_map
         .span_to_snippet(value.span.source_callsite())
@@ -106,22 +126,6 @@ fn stub(
                 .map_or_else(|_| "_".to_owned(), |text| collapse(&text)),
         })
         .collect();
-
-    // Only a placeholder comment tells an unfinished body from a constant that is the right
-    // answer (vtable slots, protocol methods, platform fallbacks): without one, no finding.
-    let hir_id = tcx.local_def_id_to_hir_id(owner);
-    let marker = comments_around(tcx, tcx.hir_span_with_body(hir_id))
-        .into_iter()
-        .find(|line| is_placeholder_comment(line))?
-        .chars()
-        .take(100)
-        .collect();
-    if is_noop_by_name(tcx, did) || is_platform_variant(tcx, owner) {
-        return None;
-    }
-    let (Some(file), line, column) = span_location(tcx, ws_root, tcx.def_ident_span(did)?) else {
-        return None;
-    };
     Some(RawStubFn {
         file,
         line,
@@ -173,15 +177,17 @@ fn constant_body<'tcx>(
     loop {
         expr = match expr.kind {
             ExprKind::Block(block, None) => {
-                let (last, rest) = match (block.expr, block.stmts.split_last()) {
-                    (None, Some((last, rest))) => match last.kind {
-                        StmtKind::Semi(Expr {
-                            kind: ExprKind::Ret(Some(value)),
-                            ..
-                        }) => (*value, rest),
-                        _ => (block.expr?, block.stmts),
-                    },
-                    _ => (block.expr?, block.stmts),
+                let (last, rest) = if let Some(tail) = block.expr {
+                    (tail, block.stmts)
+                } else if let Some((last, rest)) = block.stmts.split_last()
+                    && let StmtKind::Semi(Expr {
+                        kind: ExprKind::Ret(Some(value)),
+                        ..
+                    }) = last.kind
+                {
+                    (*value, rest)
+                } else {
+                    return None;
                 };
                 if !rest.iter().all(|stmt| is_ignorable(tcx, stmt)) {
                     return None;
@@ -200,7 +206,7 @@ fn constant_body<'tcx>(
 
 fn is_ignorable(tcx: TyCtxt<'_>, stmt: &hir::Stmt<'_>) -> bool {
     // Everything a printing or logging macro expands to, its own `let`s and items included.
-    if errors::logging_macro(tcx, stmt.span, false).is_some() {
+    if errors::logging_macro(tcx, stmt.span, errors::LogFilter::Any).is_some() {
         return true;
     }
     match stmt.kind {
@@ -211,7 +217,7 @@ fn is_ignorable(tcx: TyCtxt<'_>, stmt: &hir::Stmt<'_>) -> bool {
         }
         StmtKind::Item(_) => true,
         StmtKind::Semi(expr) | StmtKind::Expr(expr) => {
-            errors::logging_macro(tcx, expr.span, false).is_some()
+            errors::logging_macro(tcx, expr.span, errors::LogFilter::Any).is_some()
                 || matches!(expr.kind, ExprKind::Block(block, None)
                     if block.expr.is_none() && block.stmts.iter().all(|stmt| is_ignorable(tcx, stmt)))
         }
@@ -391,21 +397,16 @@ fn is_noop_name(name: &str) -> bool {
 /// A plain feature gate (`#[cfg(feature = "tls")]`) does not count: it compiles the one
 /// implementation there is.
 fn is_platform_variant(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
-    let mut cursor = Some(owner);
-    while let Some(local) = cursor {
-        let attrs = tcx.hir_attrs(tcx.local_def_id_to_hir_id(local));
-        let variant = attrs.iter().any(|attr| match attr {
-            Attribute::Parsed(AttributeKind::CfgTrace(entries)) => entries
-                .iter()
-                .any(|(entry, _)| names_target(entry) || is_fallback(entry)),
-            _ => false,
-        });
-        if variant {
-            return true;
-        }
-        cursor = tcx.opt_local_parent(local);
-    }
-    false
+    std::iter::successors(Some(owner), |&local| tcx.opt_local_parent(local)).any(|local| {
+        tcx.hir_attrs(tcx.local_def_id_to_hir_id(local))
+            .iter()
+            .any(|attr| match attr {
+                Attribute::Parsed(AttributeKind::CfgTrace(entries)) => entries
+                    .iter()
+                    .any(|(entry, _)| names_target(entry) || is_fallback(entry)),
+                _ => false,
+            })
+    })
 }
 
 /// A `cfg` predicate that mentions a platform (`unix`, `target_os = ".."`, ...).
@@ -434,7 +435,7 @@ fn is_fallback(entry: &CfgEntry) -> bool {
 /// (case ignored), "in production" next to "would"/"should"/"will"/"needs", or `TODO` /
 /// `FIXME` in capitals or followed by `:`.
 fn is_placeholder_comment(line: &str) -> bool {
-    let mut words: Vec<(String, bool)> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
     let mut rest = line;
     while let Some(start) = rest.find(is_word_char) {
         let word_len = rest[start..]
@@ -442,20 +443,16 @@ fn is_placeholder_comment(line: &str) -> bool {
             .unwrap_or(rest.len() - start);
         let word = &rest[start..start + word_len];
         rest = &rest[start + word_len..];
-        let todo = matches!(word, "TODO" | "FIXME")
-            || (matches!(word.to_lowercase().as_str(), "todo" | "fixme") && rest.starts_with(':'));
-        words.push((word.to_lowercase(), todo));
+        let lower = word.to_lowercase();
+        if matches!(word, "TODO" | "FIXME")
+            || (matches!(lower.as_str(), "todo" | "fixme") && rest.starts_with(':'))
+        {
+            return true;
+        }
+        words.push(lower);
     }
-    let has = |phrase: &[&str]| {
-        words.windows(phrase.len()).any(|window| {
-            window
-                .iter()
-                .zip(phrase)
-                .all(|((word, _), part)| word == part)
-        })
-    };
-    words.iter().any(|(_, todo)| *todo)
-        || MARKERS.iter().any(|phrase| has(phrase))
+    let has = |phrase: &[&str]| words.windows(phrase.len()).any(|window| window == phrase);
+    MARKERS.iter().any(|phrase| has(phrase))
         || (has(&["in", "production"]) && PRODUCTION_MODALS.iter().any(|modal| has(&[modal])))
 }
 
@@ -470,41 +467,37 @@ fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
     let span = span.source_callsite();
     let lo = source_map.lookup_char_pos(span.lo());
     let hi = source_map.lookup_char_pos(span.hi());
-    let Some(src) = lo.file.src.as_deref() else {
+    if lo.file.src.is_none() {
         return Vec::new();
-    };
-    let lines: Vec<&str> = src.lines().collect();
+    }
     let mut first = lo.line.saturating_sub(1);
-    while first > 0 {
-        let above = lines.get(first - 1).map_or("", |line| line.trim_start());
-        if above.starts_with("//")
-            || above.starts_with("#[")
-            || above.starts_with("/*")
-            || above.starts_with('*')
+    while let Some(above) = first.checked_sub(1).and_then(|at| lo.file.get_line(at)) {
+        let trimmed = above.trim_start();
+        if trimmed.starts_with("//")
+            || trimmed.starts_with("#[")
+            || trimmed.starts_with("/*")
+            || trimmed.starts_with('*')
         {
             first -= 1;
         } else {
             break;
         }
     }
-    let last = hi.line.min(lines.len());
-    lines
-        .get(first..last)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|line| {
+    (first..hi.line)
+        .filter_map(|at| {
+            let line = lo.file.get_line(at)?;
             let trimmed = line.trim_start();
-            if trimmed.starts_with("/*") || trimmed.starts_with('*') {
-                Some(trimmed)
+            let comment = if trimmed.starts_with("/*") || trimmed.starts_with('*') {
+                trimmed
             } else {
-                line.find("//").map(|at| &line[at..])
-            }
-        })
-        .map(|comment| {
-            comment
-                .trim_start_matches(['/', '*', '!'])
-                .trim()
-                .to_owned()
+                &line[line.find("//")?..]
+            };
+            Some(
+                comment
+                    .trim_start_matches(['/', '*', '!'])
+                    .trim()
+                    .to_owned(),
+            )
         })
         .collect()
 }

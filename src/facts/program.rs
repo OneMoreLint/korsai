@@ -4,6 +4,9 @@ use super::tree::{NodeId, Tree};
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawLayerFn, RawLayerType, WireLayer,
 };
+pub use crate::wire::{
+    RawCrateAllow as CrateAllow, WireFieldFacts as FieldFacts, WireItemKind as ItemKind,
+};
 
 #[derive(Debug, Default)]
 pub struct Program {
@@ -39,20 +42,11 @@ pub struct Program {
     pub public_layer_fns: HashSet<CanonicalKey>,
 }
 
-/// A bare crate-root `#![allow(dead_code)]` (no reason, not through `cfg_attr`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct CrateAllow {
-    pub file: Option<String>,
-    pub line: u32,
-    pub column: u32,
-    pub lint: String,
-}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FileId(pub u32);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ItemId(pub u32);
+pub struct ItemId(u32);
 
 #[derive(Debug)]
 pub struct File {
@@ -106,45 +100,6 @@ pub enum Gate {
     Production,
     TestItem,
     TestScope,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FieldFacts {
-    pub shape: Shape,
-    pub may_escape: bool,
-}
-
-impl FieldFacts {
-    pub fn holds_nothing(self) -> bool {
-        self.shape == Shape::Nothing
-    }
-
-    pub fn plain(self) -> bool {
-        matches!(self.shape, Shape::Scalar | Shape::Plain)
-    }
-
-    pub fn scalar(self) -> bool {
-        self.shape == Shape::Scalar
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Shape {
-    Nothing,
-    Scalar,
-    Plain,
-    #[default]
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ItemKind {
-    Type,
-    Impl,
-    Function,
-    Field,
-    Variant,
-    Constant,
 }
 
 #[allow(clippy::struct_excessive_bools)]

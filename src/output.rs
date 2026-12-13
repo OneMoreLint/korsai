@@ -14,19 +14,14 @@ const JSON_VERSION: u32 = 1;
 /// last.
 pub fn text(report: &Report) -> String {
     let mut diagnostics: Vec<&Diagnostic> = report.diagnostics.iter().collect();
-    diagnostics.sort_by(|a, b| {
-        let place = |d: &Diagnostic| {
-            d.location
-                .as_ref()
-                .map(|l| (l.file.clone(), l.line, l.column))
-        };
-        (place(a).is_none(), place(a), a.lint, &a.key, &a.message).cmp(&(
-            place(b).is_none(),
-            place(b),
-            b.lint,
-            &b.key,
-            &b.message,
-        ))
+    diagnostics.sort_by_key(|&d| {
+        (
+            d.location.is_none(),
+            &d.location,
+            d.lint,
+            &d.key,
+            &d.message,
+        )
     });
     let mut out = String::new();
     for diagnostic in diagnostics {

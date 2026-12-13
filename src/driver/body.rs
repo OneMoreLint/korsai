@@ -4,8 +4,8 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    self as hir, Block, Body, Expr, ExprKind, FnDecl, ImplicitSelfKind, MatchSource, PatKind,
-    QPath, StmtKind, UnOp,
+    self as hir, Block, Body, Expr, ExprKind, FnDecl, ImplicitSelfKind, PatKind, QPath, StmtKind,
+    UnOp,
 };
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 
@@ -173,21 +173,9 @@ fn passing_of<'tcx>(
     }
 }
 
-pub(crate) fn peel_try_or_await<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
-    let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar) =
-        expr.kind
-    else {
-        return None;
-    };
-    match scrutinee.kind {
-        ExprKind::Call(_, [arg]) => Some(arg),
-        _ => Some(scrutinee),
-    }
-}
-
 fn unwrapped<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
     loop {
-        if let Some(inner) = peel_try_or_await(expr) {
+        if let Some(inner) = access::peel_try_or_await(expr) {
             expr = inner;
             continue;
         }
@@ -220,15 +208,6 @@ fn last_name<'a>(expr: &'a Expr<'a>) -> &'a str {
     }
 }
 
-fn is_vec_macro_expansion(tcx: TyCtxt<'_>, span: rustc_span::Span) -> bool {
-    if !span.from_expansion() {
-        return false;
-    }
-    let expn = span.ctxt().outer_expn_data();
-    expn.macro_def_id
-        .is_some_and(|did| tcx.item_name(did).as_str() == "vec")
-}
-
 struct EffectsVisitor<'a, 'tcx> {
     func: &'a Function<'a, 'tcx>,
     effects: &'a mut Effects,
@@ -241,40 +220,33 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         // Unwrap `?` and `.await` desugarings without walking synthetic Match/Branch calls.
-        if let Some(inner) = peel_try_or_await(expr) {
+        if let Some(inner) = access::peel_try_or_await(expr) {
             self.visit_expr(inner);
             return;
         }
 
         // Check non-vec macro expansions (excluding compiler desugarings).
-        if expr.span.from_expansion() {
-            let macro_data = expr.span.ctxt().outer_expn_data();
-            if let Some(macro_did) = macro_data.macro_def_id
-                && self.func.tcx.item_name(macro_did).as_str() != "vec"
-            {
+        let mut from_vec = false;
+        if expr.span.from_expansion()
+            && let Some(macro_did) = expr.span.ctxt().outer_expn_data().macro_def_id
+        {
+            if self.func.tcx.item_name(macro_did).as_str() == "vec" {
+                from_vec = true;
+            } else {
                 self.effects.computes = true;
             }
         }
-
-        let from_vec = is_vec_macro_expansion(self.func.tcx, expr.span);
 
         match expr.kind {
             ExprKind::Binary(..)
             | ExprKind::AssignOp(..)
             | ExprKind::If(..)
-            | ExprKind::Loop(..) => {
+            | ExprKind::Loop(..)
+            | ExprKind::Match(..) => {
                 self.effects.computes = true;
             }
             ExprKind::Unary(op, _) if op != UnOp::Deref => {
                 self.effects.computes = true;
-            }
-            ExprKind::Match(_, _, source) => {
-                if !matches!(
-                    source,
-                    MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar
-                ) {
-                    self.effects.computes = true;
-                }
             }
             ExprKind::Call(callee, _) if !from_vec => {
                 let parameter = self.func.is_param(callee);
@@ -338,14 +310,7 @@ impl<'tcx> Function<'_, 'tcx> {
     }
 
     fn field(&self, expr: &'tcx Expr<'tcx>, effects: &mut Effects) {
-        if self.self_field(expr).is_none() {
-            return;
-        }
-        let called = matches!(
-            self.tcx.parent_hir_node(expr.hir_id),
-            hir::Node::Expr(parent) if matches!(parent.kind, ExprKind::Call(callee, _) if callee.hir_id == expr.hir_id)
-        );
-        if called {
+        if self.self_field(expr).is_none() || access::is_called(self.tcx, expr.hir_id) {
             return;
         }
         if access::reaches_inside(self.tcx, expr.hir_id) {
@@ -374,11 +339,10 @@ impl<'tcx> Function<'_, 'tcx> {
             ExprKind::Field(_, ident) => ident.as_str().to_owned(),
             _ => String::new(),
         };
-        let resolved_def = self.resolve_field_def(field_expr);
-        let resolved_key = resolved_def.and_then(|did| self.keys.key_for_def(did));
         let op = effects.ops.entry(field_name).or_default();
         if op.field.is_none() {
-            op.field = resolved_key;
+            let resolved_def = self.resolve_field_def(field_expr);
+            op.field = resolved_def.and_then(|did| self.keys.key_for_def(did));
             op.def_id = resolved_def;
         }
         op
@@ -565,13 +529,11 @@ impl<'tcx> Function<'_, 'tcx> {
             || ret_parts.iter().any(|&part| {
                 matches!(part.kind(), ty::Ref(_, _, m) if m.is_mut())
                     || matches!(part.kind(), ty::RawPtr(_, m) if m.is_mut())
-                    || types::lends(self.tcx, part) == Some(true)
+                    || types::lends(self.tcx, part) == Some(hir::Mutability::Mut)
             });
         let writes = effects.ops.values().any(|op| op.write);
         let to_read = passing == Passing::Shared && !writes && !lends_to_write;
-        let copies_out = passing == Passing::Shared
-            && !writes
-            && !lends_to_write
+        let copies_out = to_read
             && ret.is_some()
             && !ret_parts.iter().any(|&part| {
                 part.is_ref() || part.is_raw_ptr() || types::lends(self.tcx, part).is_some()
@@ -632,25 +594,21 @@ impl<'tcx> Function<'_, 'tcx> {
 }
 
 fn single_statement_expr<'tcx>(block: &'tcx Block<'tcx>) -> Option<&'tcx Expr<'tcx>> {
-    let mut exprs: Vec<Option<&'tcx Expr<'tcx>>> = block
-        .stmts
-        .iter()
-        .filter_map(|stmt| match stmt.kind {
+    let mut found = None;
+    for stmt in block.stmts {
+        match stmt.kind {
             StmtKind::Expr(expr) | StmtKind::Semi(expr) => {
-                if matches!(expr.kind, ExprKind::Lit(_)) {
-                    None
-                } else {
-                    Some(Some(expr))
+                if !matches!(expr.kind, ExprKind::Lit(_)) && found.replace(expr).is_some() {
+                    return None;
                 }
             }
-            StmtKind::Let(_) | StmtKind::Item(_) => Some(None),
-        })
-        .collect();
-    if let Some(tail) = block.expr {
-        exprs.push(Some(tail));
+            StmtKind::Let(_) | StmtKind::Item(_) => return None,
+        }
     }
-    match exprs.as_slice() {
-        [Some(only)] => Some(*only),
-        _ => None,
+    if let Some(tail) = block.expr
+        && found.replace(tail).is_some()
+    {
+        return None;
     }
+    found
 }

@@ -101,18 +101,16 @@ pub fn parse(
     let mut setup = false;
     while let Some(argument) = arguments.next() {
         let (flag, inline) = match argument.split_once('=') {
-            Some((flag, value)) if flag.starts_with('-') => {
-                (flag.to_owned(), Some(value.to_owned()))
-            }
-            _ => (argument.clone(), None),
+            Some((flag, value)) if flag.starts_with('-') => (flag, Some(value)),
+            _ => (argument.as_str(), None),
         };
         let mut value = |name: &str| {
             inline
-                .clone()
+                .map(str::to_owned)
                 .or_else(|| arguments.next())
                 .ok_or_else(|| format!("{name} needs a value"))
         };
-        match flag.as_str() {
+        match flag {
             "-h" | "--help" => return Ok((Request::Help, configuration)),
             "-V" | "--version" => return Ok((Request::Version, configuration)),
             "setup" if root.is_none() && !setup => setup = true,

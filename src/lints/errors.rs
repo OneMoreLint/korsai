@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use super::report::{HELD_IN_MIND, clickable, counted, item_display, listed, subject};
-use super::{Diagnostic, Lint, Location};
+use super::report::{Site, item_display, item_location, subject, summarize_sites};
+use super::{Diagnostic, Lint};
 use crate::facts::{FileId, ItemId, Program, SwallowedError};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -38,44 +38,26 @@ fn report_silent(
     program: &Program,
     file: FileId,
     holder: Option<ItemId>,
-    mut sites: Vec<&SwallowedError>,
+    sites: Vec<&SwallowedError>,
 ) -> Diagnostic {
     let path = &program.file(file).path;
     let subject = subject(program, file, holder);
-    sites.sort_by(|a, b| (a.line, a.column, &a.kind).cmp(&(b.line, b.column, &b.kind)));
-    let site_loc = |entry: &SwallowedError| Location {
-        file: path.clone(),
-        line: entry.line,
-        column: entry.column,
-    };
-    let mut notes: Vec<String> = sites
-        .iter()
-        .take(HELD_IN_MIND)
-        .map(|entry| format!("{}: `{}`", clickable(&site_loc(entry)), entry.kind))
-        .collect();
-    if sites.len() > HELD_IN_MIND {
-        notes.push(format!(
-            "and {}",
-            counted(sites.len() - HELD_IN_MIND, "more site")
-        ));
-    }
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for entry in &sites {
-        *counts.entry(entry.kind.as_str()).or_default() += 1;
-    }
-    let mut kinds: Vec<(usize, &str)> = counts
+    let sites = sites
         .into_iter()
-        .map(|(kind, count)| (count, kind))
+        .map(|entry| Site {
+            line: entry.line,
+            column: entry.column,
+            label: entry.kind.as_str(),
+        })
         .collect();
-    kinds.sort_by(|(a, ka), (b, kb)| b.cmp(a).then_with(|| ka.cmp(kb)));
-    let named: Vec<String> = kinds.iter().map(|(_, kind)| format!("`{kind}`")).collect();
+    let summary = summarize_sites(path, sites, "more site");
 
     Diagnostic {
         lint: Lint::SilentError,
-        key: subject.clone(),
-        message: format!("`{subject}` silently discards errors: {}", listed(&named)),
-        location: sites.first().map(|entry| site_loc(entry)),
-        notes,
+        message: format!("`{subject}` silently discards errors: {}", summary.labels),
+        key: subject,
+        location: summary.location,
+        notes: summary.notes,
     }
 }
 
@@ -93,18 +75,13 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
         }
         let id = ItemId::new(index);
         let name = item_display(program, id);
-        let location = item.file.map(|f| Location {
-            file: program.file(f).path.clone(),
-            line: item.line,
-            column: item.column,
-        });
         diagnostics.push(Diagnostic {
             lint: Lint::StringlyError,
-            key: name.clone(),
             message: format!(
                 "`{name}` returns a stringly-typed error (`Result<_, String>` or `&str`)"
             ),
-            location,
+            key: name,
+            location: item_location(program, id),
             notes: vec![
                 "prefer a structured error enum or `anyhow::Error` over bare strings".to_owned(),
             ],
