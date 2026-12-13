@@ -5,3 +5,6 @@ edition = "2024"
 
 [dependencies]
 facade = { path = "../facade" }
+limits = { path = "../limits" }
+report = { path = "../report" }
+wiring = { path = "../wiring" }

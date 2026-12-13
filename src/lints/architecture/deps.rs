@@ -1,14 +1,15 @@
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::diagnostic::Location;
-use crate::facts::{FileId, ItemId, NodeId, Program, ReexportKind};
+use crate::facts::{FileId, ItemId, ItemKind, NodeId, Program, ReexportKind};
 use crate::lints::report::{clickable, item_display, item_location, legit};
 use crate::lints::{Diagnostic, Lint};
 
 /// A normal dependency on another workspace package of which production code uses one item.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let uses = Uses::collect(program);
+    let reach = Reach::collect(program);
     let mut diagnostics = Vec::new();
     for (&package, deps) in &program.workspace_deps {
         if program.dev_only_packages.contains(&package) {
@@ -23,8 +24,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             };
             if items.len() == 1
                 && let Some((&item, first)) = items.iter().next()
+                && uses.sole_user(item, package)
+                && !reach.wires_whole(program, dep, item)
             {
-                diagnostics.extend(diagnostic(program, package, dep, item, first, &uses));
+                diagnostics.extend(diagnostic(program, package, dep, item, first));
             }
         }
     }
@@ -94,6 +97,12 @@ impl Uses {
         uses
     }
 
+    fn sole_user(&self, item: ItemId, package: NodeId) -> bool {
+        self.users
+            .get(&item)
+            .is_none_or(|users| users.iter().all(|&user| user == package))
+    }
+
     fn add(&mut self, pair: (NodeId, NodeId), item: ItemId, at: impl FnOnce() -> Option<Location>) {
         self.users.entry(item).or_default().insert(pair.0);
         if let Entry::Vacant(slot) = self.items.entry(pair).or_default().entry(item)
@@ -110,7 +119,6 @@ fn diagnostic(
     dep: NodeId,
     item: ItemId,
     first: &Location,
-    uses: &Uses,
 ) -> Option<Diagnostic> {
     let tree = &program.tree;
     let here = &tree.node(package)?.name;
@@ -122,35 +130,19 @@ fn diagnostic(
     if let Some(at) = item_location(program, item) {
         evidence.push(format!("`{path}` is defined at {}", clickable(&at)));
     }
-    let others: Vec<&str> = uses
-        .users
-        .get(&item)
-        .into_iter()
-        .flatten()
-        .filter(|&&user| user != package)
-        .filter_map(|&user| tree.node(user).map(|node| node.name.as_str()))
-        .collect();
-    let fix = if others.is_empty() {
-        evidence.push(format!("no other workspace crate uses `{path}`"));
-        format!(
-            "move `{path}` into `{here}` and remove `{there}` from the `[dependencies]` of `{here}`"
-        )
-    } else {
-        evidence.push(format!(
-            "`{path}` is also used by `{}`",
-            others.join("`, `")
-        ));
-        format!(
-            "move `{path}` into a crate that `{here}` and its other users already depend on, and remove `{there}` from the `[dependencies]` of `{here}`"
-        )
-    };
+    evidence.push(format!("no other workspace crate uses `{path}`"));
+    evidence.push(format!(
+        "`{there}` exports items that `{path}` does not reach"
+    ));
     Some(Diagnostic {
         lint: Lint::DependencyForOneItem,
         key: format!("{here} -> {there}"),
         message: format!("`{here}` depends on `{there}` for one item, `{path}`"),
         location: Some(first.clone()),
         evidence,
-        fix,
+        fix: format!(
+            "move `{path}` into `{here}` and remove `{there}` from the `[dependencies]` of `{here}`"
+        ),
         legit_if: legit(
             Lint::DependencyForOneItem,
             &format!(
@@ -158,4 +150,72 @@ fn diagnostic(
             ),
         ),
     })
+}
+
+/// Production edges between items: an item to its members and to the items its body names.
+struct Reach {
+    edges: HashMap<ItemId, Vec<ItemId>>,
+}
+
+impl Reach {
+    fn collect(program: &Program) -> Reach {
+        let mut edges: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+        for (index, item) in program.items.iter().enumerate() {
+            if let Some(parent) = item.parent {
+                edges.entry(parent).or_default().push(ItemId::new(index));
+            }
+        }
+        for reference in &program.references {
+            if let Some(holder) = reference.holder
+                && !reference.test
+            {
+                edges.entry(holder).or_default().push(reference.item);
+            }
+        }
+        for &(caller, implementation) in &program.dispatches {
+            edges.entry(caller).or_default().push(implementation);
+        }
+        Reach { edges }
+    }
+
+    /// Whether `item` reaches, within `dep`, every other item that `dep` exports: the item is
+    /// the entry point of `dep`, or the only item it exports.
+    fn wires_whole(&self, program: &Program, dep: NodeId, item: ItemId) -> bool {
+        let tree = &program.tree;
+        let in_dep = |id: ItemId| {
+            program
+                .item(id)
+                .and_then(|item| tree.package_of(item.owner))
+                == Some(dep)
+        };
+        let mut reached = HashSet::from([root(program, item)]);
+        let mut stack = vec![item];
+        let mut seen = HashSet::from([item]);
+        while let Some(current) = stack.pop() {
+            for &next in self.edges.get(&current).into_iter().flatten() {
+                if in_dep(next) && seen.insert(next) {
+                    reached.insert(root(program, next));
+                    stack.push(next);
+                }
+            }
+        }
+        program.items.iter().enumerate().all(|(index, candidate)| {
+            let id = ItemId::new(index);
+            candidate.parent.is_some()
+                || !candidate.exported
+                || candidate.is_test()
+                || candidate.kind == ItemKind::Impl
+                || !in_dep(id)
+                || reached.contains(&id)
+        })
+    }
+}
+
+fn root(program: &Program, item: ItemId) -> ItemId {
+    std::iter::successors(Some(item), |&id| {
+        program.item(id).and_then(|item| item.parent)
+    })
+    .take(16)
+    .last()
+    .unwrap_or(item)
 }

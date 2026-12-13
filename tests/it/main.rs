@@ -2565,17 +2565,13 @@ fn shim_reexport() {
         case(
             "shim_reexport_pos",
             None,
-            &[
-                "dependency-for-one-item facade -> core_lib",
-                "shim-reexport facade::Compression",
-            ],
+            &["shim-reexport facade::Compression"],
         ),
         case("shim_reexport_neg", None, &[]),
         case(
             "shim_reexport_evade",
             None,
             &[
-                "dependency-for-one-item app -> facade",
                 "dependency-for-one-item facade -> core_lib",
                 "shim-reexport facade::Codec",
             ],
