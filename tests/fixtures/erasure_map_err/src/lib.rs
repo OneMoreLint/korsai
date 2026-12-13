@@ -145,6 +145,37 @@ pub fn unit_source(value: Result<u8, ()>) -> Result<u8, AppError> {
     value.map_err(|()| AppError::Parse("bad".to_owned()))
 }
 
+#[derive(Debug)]
+pub struct PackError;
+
+impl fmt::Display for PackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("pack")
+    }
+}
+
+impl std::error::Error for PackError {}
+
+/// Holds an error, but not one that the text-receiving variant or any sibling accepts.
+#[derive(Debug)]
+pub enum LoadError {
+    Pack(PackError),
+    Syntax { message: String },
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("load")
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// The only variant that holds an error takes another error type: no source to keep.
+pub fn unrelated_sibling(bytes: &[u8]) -> Result<&str, LoadError> {
+    std::str::from_utf8(bytes).map_err(|e| LoadError::Syntax { message: e.to_string() })
+}
+
 /// A comment says why only the text survives.
 pub fn explained(path: &Path) -> Result<String, AppError> {
     // The message is shown to the user as is; the io::Error is intentionally dropped.

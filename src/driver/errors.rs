@@ -477,10 +477,14 @@ pub fn detect_expr<'tcx>(
             }
             let silent = match name {
                 "unwrap_or" => {
-                    !(err_ty.is_unit()
-                        && args.first().is_some_and(|arg| is_error_sentinel_expr(arg)))
+                    let arg = args.first()?;
+                    !(is_variant_call(arg, "Err")
+                        || (err_ty.is_unit() && is_error_sentinel_expr(arg)))
                 }
-                "unwrap_or_else" => closure_ignores_param(tcx, args.first()?),
+                "unwrap_or_else" => {
+                    let arg = args.first()?;
+                    closure_ignores_param(tcx, arg) && !closure_returns_err(tcx, arg)
+                }
                 _ => true,
             };
             silent.then_some(err_ty)
@@ -1051,6 +1055,21 @@ fn last_segment<'a>(qpath: &'a QPath<'a>) -> Option<&'a str> {
         QPath::Resolved(_, path) => path.segments.last().map(|s| s.ident.as_str()),
         QPath::TypeRelative(_, seg) => Some(seg.ident.as_str()),
     }
+}
+
+/// `|_| Err(..)`: the failure of an outer wrapper (a join, a budget) becomes a typed error.
+fn closure_returns_err(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
+    let ExprKind::Closure(closure) = expr.kind else {
+        return false;
+    };
+    let mut value = tcx.hir_body(closure.body).value;
+    while let ExprKind::Block(block, _) = value.kind {
+        match (block.stmts, block.expr) {
+            ([], Some(tail)) => value = tail,
+            _ => break,
+        }
+    }
+    is_variant_call(value, "Err")
 }
 
 /// `|_| ..` or `|_e| ..` where `_e` is not mentioned in the closure's source.

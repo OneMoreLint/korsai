@@ -76,3 +76,10 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
   (`.map_err(|e| warn!(..)).unwrap_or_default()`, `.inspect_err(|e| warn!(..)).ok();`,
   `.unwrap_or_else(|_| { warn!(..); x })`), is not silent: it is left to
   [`log-and-swallow`](log-and-swallow.md).
+- A closure that records the failure in captured state
+  (`.unwrap_or_else(|_| { unavailable = true; x })`), a negative result that a
+  `try_*` sibling exposes (`NothingFound`), and a `&mut self` method that
+  records a diagnostic before it returns a marker `Err` are reported. korsai
+  does not follow state written by a callee or a closure; suppress them.
+- `.unwrap_or(Err(..))` and `.unwrap_or_else(|_| Err(..))` are not reported:
+  the error becomes another error.

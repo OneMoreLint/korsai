@@ -960,7 +960,7 @@ impl<'tcx> Finder<'_, 'tcx> {
             return;
         }
         let Some(holds) = self
-            .holds_source(target)
+            .holds_source(owner, target, source)
             .or_else(|| sink.and_then(|sink| self.sibling_taking_error(sink)))
         else {
             return;
@@ -1270,7 +1270,12 @@ impl<'tcx> Finder<'_, 'tcx> {
     /// `None`: text-only targets (`String`, foreign error types built from a message such
     /// as `serde::de::Error::custom`, `PyErr`, `JsValue`) are a boundary where only text
     /// survives.
-    fn holds_source(&self, target: Ty<'tcx>) -> Option<String> {
+    fn holds_source(
+        &self,
+        owner: LocalDefId,
+        target: Ty<'tcx>,
+        source: Ty<'tcx>,
+    ) -> Option<String> {
         let tcx = self.tcx;
         let ty::Adt(adt, args) = target.kind() else {
             return None;
@@ -1301,7 +1306,10 @@ impl<'tcx> Finder<'_, 'tcx> {
         for variant in adt.variants() {
             for field in &variant.fields {
                 let field_ty = field.ty(tcx, args).skip_normalization();
-                if self.field_holds_error(field_ty) {
+                if self.field_holds_error(field_ty)
+                    && (self.field_accepts(owner, field_ty, source)
+                        || self.has_source_to_keep(source))
+                {
                     let owner = if adt.is_enum() {
                         format!("{name}::{}", variant.name)
                     } else {
@@ -1324,6 +1332,43 @@ impl<'tcx> Finder<'_, 'tcx> {
             }
         }
         None
+    }
+
+    /// The field could keep the erased error itself: the error converts into the type the field
+    /// holds (`Box<dyn Error>`, its own type, a type it has a `From` for). A variant that holds
+    /// an unrelated error type is no evidence for the variant that receives the text.
+    fn field_accepts(&self, owner: LocalDefId, field_ty: Ty<'tcx>, source: Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let held = match field_ty.kind() {
+            ty::Adt(adt, args)
+                if tcx.is_diagnostic_item(sym::Option, adt.did())
+                    || tcx.is_diagnostic_item(sym::Arc, adt.did())
+                    || tcx.is_diagnostic_item(sym::Rc, adt.did()) =>
+            {
+                args.type_at(0)
+            }
+            _ => field_ty,
+        };
+        let Some(into) = tcx.get_diagnostic_item(sym::Into) else {
+            return false;
+        };
+        let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
+        infcx
+            .type_implements_trait(into, [source, held], tcx.param_env(owner))
+            .must_apply_modulo_regions()
+    }
+
+    /// The erased error is a workspace type that holds an error itself, so the chain below it is
+    /// ours to keep. A leaf error (a syntax error, `Utf8Error`) has none.
+    fn has_source_to_keep(&self, source: Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let ty::Adt(adt, args) = source.kind() else {
+            return false;
+        };
+        self.keys.is_workspace_def(adt.did())
+            && adt
+                .all_fields()
+                .any(|field| self.field_holds_error(field.ty(tcx, args).skip_normalization()))
     }
 
     fn field_holds_error(&self, ty: Ty<'tcx>) -> bool {

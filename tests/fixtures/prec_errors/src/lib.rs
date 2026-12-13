@@ -211,6 +211,18 @@ pub fn cleanup_in_error_handler() -> Result<u32, MyErr> {
     })
 }
 
+fn joined() -> Result<Result<u32, MyErr>, MyErr> {
+    Ok(Ok(1))
+}
+
+pub fn wrapper_failure_becomes_error() -> Result<u32, MyErr> {
+    joined().unwrap_or(Err(MyErr))
+}
+
+pub fn wrapper_failure_becomes_error_lazily() -> Result<u32, MyErr> {
+    joined().unwrap_or_else(|_| Err(MyErr))
+}
+
 pub fn none_on_failure(text: &str) -> Option<u32> {
     let n = match text.parse::<u32>() {
         Ok(n) => n,

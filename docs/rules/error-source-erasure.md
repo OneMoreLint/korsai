@@ -43,6 +43,15 @@ The error is reported when:
   (alloy's `TransportErrorKind::custom_str(&format!("{e}"))` beside
   `TransportErrorKind::custom(e)`).
 
+A variant of the target counts as evidence when the erased error converts into
+the error type that variant holds (`Into`). A variant that holds an unrelated
+error type (`Pack(PackError)` while a `serde_json::Error` becomes
+`Syntax { message }`) counts only when the erased error is a workspace type that
+holds an error itself, so a chain below it is ours to keep. A leaf error (a
+syntax error, `Utf8Error`) is not reported then. korsai does not read `source()`
+implementations: a workspace error that holds an `io::Error` without exposing it
+as its source is still reported.
+
 ## Example
 
 From a run on the rule's test fixture:
