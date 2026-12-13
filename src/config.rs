@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use crate::diagnostic::{Error, Lint};
 
 pub const USAGE: &str = "usage: korsai [check] [<workspace>] [--target <triple>] [-F, --features <features>]
-       [--all-features] [--no-default-features] [--ignore <lint>] [--json]
-       korsai setup
+       [--all-features] [--no-default-features] [--exclude <package>]
+       [--ignore <lint>] [--json]
+       korsai setup [--target <triple>]
 
 Runs the architecture and anti-slop lints (module-cycle, tangle, field-leak,
 shallow-module, wide-directory, long-file, time-in-test, silent-error,
@@ -20,6 +21,7 @@ pub struct Configuration {
     pub features: Vec<String>,
     pub all_features: bool,
     pub no_default_features: bool,
+    pub exclude: Vec<String>,
     pub json: bool,
     pub ignored: Vec<Lint>,
 }
@@ -45,6 +47,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
     };
     let mut arguments = arguments.into_iter();
     let mut root = None;
+    let mut setup = false;
     while let Some(argument) = arguments.next() {
         let (flag, inline) = match argument.split_once('=') {
             Some((flag, value)) if flag.starts_with('-') => (flag.to_owned(), Some(value.to_owned())),
@@ -59,7 +62,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
         match flag.as_str() {
             "-h" | "--help" => return Ok((Request::Help, configuration)),
             "-V" | "--version" => return Ok((Request::Version, configuration)),
-            "setup" if root.is_none() => return Ok((Request::Setup, configuration)),
+            "setup" if root.is_none() && !setup => setup = true,
             "--json" => configuration.json = true,
             "--all-features" => configuration.all_features = true,
             "--no-default-features" => configuration.no_default_features = true,
@@ -68,6 +71,12 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
                 value("--features")?
                     .split([',', ' '])
                     .filter(|feature| !feature.is_empty())
+                    .map(str::to_owned),
+            ),
+            "--exclude" => configuration.exclude.extend(
+                value("--exclude")?
+                    .split(',')
+                    .filter(|package| !package.is_empty())
                     .map(str::to_owned),
             ),
             "--ignore" => {
@@ -80,6 +89,12 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
             _ if root.is_none() => root = Some(PathBuf::from(argument)),
             _ => return Err(Error::new(format!("unexpected argument `{argument}`"))),
         }
+    }
+    if setup {
+        if let Some(root) = root {
+            return Err(Error::new(format!("unexpected argument `{}`", root.display())));
+        }
+        return Ok((Request::Setup, configuration));
     }
     if let Some(root) = root {
         configuration.root = root;

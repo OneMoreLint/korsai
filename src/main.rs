@@ -25,7 +25,7 @@ fn main() -> ExitCode {
             println!("korsai {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        korsai::Request::Setup => match korsai::setup() {
+        korsai::Request::Setup => match korsai::setup(&configuration) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("korsai: {error}");

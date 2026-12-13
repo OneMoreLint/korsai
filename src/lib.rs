@@ -23,13 +23,15 @@ pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
 }
 
 /// Ensures the pinned nightly `rustc-dev` toolchain is installed via `rustup`
-/// when running outside a standalone bundle.
+/// when running outside a standalone bundle, plus the standard library for
+/// `configuration.target` when one is given.
 ///
 /// # Errors
 ///
-/// Returns an error if `rustup` is unavailable or fails to install the toolchain.
-pub fn setup() -> Result<(), Error> {
-    facts::setup()
+/// Returns an error if `rustup` is unavailable or fails to install the toolchain,
+/// or the target's standard library cannot be installed.
+pub fn setup(configuration: &Configuration) -> Result<(), Error> {
+    facts::setup(configuration.target.as_deref())
 }
 
 #[must_use]

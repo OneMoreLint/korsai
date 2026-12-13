@@ -1,6 +1,8 @@
+mod cargo;
 mod load;
 mod merge;
 mod program;
+mod toolchain;
 mod tree;
 
 use crate::config::Configuration;
@@ -21,6 +23,6 @@ pub fn analyze(configuration: &Configuration) -> Result<Program, Error> {
     ))
 }
 
-pub fn setup() -> Result<(), Error> {
-    load::setup()
+pub fn setup(target: Option<&str>) -> Result<(), Error> {
+    toolchain::setup(target)
 }
