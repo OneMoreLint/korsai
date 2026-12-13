@@ -306,7 +306,7 @@ Rules come in two profiles, and both run by default. Findings of `slop` rules ar
 | | [`field-leak`](docs/rules/field-leak.md) (architecture) | Struct internals mutated or leaked outside their owning type (directly or through mutating accessors). |
 | | [`impl-away-from-type`](docs/rules/impl-away-from-type.md) (architecture) | Inherent `impl` blocks written outside the module of their type, and impls of a workspace trait for a workspace type in a module of neither the type nor the trait. |
 | | [`accessor-beside-pub-field`](docs/rules/accessor-beside-pub-field.md) (architecture) | Getters and setters that only hand out a field which is visible at least as far as the accessor, so callers have two paths to one value. |
-| | [`synonym-function`](docs/rules/synonym-function.md) (architecture) | Getters of one type that read the same field the same way under different names. |
+| | [`synonym-function`](docs/rules/synonym-function.md) (architecture) | Getters of one type that read the same field the same way under different names, and functions that only forward to the same call. |
 | | [`shim-reexport`](docs/rules/shim-reexport.md) (architecture) | `pub use` and `pub type` names for an item of another workspace crate that no public signature of the crate needs, or that leave callers two import paths to the item. |
 | | [`pub-without-workspace-user`](docs/rules/pub-without-workspace-user.md) (architecture) | `pub` items of a library with `publish = false` that only the library itself uses. |
 | | [`dependency-for-one-item`](docs/rules/dependency-for-one-item.md) (architecture) | A normal dependency on another workspace crate of which production code uses one item. |

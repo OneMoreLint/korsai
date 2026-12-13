@@ -58,6 +58,8 @@ pub struct Program {
     pub import_paths: Vec<ImportPath>,
     /// Production functions with a fingerprint of their signature and body.
     pub body_hashes: Vec<BodyHash>,
+    /// Functions whose body only calls another function, one per function, by item.
+    pub forwarders: Vec<Forwarder>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -323,6 +325,25 @@ pub struct BodyHash {
     pub exact: u64,
     pub near: u64,
     pub size: u32,
+}
+
+/// A function whose body only calls another function; fields as in `RawForwarder`.
+#[derive(Debug, Clone)]
+pub struct Forwarder {
+    pub item: ItemId,
+    pub target: Callee,
+    pub fields: Vec<ItemId>,
+    pub arg_map: Vec<u32>,
+    pub instance: u64,
+    pub stripped: bool,
+}
+
+/// The function a forwarder calls.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Callee {
+    Workspace(ItemId),
+    /// Outside the workspace, by crate and definition path.
+    External(String),
 }
 
 /// A function whose body is a constant "success" value while it ignores parameters.

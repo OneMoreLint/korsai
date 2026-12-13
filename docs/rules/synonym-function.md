@@ -26,6 +26,33 @@ A getter takes `&self` and only returns one field, as a copy (`self.bits`,
 copy and a borrow of one field are different readings. `return`, a `let`
 binding and `.clone()` do not change the reading.
 
+It also catches two or more functions that only forward to the same function
+with the same arguments, in any workspace crate:
+
+```rust
+// crate `app`
+pub fn direct_bits(q: &Q) -> u8 {
+    q.bits()
+}
+
+// crate `tool`
+pub fn raw_bits(q: &model::Q) -> u8 {
+    model::Q::bits(q)
+}
+```
+
+A forwarder is a free function or an inherent method whose body is one call.
+Each argument of the call, the receiver too, is one of the function's own
+parameters, or for the receiver a field path of `self` (`self.items.len()`).
+Two forwarders match when they call the same function with the same generic
+arguments, pass their parameters in the same positions, go through the same
+fields, take the same parameter types, and are methods of the same type or
+both free functions. So `len()` on two types, each
+forwarding to its own `Vec::len`, is not a match, and neither is
+`into::<A>()` beside `into::<B>()`. `.clone()`, an `as` cast to the same type
+and `+ 0`, on the call or on an argument, do not change the call. A forwarder
+that is also a getter is compared as a getter only.
+
 ## Example
 
 From a run on the rule's test fixture:
@@ -41,6 +68,19 @@ warning[synonym-function]: `Q::bits`, `Q::direct_bits` all read the field `bits`
    = fix: keep one of `Q::bits`, `Q::direct_bits` on `fx::q::Q` and have callers use it; delete the others
 ```
 
+From a run on the forwarder fixture:
+
+```text
+warning[synonym-function]: `direct_bits`, `raw_bits` all call `model::Q::bits` the same way
+  --> app/src/lib.rs:3:8
+   |
+ 3 | pub fn direct_bits(q: &Q) -> u8 {
+   |        ^^^^^^^^^^^
+   = evidence: here: `direct_bits` calls `model::Q::bits`
+   = evidence: tool/src/lib.rs:1:8: `raw_bits` calls `model::Q::bits`
+   = fix: keep one of `direct_bits`, `raw_bits`, or call `model::Q::bits` directly; change the callers of the others and delete them
+```
+
 ## Why it matters
 
 One value under several names is one way to do one thing, done twice. Callers
@@ -49,8 +89,8 @@ thing.
 
 ## How to fix
 
-Keep one name. Delete the other getters and change their callers to the one
-that stays.
+Keep one name. Delete the other getters or forwarders and change their
+callers to the one that stays, or to the function that they forward to.
 
 ## When the finding is wrong
 
@@ -66,11 +106,17 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 
 ## Known limitations
 
-- Only getters are compared. Functions that forward to the same function with
-  the same arguments are not compared yet.
+- Methods of trait impls are not compared: the trait fixes their names.
+- A forwarder that passes a literal or a computed value (`self.get(0)`) is
+  not compared.
+- A forwarder is compared with other forwarders only, not with the function it
+  calls: `direct_bits` that only calls `self.bits()` beside the getter `bits`
+  is not reported.
+- Forwarders are grouped by the type they are methods of, so a free function
+  and a method that make the same call are not reported together.
 - A getter that computes, even trivially (`self.bits + 0`, `self.bits as u8`),
   is not a getter here, so such a copy escapes the rule.
-- The return type is not compared. A getter that passes the field through an
+- A getter's return type is not compared. A getter that passes the field through an
   adapter that does not compute (`self.limit` and `self.limit.unwrap()`,
   `&self.hint` and `self.hint.as_deref()`) reads the field the same way here,
   so such a pair is reported though the two return different values.

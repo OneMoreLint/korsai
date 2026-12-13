@@ -21,8 +21,7 @@ use rustc_span::Span;
 
 use korsai::wire::{CanonicalKey, CrateFacts, RawLayerFn, RawLayerType, WireLayer};
 
-use crate::access::peel_try_or_await;
-use crate::body::single_name;
+use crate::access::{peel_try_or_await, single_name};
 use crate::errors;
 use crate::files::span_location;
 use crate::keys::KeyBuilder;

@@ -1,18 +1,24 @@
 use std::collections::BTreeMap;
 
+use rustc_ast::LitKind;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    self as hir, Block, Body, Expr, ExprKind, FnDecl, ImplicitSelfKind, PatKind, QPath, StmtKind,
-    UnOp,
+    self as hir, BinOpKind, Block, Body, Expr, ExprKind, FnDecl, ImplicitSelfKind, PatKind, QPath,
+    StmtKind, UnOp,
 };
+use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 
-use korsai::wire::{CanonicalKey, RawAccessor, RawForwarder, WireAccess, WireItemKind, WireShape};
+use korsai::wire::{
+    CanonicalKey, ForwardTarget, RawAccessor, RawForwarder, StableHash, WireAccess, WireItemKind,
+    WireShape,
+};
 
-use super::access::{self, Assignment};
+use super::access::{self, Assignment, single_name};
 use super::keys::KeyBuilder;
+use super::passes::bodies::{def_token, hash_arg};
 use super::types;
 
 const PASSES: [&str; 32] = [
@@ -97,8 +103,17 @@ struct Function<'a, 'tcx> {
     item_key: &'a CanonicalKey,
     parent_key: Option<&'a CanonicalKey>,
     params: Vec<String>,
+    inputs: &'tcx [hir::Param<'tcx>],
     receiver: bool,
     passing: Option<Passing>,
+}
+
+/// The call a forwarder's body makes, after `.clone()`, identity casts and `+ 0` are dropped.
+struct Forwarding<'tcx> {
+    call: &'tcx Expr<'tcx>,
+    fields: Vec<&'tcx Expr<'tcx>>,
+    arg_map: Vec<u32>,
+    stripped: bool,
 }
 
 pub fn wrappers<'tcx>(
@@ -132,6 +147,7 @@ pub fn wrappers<'tcx>(
         item_key,
         parent_key,
         params,
+        inputs: body.params,
         receiver,
         passing,
     };
@@ -145,7 +161,7 @@ pub fn wrappers<'tcx>(
 
     let forwarder = reader
         .forwarding(body.value)
-        .and_then(|(call, fields)| reader.forwarder(call, &fields));
+        .and_then(|forwarding| reader.forwarder(forwarding));
     let accessor = (!effects.computes && !effects.disqualified && !effects.ops.is_empty())
         .then(|| reader.accessor(&effects))
         .flatten();
@@ -194,16 +210,6 @@ fn unwrapped<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
             _ => return expr,
         }
     }
-}
-
-pub(crate) fn single_name<'a>(expr: &'a Expr<'a>) -> Option<&'a str> {
-    let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind else {
-        return None;
-    };
-    if path.segments.len() != 1 {
-        return None;
-    }
-    Some(path.segments[0].ident.as_str())
 }
 
 fn last_name<'a>(expr: &'a Expr<'a>) -> &'a str {
@@ -391,69 +397,144 @@ impl<'tcx> Function<'_, 'tcx> {
         }
     }
 
-    fn forwarding(
-        &self,
-        body_expr: &'tcx Expr<'tcx>,
-    ) -> Option<(&'tcx Expr<'tcx>, Vec<&'tcx Expr<'tcx>>)> {
+    fn forwarding(&self, body_expr: &'tcx Expr<'tcx>) -> Option<Forwarding<'tcx>> {
         let ExprKind::Block(block, _) = body_expr.kind else {
             return None;
         };
         let single = single_statement_expr(block)?;
-        let call = match single.kind {
+        let mut stripped = false;
+        let mut call = match single.kind {
             ExprKind::Ret(Some(inner)) => inner,
             _ => single,
         };
+        while let Some(inner) = self.identity_operand(call) {
+            call = inner;
+            stripped = true;
+        }
         let args: &[Expr<'tcx>] = match call.kind {
             ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => args,
             _ => return None,
         };
-        if !args.iter().all(|arg| {
-            let value = unwrapped(arg);
-            self.is_param(value) || self.is_self(value)
-        }) {
-            return None;
-        }
+        let mut arg_map = Vec::new();
         let mut fields = Vec::new();
         if let ExprKind::MethodCall(_, receiver, _, _) = call.kind {
-            let mut base = unwrapped(receiver);
+            let mut base = self.peeled(receiver, &mut stripped);
             while let ExprKind::Field(inner, _) = base.kind {
                 fields.push(base);
-                base = unwrapped(inner);
+                base = self.peeled(inner, &mut stripped);
             }
             if !(self.is_self(base) || (fields.is_empty() && self.is_param(base))) {
                 return None;
             }
             fields.reverse();
+            arg_map.push(self.position(base)?);
         }
-        Some((call, fields))
+        for arg in args {
+            let value = self.peeled(arg, &mut stripped);
+            if !(self.is_param(value) || self.is_self(value)) {
+                return None;
+            }
+            arg_map.push(self.position(value)?);
+        }
+        Some(Forwarding {
+            call,
+            fields,
+            arg_map,
+            stripped,
+        })
     }
 
-    fn forwarder(
-        &self,
-        call: &'tcx Expr<'tcx>,
-        fields: &[&'tcx Expr<'tcx>],
-    ) -> Option<RawForwarder> {
-        let (target_did, is_method) = match call.kind {
+    /// `expr` without references, derefs, `?`, `.await` and the operations `identity_operand`
+    /// drops; `stripped` is set when one of the last is dropped.
+    fn peeled(&self, mut expr: &'tcx Expr<'tcx>, stripped: &mut bool) -> &'tcx Expr<'tcx> {
+        loop {
+            expr = unwrapped(expr);
+            match self.identity_operand(expr) {
+                Some(inner) => {
+                    expr = inner;
+                    *stripped = true;
+                }
+                None => return expr,
+            }
+        }
+    }
+
+    /// The operand of `.clone()`, of an `as` cast to its own type, or of `+ 0` on a number.
+    fn identity_operand(&self, expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+        match expr.kind {
+            ExprKind::MethodCall(_, receiver, [], _) => {
+                let did = self.typeck.type_dependent_def_id(expr.hir_id)?;
+                let clone = self.tcx.lang_items().clone_trait();
+                (clone.is_some() && self.tcx.trait_of_assoc(did) == clone).then_some(receiver)
+            }
+            ExprKind::Cast(inner, _) => {
+                (self.typeck.expr_ty_opt(inner) == self.typeck.expr_ty_opt(expr)).then_some(inner)
+            }
+            ExprKind::Binary(op, lhs, rhs)
+                if op.node == BinOpKind::Add
+                    && self
+                        .typeck
+                        .expr_ty_opt(expr)
+                        .is_some_and(ty::Ty::is_integral) =>
+            {
+                if is_zero(rhs) {
+                    Some(lhs)
+                } else if is_zero(lhs) {
+                    Some(rhs)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The position of the parameter `expr` names, `self` first.
+    fn position(&self, expr: &Expr<'_>) -> Option<u32> {
+        let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind else {
+            return None;
+        };
+        let Res::Local(id) = path.res else {
+            return None;
+        };
+        let index = self
+            .inputs
+            .iter()
+            .position(|param| param.pat.hir_id == id)?;
+        u32::try_from(index).ok()
+    }
+
+    fn forwarder(&self, forwarding: Forwarding<'tcx>) -> Option<RawForwarder> {
+        let Forwarding {
+            call,
+            fields,
+            arg_map,
+            stripped,
+        } = forwarding;
+        let (target_did, args_of, is_method) = match call.kind {
             ExprKind::Call(callee, _) => {
                 let ExprKind::Path(ref qpath) = callee.kind else {
                     return None;
                 };
                 match self.typeck.qpath_res(qpath, callee.hir_id) {
-                    Res::Def(DefKind::Fn | DefKind::AssocFn, did) => (did, false),
+                    Res::Def(DefKind::Fn | DefKind::AssocFn, did) => (did, callee.hir_id, false),
                     _ => return None,
                 }
             }
             ExprKind::MethodCall(..) => {
                 let did = self.typeck.type_dependent_def_id(call.hir_id)?;
-                (did, true)
+                (did, call.hir_id, true)
             }
             _ => return None,
         };
 
-        let target_key = self.keys.key_for_def(target_did)?;
-        if &target_key == self.item_key || target_key.kind != WireItemKind::Function {
-            return None;
-        }
+        let target = match self.keys.key_for_def(target_did) {
+            Some(key) if &key == self.item_key || key.kind != WireItemKind::Function => {
+                return None;
+            }
+            Some(key) => ForwardTarget::Workspace(key),
+            None => ForwardTarget::External(callee_token(self.tcx, target_did)),
+        };
         if is_method && !matches!(self.tcx.def_kind(target_did), DefKind::AssocFn) {
             return None;
         }
@@ -464,7 +545,7 @@ impl<'tcx> Function<'_, 'tcx> {
             if parent.kind != WireItemKind::Type {
                 return None;
             }
-            for &field_expr in fields {
+            for &field_expr in &fields {
                 let field_did = self.resolve_field_def(field_expr)?;
                 let field_key = self.keys.key_for_def(field_did)?;
                 if field_key.kind != WireItemKind::Field {
@@ -482,9 +563,31 @@ impl<'tcx> Function<'_, 'tcx> {
 
         Some(RawForwarder {
             item: self.item_key.clone(),
-            target: target_key,
+            target,
             fields: field_keys.into_iter().map(|(_, key)| key).collect(),
+            arg_map,
+            instance: self.instance(args_of),
+            stripped,
         })
+    }
+
+    /// Hashes the generic arguments of the call at `args_of` and this function's parameter
+    /// types.
+    fn instance(&self, args_of: hir::HirId) -> u64 {
+        let sig = self
+            .tcx
+            .fn_sig(self.def_id)
+            .instantiate_identity()
+            .skip_normalization();
+        let inputs = sig.skip_binder().inputs().iter().map(|&input| input.into());
+        let args = self
+            .typeck
+            .node_args(args_of)
+            .iter()
+            .chain([self.tcx.types.unit.into()])
+            .chain(inputs);
+        args.fold(StableHash::new(), |hash, arg| hash_arg(self.tcx, hash, arg))
+            .finish()
     }
 
     /// Adds the types mentioned in trait bounds and `impl Trait` parameter predicates
@@ -623,4 +726,26 @@ fn single_statement_expr<'tcx>(block: &'tcx Block<'tcx>) -> Option<&'tcx Expr<'t
         return None;
     }
     found
+}
+
+fn is_zero(expr: &Expr<'_>) -> bool {
+    matches!(expr.kind, ExprKind::Lit(lit) if matches!(lit.node, LitKind::Int(value, _) if value.get() == 0))
+}
+
+/// [`def_token`], with an inherent impl named by its self type, which does not change with the
+/// order of impls in the crate: `alloc::vec::Vec::len`, `str::len`.
+fn callee_token(tcx: TyCtxt<'_>, did: DefId) -> String {
+    let Some(block) = tcx.inherent_impl_of_assoc(did) else {
+        return def_token(tcx, did);
+    };
+    let self_ty = tcx
+        .type_of(block)
+        .instantiate_identity()
+        .skip_normalization();
+    let owner = if let ty::Adt(adt, _) = self_ty.kind() {
+        def_token(tcx, adt.did())
+    } else {
+        with_no_trimmed_paths!(self_ty.to_string())
+    };
+    format!("{owner}::{}", tcx.item_name(did))
 }

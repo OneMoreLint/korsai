@@ -2,7 +2,7 @@ use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
 use rustc_hir::{
     self as hir, BindingMode, ByRef, Expr, ExprKind, HirId, MatchSource, Mutability, Node, Pat,
-    PatKind, UnOp,
+    PatKind, QPath, UnOp,
 };
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
@@ -327,4 +327,14 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>, tr: Option<De
 
 pub fn has_interior_mutability<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
     !ty.is_freeze(tcx, ty::TypingEnv::non_body_analysis(tcx, owner))
+}
+
+pub fn single_name<'a>(expr: &'a Expr<'a>) -> Option<&'a str> {
+    let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind else {
+        return None;
+    };
+    if path.segments.len() != 1 {
+        return None;
+    }
+    Some(path.segments[0].ident.as_str())
 }

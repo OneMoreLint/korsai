@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 11;
+pub const WIRE_VERSION: u32 = 12;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -427,11 +427,33 @@ pub struct RawRef {
     pub foreign_macro: bool,
 }
 
+/// A function whose body only calls another function, passing its own parameters on.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawForwarder {
     pub item: CanonicalKey,
-    pub target: CanonicalKey,
+    pub target: ForwardTarget,
+    /// The fields of `self` the call goes through to reach its receiver (`self.a.b.len()`).
     pub fields: Vec<CanonicalKey>,
+    /// For each argument of the call, the receiver first, the position of the parameter it
+    /// passes on; `self` is position 0.
+    #[serde(default)]
+    pub arg_map: Vec<u32>,
+    /// A hash of the callee's generic arguments and the forwarder's parameter types, equal in
+    /// every unit: `Vec<A>::len` and `Vec<B>::len` differ, as do `into::<A>` and `into::<B>`.
+    #[serde(default)]
+    pub instance: u64,
+    /// The body is a call only once `.clone()`, an `as` cast to the same type or `+ 0` is
+    /// dropped.
+    #[serde(default)]
+    pub stripped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ForwardTarget {
+    Workspace(CanonicalKey),
+    /// A function outside the workspace by its crate and definition path, with an inherent
+    /// impl named by its self type: `alloc::vec::Vec::len`.
+    External(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

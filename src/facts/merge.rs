@@ -2,15 +2,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::load::Dependencies;
 use super::program::{
-    BlockingCall, BodyHash, BoolArg, ClockUse, ConfigField, DetachedTask, ErrorTextMatch,
-    FieldReads, File, FileId, Gate, ImportPath, Item, ItemId, ItemKind, LogSwallow, Program,
-    Reexport, Reference, SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo, TupleIndex,
-    Wrapper,
+    BlockingCall, BodyHash, BoolArg, Callee, ClockUse, ConfigField, DetachedTask, ErrorTextMatch,
+    FieldReads, File, FileId, Forwarder, Gate, ImportPath, Item, ItemId, ItemKind, LogSwallow,
+    Program, Reexport, Reference, SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo,
+    TupleIndex, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
-    CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawLayerFn, Role, TargetKind, WireAccess,
-    WireLayer, intern_clock_call,
+    CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawForwarder, RawLayerFn, Role,
+    TargetKind, WireAccess, WireLayer, intern_clock_call,
 };
 
 type RefDedupKey = (
@@ -71,7 +71,8 @@ pub fn merge(
     merge_declarations(&crates, &file_ids, &key_to_id, &mut program);
     merge_bodies(&crates, &key_to_id, &mut program);
 
-    program.wrappers = resolve_wrappers(&key_to_id, &raw_forwarders, &raw_accessors);
+    program.forwarders = resolve_forwarders(&key_to_id, &raw_forwarders);
+    program.wrappers = resolve_wrappers(&key_to_id, &program.forwarders, &raw_accessors);
     relax(&mut program, &accesses);
     program.item_ids = key_to_id;
     program
@@ -208,7 +209,9 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
     }
     for raw in &mut krate.forwarders {
         key(&mut raw.item);
-        key(&mut raw.target);
+        if let ForwardTarget::Workspace(target) = &mut raw.target {
+            key(target);
+        }
         keys(&mut raw.fields);
     }
     for raw in &mut krate.accessors {
@@ -1030,32 +1033,60 @@ fn register_file(
     id
 }
 
-fn resolve_wrappers(
+/// One forwarder per function, by item; one whose keys do not resolve is left out.
+fn resolve_forwarders(
     key_to_id: &HashMap<CanonicalKey, ItemId>,
     raw_forwarders: &[&RawForwarder],
-    raw_accessors: &[&RawAccessor],
-) -> HashMap<ItemId, Wrapper> {
-    let mut forwarders: Vec<(ItemId, ItemId, Vec<ItemId>)> = raw_forwarders
+) -> Vec<Forwarder> {
+    let mut forwarders: Vec<Forwarder> = raw_forwarders
         .iter()
         .filter_map(|raw| {
-            let item = *key_to_id.get(&raw.item)?;
-            let target = *key_to_id.get(&raw.target)?;
+            let target = match &raw.target {
+                ForwardTarget::Workspace(key) => Callee::Workspace(*key_to_id.get(key)?),
+                ForwardTarget::External(path) => Callee::External(path.clone()),
+            };
             let fields: Option<Vec<ItemId>> = raw
                 .fields
                 .iter()
                 .map(|field| key_to_id.get(field).copied())
                 .collect();
-            Some((item, target, fields?))
+            Some(Forwarder {
+                item: *key_to_id.get(&raw.item)?,
+                target,
+                fields: fields?,
+                arg_map: raw.arg_map.clone(),
+                instance: raw.instance,
+                stripped: raw.stripped,
+            })
         })
         .collect();
-    forwarders.sort_by_key(|(item, ..)| *item);
+    forwarders.sort_by_key(|forwarder| forwarder.item);
+    forwarders.dedup_by_key(|forwarder| forwarder.item);
+    forwarders
+}
 
+/// Wrappers that field and layer rules see through: forwarders to a workspace function that
+/// call it as written, and accessors.
+fn resolve_wrappers(
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    forwarders: &[Forwarder],
+    raw_accessors: &[&RawAccessor],
+) -> HashMap<ItemId, Wrapper> {
     let mut wrappers = HashMap::new();
-    for (item, target, fields) in forwarders {
-        if wrappers.contains_key(&item) || reaches(&wrappers, target, item) {
+    for forwarder in forwarders {
+        let Callee::Workspace(target) = forwarder.target else {
+            continue;
+        };
+        if forwarder.stripped || reaches(&wrappers, target, forwarder.item) {
             continue;
         }
-        wrappers.insert(item, Wrapper::Forwarder { target, fields });
+        wrappers.insert(
+            forwarder.item,
+            Wrapper::Forwarder {
+                target,
+                fields: forwarder.fields.clone(),
+            },
+        );
     }
     let resolve_ids = |keys: &[CanonicalKey]| -> Vec<ItemId> {
         keys.iter()

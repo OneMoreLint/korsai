@@ -1,7 +1,7 @@
 //! Rule-specific HIR passes. Each runs over the crate on its own after the shared walk
 //! (`crate::walk`) and fills its own `CrateFacts` fields.
 
-mod bodies;
+pub(crate) mod bodies;
 mod config_fields;
 mod passthrough;
 mod stubs;

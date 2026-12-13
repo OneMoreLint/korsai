@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::report::{clickable, handwritten, item_display, item_location, legit, listed};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{BodyHash, ItemId, NodeId, Program, Wrapper};
+use crate::facts::{BodyHash, Callee, ItemId, NodeId, Program, Wrapper};
 
 /// Bodies with fewer expressions are too small to call a copy (`self.items.len()`).
 const MIN_EXACT_SIZE: u32 = 8;
@@ -15,96 +15,206 @@ enum Reading {
     Borrow,
 }
 
-/// Getters of one type that read the same field the same way under different names.
+/// The field a getter reads, and how: `&self` in, one field of `self` out, nothing stored.
+fn getter_reading(program: &Program, getter: ItemId) -> Option<(ItemId, ItemId, Reading)> {
+    let Some(Wrapper::Accessor {
+        lent,
+        copied,
+        stored,
+        to_read: true,
+    }) = program.wrappers.get(&getter)
+    else {
+        return None;
+    };
+    let (field, reading) = match (lent.as_slice(), copied.as_slice()) {
+        ([field], []) => (*field, Reading::Borrow),
+        ([], [field]) => (*field, Reading::Copy),
+        _ => return None,
+    };
+    let owner = program.item(getter).parent?;
+    stored.is_empty().then_some((owner, field, reading))
+}
+
+/// Getters of one type that read the same field the same way under different names, and
+/// functions that make the same call with the same arguments.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut groups: BTreeMap<(ItemId, ItemId, Reading), Vec<ItemId>> = BTreeMap::new();
-    for (&getter, wrapper) in &program.wrappers {
-        let Wrapper::Accessor {
-            lent,
-            copied,
-            stored,
-            to_read: true,
-        } = wrapper
-        else {
-            continue;
-        };
-        let reading = match (lent.as_slice(), copied.as_slice()) {
-            ([field], []) => (*field, Reading::Borrow),
-            ([], [field]) => (*field, Reading::Copy),
-            _ => continue,
-        };
-        let item = program.item(getter);
-        let Some(owner) = item.parent else {
-            continue;
-        };
-        if !stored.is_empty() || !handwritten(program, item) {
-            continue;
+    let mut getters: BTreeMap<(ItemId, ItemId, Reading), Vec<ItemId>> = BTreeMap::new();
+    for &getter in program.wrappers.keys() {
+        if let Some(reading) = getter_reading(program, getter)
+            && handwritten(program, program.item(getter))
+        {
+            getters.entry(reading).or_default().push(getter);
         }
-        groups
-            .entry((owner, reading.0, reading.1))
-            .or_default()
-            .push(getter);
     }
-    groups
+    let mut diagnostics: Vec<Diagnostic> = getters
         .into_iter()
         .filter(|(_, getters)| getters.len() > 1)
-        .map(|((owner, field, _), getters)| diagnostic(program, owner, field, getters))
+        .map(|((owner, field, _), getters)| {
+            let owner_name = item_display(program, owner);
+            let field = bare_name(program, field);
+            let shared = Shared {
+                act: format!("read the field `{field}`"),
+                does: format!("reads `{field}`"),
+                scope: owner_name.clone(),
+                members: Members::OfOneType,
+                keep: format!(" on `{owner_name}` and have callers use it; delete the others"),
+                legit: format!(
+                    "the getters of `{owner_name}` are the same read under names that callers of different layers use, and they cannot be merged"
+                ),
+            };
+            diagnostic(program, &shared, getters)
+        })
+        .collect();
+    diagnostics.extend(forwarders(program));
+    diagnostics
+}
+
+/// The type a forwarder is a method of, and its call.
+type Call<'a> = (Option<ItemId>, &'a Callee, u64, &'a [u32], &'a [ItemId]);
+
+/// Forwarders that call one function instance with the same arguments through the same
+/// fields. A getter of the getter half is left to it.
+fn forwarders(program: &Program) -> Vec<Diagnostic> {
+    let mut calls: BTreeMap<Call<'_>, Vec<ItemId>> = BTreeMap::new();
+    for forwarder in &program.forwarders {
+        if getter_reading(program, forwarder.item).is_some()
+            || !handwritten(program, program.item(forwarder.item))
+        {
+            continue;
+        }
+        calls
+            .entry((
+                program.item(forwarder.item).parent,
+                &forwarder.target,
+                forwarder.instance,
+                &forwarder.arg_map,
+                &forwarder.fields,
+            ))
+            .or_default()
+            .push(forwarder.item);
+    }
+    calls
+        .into_iter()
+        .filter(|(_, callers)| callers.len() > 1)
+        .map(|((_, target, _, _, fields), callers)| {
+            let (target, keep) = match target {
+                Callee::Workspace(item) => {
+                    let target = item_display(program, *item);
+                    let keep = format!(
+                        ", or call `{target}` directly; change the callers of the others and delete them"
+                    );
+                    (target, keep)
+                }
+                Callee::External(path) => (
+                    path.clone(),
+                    " and have callers use it; delete the others".to_owned(),
+                ),
+            };
+            let through: Vec<&str> = fields
+                .iter()
+                .map(|&field| bare_name(program, field))
+                .collect();
+            let on = if through.is_empty() {
+                String::new()
+            } else {
+                format!(" on `self.{}`", through.join("."))
+            };
+            let shared = Shared {
+                act: format!("call `{target}`{on}"),
+                does: format!("calls `{target}`{on}"),
+                scope: target.clone(),
+                members: Members::Anywhere,
+                keep,
+                legit: format!(
+                    "the functions are the same call of `{target}` under names that callers of different layers use, and they cannot be merged"
+                ),
+            };
+            diagnostic(program, &shared, callers)
+        })
         .collect()
 }
 
-fn diagnostic(program: &Program, owner: ItemId, field: ItemId, getters: Vec<ItemId>) -> Diagnostic {
-    let field_name = bare_name(program, field).to_owned();
-    let mut placed: Vec<(Option<Location>, ItemId)> = getters
+/// What the members of one synonym group share, worded for the finding.
+/// How far apart the members of a group can be, which decides how the key names them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Members {
+    /// Methods of one type: the key names them without the type, which `scope` holds.
+    OfOneType,
+    /// Functions anywhere in the workspace: the key names each with its module.
+    Anywhere,
+}
+
+struct Shared {
+    /// What the members do, as ``read the field `bits` ``.
+    act: String,
+    /// What one member does, as ``reads `bits` ``.
+    does: String,
+    /// The type or callee the key starts with.
+    scope: String,
+    members: Members,
+    /// The rest of the fix after "keep one of" and the members.
+    keep: String,
+    legit: String,
+}
+
+fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Diagnostic {
+    let Shared { act, does, .. } = shared;
+    let mut placed: Vec<(Option<Location>, ItemId)> = members
         .into_iter()
-        .map(|getter| (item_location(program, getter), getter))
+        .map(|member| (item_location(program, member), member))
         .collect();
     placed.sort();
+    let bare: BTreeSet<&str> = placed
+        .iter()
+        .map(|&(_, member)| program.item(member).name.as_str())
+        .collect();
+    // Free functions of one name in two modules are told apart by their module.
+    let name_of = |member: ItemId| {
+        if bare.len() == placed.len() {
+            program.item(member).name.clone()
+        } else {
+            item_display(program, member)
+        }
+    };
     let mut names: Vec<String> = placed
         .iter()
-        .map(|&(_, getter)| bare_name(program, getter).to_owned())
+        .map(|&(_, member)| {
+            if shared.members == Members::OfOneType && bare.len() == placed.len() {
+                bare_name(program, member).to_owned()
+            } else {
+                item_display(program, member)
+            }
+        })
         .collect();
     let quoted: Vec<String> = placed
         .iter()
-        .map(|&(_, getter)| format!("`{}`", program.item(getter).name))
+        .map(|&(_, member)| format!("`{}`", name_of(member)))
         .collect();
-    // The first getter is the finding's location, so it needs none of its own.
+    // The first member is the finding's location, so it needs none of its own.
     let evidence = placed
         .iter()
         .enumerate()
-        .filter_map(|(index, (at, getter))| {
-            let name = &program.item(*getter).name;
+        .filter_map(|(index, (at, member))| {
+            let name = name_of(*member);
             at.as_ref().map(|at| {
                 if index == 0 {
-                    format!("here: `{name}` reads `{field_name}`")
+                    format!("here: `{name}` {does}")
                 } else {
-                    format!("{}: `{name}` reads `{field_name}`", clickable(at))
+                    format!("{}: `{name}` {does}", clickable(at))
                 }
             })
         })
         .collect();
-    let owner_name = item_display(program, owner);
     let location = placed.first().and_then(|(at, _)| at.clone());
     names.sort();
     Diagnostic {
         lint: Lint::SynonymFunction,
-        key: format!("{}::{}", item_display(program, owner), names.join(",")),
-        message: format!(
-            "{} all read the field `{}` the same way",
-            listed(&quoted),
-            field_name
-        ),
+        key: format!("{}::{}", shared.scope, names.join(",")),
+        message: format!("{} all {act} the same way", listed(&quoted)),
         location,
         evidence,
-        fix: format!(
-            "keep one of {} on `{owner_name}` and have callers use it; delete the others",
-            listed(&quoted)
-        ),
-        legit_if: legit(
-            Lint::SynonymFunction,
-            &format!(
-                "the getters of `{owner_name}` are the same read under names that callers of different layers use, and they cannot be merged"
-            ),
-        ),
+        fix: format!("keep one of {}{}", listed(&quoted), shared.keep),
+        legit_if: legit(Lint::SynonymFunction, &shared.legit),
     }
 }
 

@@ -19,6 +19,7 @@ use rustc_hir::{
     PatExprKind, PatField, PatKind, QPath,
 };
 use rustc_middle::hir::nested_filter;
+use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::Span;
 
@@ -90,6 +91,43 @@ pub fn def_token(tcx: TyCtxt<'_>, did: DefId) -> String {
         tcx.crate_name(did.krate),
         tcx.def_path(did).to_string_no_crate_verbose()
     )
+}
+
+/// Adds a generic argument to `hash` with lifetimes left out, equal in every unit: definitions
+/// go in as [`def_token`], generic parameters by index, constants, `dyn` types and aliases as
+/// their text.
+pub fn hash_arg<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    hash: StableHash,
+    arg: ty::GenericArg<'tcx>,
+) -> StableHash {
+    arg.walk().fold(hash, |hash, arg| {
+        if let Some(constant) = arg.as_const() {
+            return hash.field(with_no_trimmed_paths!(constant.to_string()).as_bytes());
+        }
+        let Some(part) = arg.as_type() else {
+            return hash;
+        };
+        let kind = part.kind();
+        let hash = feed(hash, &discriminant(&kind));
+        match kind {
+            ty::Adt(adt, _) => hash.field(def_token(tcx, adt.did()).as_bytes()),
+            ty::Foreign(did)
+            | ty::FnDef(did, _)
+            | ty::Closure(did, _)
+            | ty::CoroutineClosure(did, _)
+            | ty::Coroutine(did, _) => hash.field(def_token(tcx, did).as_bytes()),
+            ty::Param(param) => hash.bytes(&param.index.to_le_bytes()),
+            ty::Ref(_, _, mutability) | ty::RawPtr(_, mutability) => {
+                feed(hash, &discriminant(&mutability))
+            }
+            ty::Dynamic(..) | ty::Alias(..) => {
+                hash.field(with_no_trimmed_paths!(part.to_string()).as_bytes())
+            }
+            _ if part.is_primitive() => hash.field(part.to_string().as_bytes()),
+            _ => hash,
+        }
+    })
 }
 
 /// One node of the hash tree while its children are visited.

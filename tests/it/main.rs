@@ -2316,6 +2316,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "impl_away_pos",
         "accessor_pub_pos",
         "synonym_pos",
+        "synonym_fwd_pos",
         "shim_reexport_pos",
         "pub_without_workspace_user_pos",
         "test_only_api_pos",
@@ -2453,6 +2454,33 @@ fn synonym_function_getters() {
 }
 
 #[test]
+fn synonym_function_forwarders() {
+    check(&[
+        case(
+            "synonym_fwd_pos",
+            None,
+            &[
+                "synonym-function alloc::vec::Vec::len::model::Q::count,model::Q::len",
+                "synonym-function alloc::vec::Vec::len::model::R::count,model::R::len",
+                "synonym-function alloc::vec::Vec::push::model::Q::add,model::Q::push",
+                "synonym-function model::Q::bits::app::direct_bits,tool::raw_bits",
+                "synonym-function model::Q::count::model::east::total,model::west::total",
+                "synonym-function model::Q::label,name",
+            ],
+        ),
+        case("synonym_fwd_neg", None, &[]),
+        case(
+            "synonym_fwd_evade",
+            None,
+            &[
+                "synonym-function alloc::vec::Vec::push::fx::Q::push,fx::Q::push_copy",
+                "synonym-function fx::Q::bits::fx::Q::cast_bits,fx::Q::cloned_bits,fx::Q::direct_bits,fx::Q::offset_bits",
+            ],
+        ),
+    ]);
+}
+
+#[test]
 fn stringly_matched_error() {
     check(&[
         case(
@@ -2464,6 +2492,7 @@ fn stringly_matched_error() {
                 "stringly-matched-error fx::store::open",
                 "stringly-matched-error fx::store::probe",
                 "stringly-matched-error fx::store::resolve",
+                "synonym-function fx::store::lookup::fx::store::find,fx::store::resolve",
             ],
         ),
         case("stringly_matched_neg", None, &[]),
