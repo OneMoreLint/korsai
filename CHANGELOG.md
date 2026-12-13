@@ -6,6 +6,11 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `error-source-erasure` (slop): `.map_err(|e| ..)` closures that only use the error as text (`e.to_string()`, `format!`/`anyhow!`/`eyre!` arguments, `anyhow::Error::msg`) to build an error type that could have kept it as its source (`anyhow::Error`, `eyre::Report`, `std::io::Error`, `Box<dyn Error>`, or a workspace error type with a field holding an error). Sources that are no `std::error::Error` or not `Send + Sync + 'static`, text-only targets, `map_err(|_| ..)` and `{e:#}` of an `anyhow::Error` are not reported.
+- `log-and-swallow` (architecture): errors handled only by `warn!`/`error!` (`log`, `tracing`) or std's print macros, after which the code falls through, returns `Ok(..)`/`Some(..)` or continues with a constant, in a function or closure returning `Result`/`Option`; covers `Err` arms, `if let Err`, `else` of `if let Ok`/`let Ok(..) else`, `unwrap_or_else`/`or_else` closures and `.inspect_err(log).ok()`. Loops, fallbacks after an early success return, `debug!`/`info!` levels, non-`Error` reasons and intent comments stay silent, and no site is reported by both this rule and `silent-error`.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
