@@ -1388,3 +1388,91 @@ fn exclude_and_setup_target_options() {
 }
 
 mod ux;
+
+#[test]
+fn detached_fallible_task_reports_dropped_handles_of_fallible_tasks() {
+    let found = reports(workspace("task_detached", None), "detached-fallible-task");
+    let sites: BTreeSet<(&str, u32)> = found
+        .iter()
+        .map(|diagnostic| (diagnostic.key.as_str(), diagnostic.location.as_ref().unwrap().line))
+        .collect();
+    assert_eq!(
+        sites,
+        BTreeSet::from([
+            ("task_detached::statement_spawn", 43),
+            ("task_detached::let_underscore", 50),
+            ("task_detached::unused_binding", 54),
+            ("task_detached::runtime_handle", 58),
+            ("task_detached::thread_statement", 62),
+            ("task_detached::builder_question_mark", 66),
+            ("task_detached::dropped_explicitly", 73),
+            ("task_detached::option_as_failure", 77),
+            ("task_detached::branch_values", 86),
+            ("task_detached::branch_values", 88),
+            ("task_detached::detached_task", 97),
+        ])
+    );
+    let message = |key: &str| report(&found, key).message.as_str();
+    assert_eq!(
+        message("task_detached::let_underscore"),
+        "`tokio::spawn` in `task_detached::let_underscore` detaches a task returning `Result<(), SyncError>`: \
+         its handle is discarded by `let _ =`, so the error is never seen"
+    );
+    assert!(message("task_detached::unused_binding").contains("bound to `_handle`, which is never used"));
+    assert!(message("task_detached::runtime_handle").starts_with("`tokio::runtime::Handle::spawn_blocking`"));
+    assert!(message("task_detached::builder_question_mark").starts_with("`std::thread::Builder::spawn`"));
+    assert!(message("task_detached::dropped_explicitly").contains("passed to `drop`"));
+    assert!(message("task_detached::detached_task").contains("detached by `.detach()`"));
+    assert!(
+        report(&found, "task_detached::let_underscore")
+            .notes
+            .iter()
+            .any(|note| note.starts_with("the task runs `Worker::run`"))
+    );
+    assert!(
+        report(&found, "task_detached::option_as_failure")
+            .notes
+            .iter()
+            .any(|note| note.starts_with("src/main.rs:78:1: the task gives up with `?` on an `Option`"))
+    );
+}
+
+#[test]
+fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters() {
+    let found = reports(workspace("stub_fake", None), "fake-implementation");
+    let keys: BTreeSet<&str> = found.iter().map(|diagnostic| diagnostic.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "stub_fake::billing::Gateway::charge",
+            "stub_fake::<Level as FromStr>::from_str",
+            "stub_fake::count_active",
+            "stub_fake::fetch_prices",
+            "stub_fake::load_config",
+            "stub_fake::send_email",
+            "stub_fake::store::<PostgresRepository as Repository>::find",
+            "stub_fake::store::<PostgresRepository as Repository>::save",
+            "stub_fake::validate_signature",
+        ])
+    );
+    let send = report(&found, "stub_fake::send_email");
+    assert_eq!(
+        send.message,
+        "`stub_fake::send_email` ignores `to`, `subject`, `body` and always returns `Ok(())`"
+    );
+    assert_eq!(send.location.as_ref().unwrap().line, 55);
+    assert_eq!(
+        send.notes,
+        ["its comment calls it a placeholder: \"In a real implementation, this would talk to the SMTP relay.\""]
+    );
+    assert_eq!(
+        report(&found, "stub_fake::billing::Gateway::charge").message,
+        "`stub_fake::billing::Gateway::charge` ignores `amount_cents`, `card_token` and always returns `Ok(String::new())`"
+    );
+    assert!(
+        report(&found, "stub_fake::store::<PostgresRepository as Repository>::save")
+            .notes
+            .iter()
+            .any(|note| note.contains("TODO: persist to postgres"))
+    );
+}

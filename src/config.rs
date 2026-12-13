@@ -17,7 +17,8 @@ Rule selection:
   --ignore <rules>         skip these rules
 
   slop:          silent-error, stringly-error, blocking-in-async, unwired-code,
-                 single-impl-trait, time-in-test
+                 single-impl-trait, time-in-test, detached-fallible-task,
+                 fake-implementation
   architecture:  tangle, module-cycle, shallow-module, field-leak,
                  wide-directory, long-file
 

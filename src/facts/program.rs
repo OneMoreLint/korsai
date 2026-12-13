@@ -204,7 +204,6 @@ pub enum Wrapper {
 pub struct DetachedTask {
     pub file: FileId,
     pub line: u32,
-    pub column: u32,
     pub holder: Option<ItemId>,
     pub spawner: String,
     pub output: String,
@@ -218,7 +217,6 @@ pub struct DetachedTask {
 pub struct StubFn {
     pub file: FileId,
     pub line: u32,
-    pub column: u32,
     pub item: ItemId,
     pub returns: String,
     pub unused: Vec<String>,

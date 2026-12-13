@@ -1016,7 +1016,6 @@ fn merge_tasks_and_stubs(
                 program.detached_tasks.push(DetachedTask {
                     file,
                     line: raw.line,
-                    column: raw.column,
                     holder,
                     spawner: raw.spawner.clone(),
                     output: raw.output.clone(),
@@ -1038,7 +1037,6 @@ fn merge_tasks_and_stubs(
             program.stub_fns.push(StubFn {
                 file,
                 line: raw.line,
-                column: raw.column,
                 item,
                 returns: raw.returns.clone(),
                 unused: raw.unused.clone(),

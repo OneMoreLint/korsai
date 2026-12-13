@@ -6,6 +6,11 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `detached-fallible-task` (slop): a task or thread spawned with `tokio::spawn`, `tokio::task::{spawn_local,spawn_blocking}`, `tokio::runtime::Handle::spawn*`, `std::thread::spawn`, `std::thread::Builder::spawn`, `async_std::task::spawn*` or `async_task::Task::detach` (`smol`) whose output is a `Result` (or an `Option` the task body bails out of with `?`) while its handle is dropped at the end of a statement (also through `?`, `.unwrap()`, `.expect()`, `if` / `match` arms), discarded by `let _ =`, bound to an unused `_handle` or passed to `drop`. The output type comes from the `JoinHandle<T>` the compiler infers, so `tokio::spawn(worker.run())` is judged by what `run` returns; `()` tasks, `Infallible` and channel `SendError` outputs, `JoinSet` and kept handles are not reported.
+- `fake-implementation` (slop): a function production reaches whose body is a constant success value (`Ok(())`, `Ok(vec![])`, `Ok(Default::default())`, `Ok(String::new())`, `Ok(None)`, `Ok(0)`, `Ok(true)`, `Default::default()`, `Vec::new()`, `String::new()`, `None`, `true`, `false`, `0`, `""`) apart from `let _ = param;` and logging, while it ignores at least one parameter besides `self`. The finding lists the ignored parameters and quotes a placeholder comment ("in a real implementation", "for now", `TODO`, ...) when there is one. Trait default methods, impls of trait methods with a default body, trait impls for non-ADT types, deliberate no-ops (named `Noop*`, `Mock*`, `Null*`, ... or commented as a no-op) and `#[cfg(..)]` platform fallbacks are not reported.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

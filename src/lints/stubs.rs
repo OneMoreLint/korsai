@@ -14,7 +14,12 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .iter()
         .filter(|stub| {
             let file = program.file(stub.file);
-            !file.generated && !file.test && reachable[stub.item.index()]
+            // A foreign trait's protocol may make a constant answer right (`Visitor`,
+            // `Service`): there only a placeholder comment says the body is unfinished.
+            !file.generated
+                && !file.test
+                && reachable[stub.item.index()]
+                && (!stub.foreign_trait || stub.marker.is_some())
         })
         .map(|stub| report(program, stub))
         .collect()

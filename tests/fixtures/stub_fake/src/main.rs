@@ -23,6 +23,32 @@ pub struct Config {
     pub retries: u32,
 }
 
+#[derive(Debug, Default)]
+pub enum Mode {
+    #[default]
+    Fast,
+}
+
+impl std::str::FromStr for Mode {
+    type Err = AppError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Mode::default())
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Level(u8);
+
+impl std::str::FromStr for Level {
+    type Err = AppError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        // TODO: parse the level name
+        Ok(Level::default())
+    }
+}
+
 // Placeholders an agent left behind.
 
 /// Sends the welcome email.
@@ -125,6 +151,10 @@ fn never_called(input: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+fn only_tested(input: &str) -> bool {
+    true
+}
+
 fn main() {
     let notifier: &dyn Notifier = &NoopNotifier;
     let hooks: &dyn Hooks = &AuditHooks;
@@ -135,6 +165,7 @@ fn main() {
         unsupported("x"),
         store::save_user(&store::PostgresRepository, 1),
     ];
+    println!("{:?} {:?}", "fast".parse::<Mode>(), "info".parse::<Level>());
     let future = fetch_prices(&[]);
     drop(future);
     println!(
@@ -164,5 +195,6 @@ mod tests {
     #[test]
     fn clock() {
         assert_eq!(fake_clock(3), 0);
+        assert!(super::only_tested("x"));
     }
 }

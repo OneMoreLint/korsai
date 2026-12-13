@@ -91,10 +91,12 @@ fn stub(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path, owner: Local
         .map_or_else(|_| "constant".to_owned(), |text| collapse(&text));
     let unused = params
         .iter()
-        .map(|param| {
-            source_map
+        .map(|param| match param.pat.kind {
+            PatKind::Binding(_, _, ident, None) => ident.to_string(),
+            // A destructured parameter, as written (`(a, b)`, `Point { x, y }`).
+            _ => source_map
                 .span_to_snippet(param.pat.span)
-                .unwrap_or_else(|_| "_".to_owned())
+                .map_or_else(|_| "_".to_owned(), |text| collapse(&text)),
         })
         .collect();
 
@@ -123,7 +125,8 @@ fn stub(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path, owner: Local
 }
 
 /// `(trait_impl, foreign_trait)` for a function, or `None` when the rule never judges it: a
-/// trait's default method, or an impl of a trait method that already has a default body.
+/// trait's default method, an impl of a trait method that already has a default body, or a
+/// trait impl for a type that is not a struct, enum or union (`()`, `!`, `u8`).
 fn trait_of(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, did: DefId) -> Option<(bool, bool)> {
     let Some(parent) = tcx.opt_parent(did) else {
         return Some((false, false));
@@ -132,7 +135,9 @@ fn trait_of(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, did: DefId) -> Option<(b
         DefKind::Trait => None,
         DefKind::Impl { of_trait: true } => {
             let trait_item = tcx.trait_item_of(did)?;
-            if tcx.defaultness(trait_item).has_value() {
+            // `impl FromArgMatches for ()`, `impl Subcommand for !`: nothing to do there.
+            let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
+            if tcx.defaultness(trait_item).has_value() || !matches!(self_ty.peel_refs().kind(), ty::Adt(..)) {
                 return None;
             }
             Some((true, !keys.is_workspace_def(trait_item)))
@@ -297,10 +302,10 @@ fn is_deliberate(tcx: TyCtxt<'_>, did: DefId, comments: &[String]) -> bool {
         let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
         if let ty::Adt(adt, _) = self_ty.kind() {
             names.push(tcx.item_name(adt.did()).as_str().to_owned());
-            if let Some(local) = adt.did().as_local() {
-                if says_intent(&comments_around(tcx, tcx.def_span(local))) {
-                    return true;
-                }
+            if let Some(local) = adt.did().as_local()
+                && says_intent(&comments_around(tcx, tcx.def_span(local)))
+            {
+                return true;
             }
         }
     }
@@ -313,10 +318,8 @@ fn is_noop_name(name: &str) -> bool {
     let mut current = String::new();
     let mut previous_lower = false;
     for ch in name.chars() {
-        if ch == '_' || (ch.is_uppercase() && previous_lower) {
-            if !current.is_empty() {
-                words.push(std::mem::take(&mut current));
-            }
+        if (ch == '_' || (ch.is_uppercase() && previous_lower)) && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
         }
         previous_lower = ch.is_lowercase() || ch.is_ascii_digit();
         if ch != '_' {
