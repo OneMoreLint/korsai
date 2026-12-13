@@ -148,11 +148,12 @@ korsai check --baseline korsai-baseline.json
 
 `korsai` exits with **`0`** when clean, **`1`** when findings are reported, and **`2`** on build or CLI errors — ready for CI and coding-agent verification loops out of the box. The workspace must compile: when it does not, `korsai` prints rustc's errors and exits with `2`. It never modifies the workspace: its build cache and its copy of `Cargo.lock` live in `target/korsai`.
 
-### 3. Configure with `korsai.toml` or `Cargo.toml`
+### 3. Configure in `Cargo.toml`
 
-Put `korsai.toml` next to the workspace's root `Cargo.toml`, or put the same keys in that `Cargo.toml` under `[workspace.metadata.korsai]` (`[package.metadata.korsai]` in a single package without `[workspace]`); Cargo leaves the table alone. Settings in both places are an error. Every key is optional; unknown keys, rules and profiles are errors.
+Settings go in the workspace's root `Cargo.toml`, under `[workspace.metadata.korsai]` (`[package.metadata.korsai]` in a single package without `[workspace]`); Cargo leaves the table alone. Every key is optional; unknown keys, rules and profiles are errors.
 
 ```toml
+[workspace.metadata.korsai]
 # Profiles to run: "slop", "architecture" or "all" (the default).
 profile = "slop"
 
@@ -177,15 +178,15 @@ exclude_paths = ["crates/legacy", "src/generated/**"]
 generated = ["**/registry_keys.rs"]
 
 # Turn single rules on or off on top of the profile.
-[rules.tangle]
+[workspace.metadata.korsai.rules.tangle]
 enabled = false
 
 # Options of one rule; a rule's page under docs/rules/ lists them.
-[rules.single-impl-trait]
+[workspace.metadata.korsai.rules.single-impl-trait]
 count_test_impls = false
 ```
 
-Command-line flags win: `--only` replaces every other selection, `--profile` replaces the file's `profile`/`only`, and `--ignore` adds to `ignore`. The file's `ignore` and `[rules.*]` settings apply on top of a `--profile`.
+Command-line flags win: `--only` replaces every other selection, `--profile` replaces the settings' `profile`/`only`, and `--ignore` adds to `ignore`. The settings' `ignore` and `rules` tables apply on top of a `--profile`.
 
 ### 4. Suppress a finding, with a reason
 
@@ -368,7 +369,7 @@ agy plugin install https://github.com/OneMoreLint/agent-plugins
 ```
 
 - `/onemorelint:setup` installs korsai with Homebrew, or with the installer when there is no Homebrew, and runs it once. Run it again later to update.
-- After the agent changes Rust code, the plugin's `lint` skill runs korsai, makes the change that each finding's `fix` names, and suppresses a finding only when its `legit_if` holds, with a reason. When it cannot tell, it asks you. When a finding is wrong, it says why in the suppression and offers to report the false positive. It never moves findings into a baseline or turns rules off in `korsai.toml` unless you ask.
+- After the agent changes Rust code, the plugin's `lint` skill runs korsai, makes the change that each finding's `fix` names, and suppresses a finding only when its `legit_if` holds, with a reason. When it cannot tell, it asks you. When a finding is wrong, it says why in the suppression and offers to report the false positive. It never moves findings into a baseline or turns rules off in korsai's settings unless you ask.
 
 Antigravity uses the same `/onemorelint:setup` and `/onemorelint:lint`. In Codex, type `$` instead of `/`: `$onemorelint:setup`, `$onemorelint:lint`.
 

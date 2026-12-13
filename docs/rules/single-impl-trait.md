@@ -104,7 +104,7 @@ code to read, dynamic dispatch or generics for nothing. Agents add
 ## Options
 
 ```toml
-[rules.single-impl-trait]
+[workspace.metadata.korsai.rules.single-impl-trait]
 # A test double counts as a second implementation (the default). With `false`,
 # only production implementations count, so a trait with one production
 # implementation and a test double is reported too. The option also decides
@@ -128,7 +128,7 @@ Every finding ends with a `legit if:` line. If it applies, keep the code and say
 
 The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[single-impl-trait]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(single-impl-trait) — <reason>` still works, with a note naming the new form.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.single-impl-trait] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.single-impl-trait] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

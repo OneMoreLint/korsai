@@ -46,7 +46,7 @@ The comment covers the next line of code (past blank lines, comments and attribu
 
 The finding sits at the top of the file that declares the directory's modules (`mod.rs`, `lib.rs`, `main.rs` or `<dir>.rs`), so put `// korsai-ignore-file[wide-directory]: <why>` in that file.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.wide-directory] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.wide-directory] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

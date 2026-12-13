@@ -1,4 +1,4 @@
-//! Rule profiles, korsai.toml, suppressions, baselines and output formats.
+//! Rule profiles, settings, suppressions, baselines and output formats.
 
 use std::collections::BTreeSet;
 use std::fs;

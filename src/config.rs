@@ -30,8 +30,8 @@ Rule selection:
                  tuple-return-indexed, forwarding-wrapper,
                  panic-reachable-from-pub, single-instantiation-generic
 
-  korsai.toml at the workspace root, or [workspace.metadata.korsai] in its
-  Cargo.toml, sets the same choices; flags override it.
+  [workspace.metadata.korsai] in the root Cargo.toml sets the same choices;
+  flags override it.
 
 Findings:
   --baseline <file>        hide findings recorded in <file>, report new ones
@@ -98,7 +98,7 @@ pub struct Configuration {
     pub exclude: Vec<String>,
     pub format: Format,
     pub color: Color,
-    /// Profiles chosen on the command line; they replace korsai.toml's choice.
+    /// Profiles chosen on the command line; they replace the settings' choice.
     pub profiles: Vec<Profile>,
     /// Rules chosen with `--only`; they replace every other selection.
     pub only: Vec<Lint>,

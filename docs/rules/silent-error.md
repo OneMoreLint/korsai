@@ -61,7 +61,7 @@ The comment covers the next line of code (past blank lines, comments and attribu
 
 A comment that states the intent on the same line or the line above also marks a discard as deliberate (`let _ = self.print(); // Swallow broken pipe errors`), and so does one inside the `Err` arm. It has to say so: the README lists the words that count.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.silent-error] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.silent-error] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

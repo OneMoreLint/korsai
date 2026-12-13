@@ -85,7 +85,7 @@ Every finding ends with a `legit if:` line. If it applies, keep the code and say
 
 The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[pass-through-layer]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(pass-through-layer) — <reason>` still works, with a note naming the new form.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.pass-through-layer] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.pass-through-layer] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Not reported
 
@@ -116,7 +116,7 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 `shallow-module` was removed. It reported modules that exposed a large share
 of their functions, and it fired mostly on well-designed crates. Configuration
 that still names it fails with an error that points to `pass-through-layer`
-(`--only`, `--ignore`, `korsai.toml`'s `only`, `ignore` and `[rules.*]`). A
+(`--only`, `--ignore`, the settings' `only`, `ignore` and `rules`). A
 `// korsai-ignore[shallow-module]` or `// korsai: allow(shallow-module)` comment
 is ignored with a note that it names an unknown rule. The new rule judges something else, so korsai does not map old
 suppressions to it: review them, then delete them or rewrite them.

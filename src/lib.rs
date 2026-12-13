@@ -37,7 +37,7 @@ pub struct Report {
 ///
 /// # Errors
 ///
-/// Returns an error when korsai.toml or the baseline is invalid, or Cargo or
+/// Returns an error when the settings or the baseline are invalid, or Cargo or
 /// `korsai-driver` cannot analyze the workspace.
 pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
     check(configuration).map(|report| report.diagnostics)
@@ -45,16 +45,16 @@ pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
 
 /// Like [`run`], and also counts what suppressions and the baseline hid.
 ///
-/// Rules come from `--only`, else `--profile`, else korsai.toml, else every rule.
+/// Rules come from `--only`, else `--profile`, else the settings, else every rule.
 /// Then findings under
-/// korsai.toml's `exclude_paths` or the `xtask` package, in its `generated` files (and `impl`s
+/// the settings' `exclude_paths` or the `xtask` package, in their `generated` files (and `impl`s
 /// on a type declared in one), findings suppressed with a reason and findings
 /// in the baseline are dropped. `--write-baseline` records the findings left
 /// before the baseline step and then hides them all.
 ///
 /// # Errors
 ///
-/// Returns an error when korsai.toml or the baseline is invalid, the baseline
+/// Returns an error when the settings or the baseline are invalid, the baseline
 /// cannot be written, or Cargo or `korsai-driver` cannot analyze the workspace.
 pub fn check(configuration: &Configuration) -> Result<Report, Error> {
     let located = facts::locate(configuration)?;

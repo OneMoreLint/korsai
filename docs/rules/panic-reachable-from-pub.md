@@ -325,7 +325,7 @@ Every finding ends with a `legit if:` line. If it applies, keep the code and say
 
 The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[panic-reachable-from-pub]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(panic-reachable-from-pub) — <reason>` still works, with a note naming the new form.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.panic-reachable-from-pub] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.panic-reachable-from-pub] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

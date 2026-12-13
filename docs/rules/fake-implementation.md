@@ -117,7 +117,7 @@ The comment covers the next line of code (past blank lines, comments and attribu
 
 A comment that no longer calls the body a placeholder also keeps the rule quiet, which is the better fix for a deliberate no-op.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.fake-implementation] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.fake-implementation] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

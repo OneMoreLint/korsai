@@ -45,7 +45,7 @@ The comment covers the next line of code (past blank lines, comments and attribu
 
 The finding sits at the top of the file, so `// korsai-ignore-file[long-file]: <why>` anywhere in the file is the usual way.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.long-file] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.long-file] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Known limitations
 

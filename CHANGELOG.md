@@ -8,7 +8,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
-- Settings can live in the root `Cargo.toml` under `[workspace.metadata.korsai]` (`[package.metadata.korsai]` in a single package), with the keys of `korsai.toml`; settings in both places are an error
+- Settings live in the root `Cargo.toml` under `[workspace.metadata.korsai]` (`[package.metadata.korsai]` in a single package), with the keys of `korsai.toml`. The docs describe only the table now; `korsai.toml` is still read, and settings in both places are an error
 - `include_xtask = true` in the settings reports findings in the `xtask` package again
 
 ### Changed

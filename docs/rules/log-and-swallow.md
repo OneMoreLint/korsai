@@ -90,7 +90,7 @@ The comment covers the next line of code (past blank lines, comments and attribu
 
 Any comment in the handling branch, or a plain `//` comment on the line above the branch, the `Err` arm or the statement holding it (inside the function), counts as the reason. So does a doc comment of the function that speaks of failure (`fail`, `error`, `panic`, `unread`, `not read`, `unavailable`, `missing`, `without`, `fallback`, `falls back`, `best effort`, `ignore`, `warn`), outside its `# Errors` / `# Panics` sections, which document what is propagated.
 
-To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or set `[rules.log-and-swallow] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.log-and-swallow] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Why its findings are warnings
 

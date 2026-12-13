@@ -1,5 +1,6 @@
-//! The settings in korsai.toml or the `[workspace.metadata.korsai]` table of the root
-//! `Cargo.toml`, and the rule selection that the command line and they make together.
+//! The settings in the `[workspace.metadata.korsai]` table of the root `Cargo.toml` (or in
+//! korsai.toml, which older workspaces still have), and the rule selection that the command
+//! line and they make together.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -98,7 +99,7 @@ pub enum SelfScope {
 #[serde(deny_unknown_fields)]
 struct NoOptions {}
 
-/// What to run and what to drop, resolved from the command line and korsai.toml.
+/// What to run and what to drop, resolved from the command line and the settings.
 pub struct Settings {
     /// Directory holding the workspace's root `Cargo.toml`; diagnostic paths are
     /// relative to it.
@@ -174,9 +175,10 @@ impl Settings {
     }
 }
 
-/// The settings of the workspace and where they come from: korsai.toml, or the
-/// `[workspace.metadata.korsai]` (or `[package.metadata.korsai]`) table of the root
-/// `Cargo.toml`. Neither is the default settings; both is an error.
+/// The settings of the workspace and where they come from: the `[workspace.metadata.korsai]`
+/// (or `[package.metadata.korsai]`) table of the root `Cargo.toml`, or korsai.toml, read for
+/// the workspaces that adopted korsai before the table. Neither is the default settings; both
+/// is an error.
 fn read(workspace: &Path) -> Result<(File, String), Error> {
     let path = workspace.join(FILE_NAME);
     let own = text(&path)?
