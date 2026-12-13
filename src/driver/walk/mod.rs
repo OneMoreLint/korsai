@@ -37,7 +37,7 @@ pub struct Scope<'tcx> {
     pub module: Rc<[String]>,
     /// The innermost item with a key. Items without one (those nested in a body) are part of
     /// the item whose body they are in, so their code keeps its holder.
-    pub holder: Option<Rc<CanonicalKey>>,
+    holder: Option<Rc<CanonicalKey>>,
     /// Test code: a test target, a `#[test]` function, or code inside one.
     pub test: bool,
     /// The body of an `async fn`, block or closure.

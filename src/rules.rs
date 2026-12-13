@@ -160,6 +160,9 @@ rules! {
     ImplAwayFromType => "impl-away-from-type", Architecture, STATE,
         "Inherent impls written outside their type's module, and impls of a workspace trait in a module of neither the type nor the trait.",
         "move the impl into the module of its type (or, for a trait impl, of the trait); if the methods need another module's items, they belong to that module as functions over the type's public API";
+    AccessorBesidePubField => "accessor-beside-pub-field", Architecture, STATE,
+        "Getters and setters of a field that is visible at least as far as the accessor.",
+        "keep one access path: make the field private and keep the accessor, or delete the accessor and let callers use the field";
 }
 
 impl Lint {

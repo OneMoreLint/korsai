@@ -2225,6 +2225,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "ident_crate_allow",
         "ux_mixed",
         "impl_away_pos",
+        "accessor_pub_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2248,7 +2249,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 18, "{rules:?}");
+    assert_eq!(rules.len(), 19, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2293,6 +2294,31 @@ fn impl_away_from_type() {
             "impl_away_evade",
             None,
             &["impl-away-from-type fx::consumer::deeper::impl State"],
+        ),
+    ]);
+}
+
+#[test]
+fn accessor_beside_pub_field() {
+    check(&[
+        case(
+            "accessor_pub_pos",
+            None,
+            &[
+                "accessor-beside-pub-field fx::q::Q::bits",
+                "accessor-beside-pub-field fx::q::Q::tag",
+            ],
+        ),
+        case("accessor_pub_neg", None, &[]),
+        case(
+            "accessor_pub_evade",
+            None,
+            &[
+                "accessor-beside-pub-field fx::q::Q::bits",
+                "accessor-beside-pub-field fx::q::Q::items",
+                "accessor-beside-pub-field fx::q::Q::name",
+                "accessor-beside-pub-field fx::q::Q::set_bits",
+            ],
         ),
     ]);
 }

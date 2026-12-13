@@ -1,10 +1,24 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use crate::facts::{ItemId, ItemKind, Program};
-use crate::lints::report::{clickable, item_display, item_location, legit};
+use crate::facts::{Item, ItemId, ItemKind, Program, Wrapper};
+use crate::lints::report::{clickable, item_display, item_location, legit, listed};
 use crate::lints::{Diagnostic, Lint};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
+    let mut diagnostics = impls_away(program);
+    diagnostics.extend(accessors_beside_pub_fields(program));
+    diagnostics
+}
+
+fn judged(program: &Program, item: &Item) -> bool {
+    !item.is_test()
+        && !item.from_macro
+        && item
+            .file
+            .is_some_and(|file| !program.file(file).generated && !program.file(file).test)
+}
+
+fn impls_away(program: &Program) -> Vec<Diagnostic> {
     let local_traits: HashMap<ItemId, ItemId> = program
         .trait_impls
         .iter()
@@ -14,13 +28,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
-        if item.kind != ItemKind::Impl || item.is_test() || item.from_macro {
-            continue;
-        }
-        if item
-            .file
-            .is_none_or(|file| program.file(file).generated || program.file(file).test)
-        {
+        if item.kind != ItemKind::Impl || !judged(program, item) {
             continue;
         }
         let Some(self_type) = item
@@ -117,4 +125,73 @@ fn diagnostic(
         fix,
         legit_if,
     }
+}
+
+/// Accessors that hand out a field which reaches at least as far as the accessor itself.
+fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (&accessor_id, wrapper) in &program.wrappers {
+        let Wrapper::Accessor { lent, copied, .. } = wrapper else {
+            continue;
+        };
+        let accessor = program.item(accessor_id);
+        if !judged(program, accessor) {
+            continue;
+        }
+        let open: BTreeSet<ItemId> = lent
+            .iter()
+            .chain(copied)
+            .copied()
+            .filter(|&field| {
+                program.field(field).may_escape
+                    && (program.item(field).exported || !accessor.exported)
+            })
+            .collect();
+        if open.is_empty() {
+            continue;
+        }
+        let names: Vec<String> = open
+            .iter()
+            .map(|&field| {
+                let name = &program.item(field).name;
+                format!("`{}`", name.rsplit("::").next().unwrap_or(name))
+            })
+            .collect();
+        let evidence = open
+            .iter()
+            .map(|&field| {
+                let at = item_location(program, field)
+                    .map_or_else(String::new, |at| format!(" at {}", clickable(&at)));
+                format!(
+                    "the field `{}`{at} is not private, so callers reach it without `{}`",
+                    program.item(field).name,
+                    accessor.name
+                )
+            })
+            .collect();
+        let accessor_path = item_display(program, accessor_id);
+        diagnostics.push(Diagnostic {
+            lint: Lint::AccessorBesidePubField,
+            key: accessor_path.clone(),
+            message: format!(
+                "`{}` hands out the field {}, which its callers can already reach without it",
+                accessor.name,
+                listed(&names)
+            ),
+            location: item_location(program, accessor_id),
+            evidence,
+            fix: format!(
+                "make the field {} private and keep `{accessor_path}`, or delete `{accessor_path}` and let callers use the field",
+                listed(&names)
+            ),
+            legit_if: legit(
+                Lint::AccessorBesidePubField,
+                &format!(
+                    "the field is open on purpose, such as for construction or pattern matching, and `{}` is a deliberate second path",
+                    accessor.name
+                ),
+            ),
+        });
+    }
+    diagnostics
 }

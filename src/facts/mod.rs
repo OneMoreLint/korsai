@@ -10,8 +10,8 @@ use crate::diagnostic::Error;
 
 pub use load::Located;
 pub use program::{
-    BlockingCall, ClockUse, CrateAllow, DetachedTask, File, FileId, ItemId, ItemKind, LogSwallow,
-    Program, Reference, SourceErasure, StubFn, SwallowedError, Wrapper,
+    BlockingCall, ClockUse, CrateAllow, DetachedTask, File, FileId, Item, ItemId, ItemKind,
+    LogSwallow, Program, Reference, SourceErasure, StubFn, SwallowedError, Wrapper,
 };
 pub use tree::{NodeId, NodeKind, Tree};
 
