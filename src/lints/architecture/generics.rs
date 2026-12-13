@@ -4,6 +4,8 @@ use crate::facts::{GenericParam, InstanceArg, ItemKind, ParamDecl, Program};
 use crate::lints::report::{counted, handwritten, item_display, legit};
 use crate::lints::{Diagnostic, Lint, Location};
 
+const MOST_TEST_TYPES: usize = 3;
+
 /// Type parameters of workspace functions and types that production code fills with one
 /// concrete type only, directly or through other generics. Fillers beside that type
 /// (`PhantomData`, marker types, `()` for a parameter of a type) do not count.
@@ -61,6 +63,10 @@ fn report(
         "production code gives the parameter an argument directly in {}",
         counted(direct.get(&param).copied().unwrap_or(0), "place")
     ));
+    let in_tests = test_types(program, param, only, &ignored);
+    if !in_tests.is_empty() {
+        evidence.push(format!("tests also use: {}", in_tests.join(", ")));
+    }
     Some(Diagnostic {
         lint: Lint::SingleInstantiationGeneric,
         key: format!("{name}<{}>", decl.name),
@@ -70,15 +76,44 @@ fn report(
         ),
         location: Some(Location::at(file.path.clone(), decl.line, decl.column)),
         evidence,
-        fix: format!(
-            "replace `{}` with `{}` in `{name}` and delete the parameter",
-            decl.name, only.text
-        ),
+        fix: fix_text(&decl.name, &only.text, &name, !in_tests.is_empty()),
         legit_if: legit(
             Lint::SingleInstantiationGeneric,
-            "the parameter is an extension point that a second type fills soon, or that crates outside this workspace fill",
+            if in_tests.is_empty() {
+                "the parameter is an extension point that a second type fills soon, or that crates outside this workspace fill"
+            } else {
+                "the parameter is an extension point that a second type fills soon, or that crates outside this workspace fill, or the second type is the crate's one empty host for a kernel trait"
+            },
         ),
     })
+}
+
+fn fix_text(param: &str, only: &str, owner: &str, tests_differ: bool) -> String {
+    let base = format!("replace `{param}` with `{only}` in `{owner}` and delete the parameter");
+    if tests_differ {
+        format!(
+            "{base}; the tests that use other types must then use `{only}` or a fixture built from it"
+        )
+    } else {
+        base
+    }
+}
+
+/// The other types that test code fills the parameter with, each with its first place.
+fn test_types(
+    program: &Program,
+    param: GenericParam,
+    only: &InstanceArg,
+    ignored: &[&InstanceArg],
+) -> Vec<String> {
+    let Some(uses) = program.test_instances.get(&param) else {
+        return Vec::new();
+    };
+    uses.values()
+        .filter(|used| used.text != only.text && ignored.iter().all(|arg| arg.text != used.text))
+        .take(MOST_TEST_TYPES)
+        .map(|used| format!("`{}` at {}:{}", used.text, used.path, used.line))
+        .collect()
 }
 
 fn origin(program: &Program, arg: &InstanceArg) -> String {

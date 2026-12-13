@@ -76,6 +76,8 @@ pub struct Program {
     /// The types production code gives each type parameter, directly or through other
     /// generics.
     pub instance_sets: HashMap<GenericParam, InstanceSet>,
+    /// The concrete types test code gives each type parameter, one place for each type.
+    pub test_instances: HashMap<GenericParam, BTreeMap<u64, TestInstance>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -465,6 +467,14 @@ pub struct InstanceSet {
 
 impl InstanceSet {
     pub const KEPT: usize = 2;
+}
+
+/// A concrete argument that test code gives a type parameter, and the first place that does.
+#[derive(Debug, Clone)]
+pub struct TestInstance {
+    pub text: String,
+    pub path: String,
+    pub line: u32,
 }
 
 /// A concrete argument and where it comes from.

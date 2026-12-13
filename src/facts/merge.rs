@@ -5,7 +5,8 @@ use super::program::{
     BlockingCall, BodyHash, BoolArg, Callee, ClockUse, ConfigField, DetachedTask, ErrorTextMatch,
     FieldReads, File, FileId, Forwarder, Gate, GenericParam, ImportPath, Instantiation, Item,
     ItemId, ItemKind, LogSwallow, PanicSite, ParamDecl, Program, Reexport, Reference,
-    SourceErasure, StubFn, SwallowedError, TraitImpl, TraitInfo, TupleIndex, TyArg, Wrapper,
+    SourceErasure, StubFn, SwallowedError, TestInstance, TraitImpl, TraitInfo, TupleIndex, TyArg,
+    Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
@@ -1720,9 +1721,54 @@ fn merge_instantiations(
             }
         }
     }
+    merge_test_instances(crates, key_to_id, program);
     program.instantiations.sort_by(|a, b| {
         (a.param, a.file, a.line, a.column, &a.arg)
             .cmp(&(b.param, b.file, b.line, b.column, &b.arg))
     });
     program.instance_sets = super::instances::instance_sets(program);
+}
+
+/// The concrete types test code gives type parameters, for the evidence of a finding.
+fn merge_test_instances(
+    crates: &[CrateFacts],
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    for krate in crates {
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        let all_test = !is_production_unit(krate) || program.dev_only_packages.contains(&package);
+        for raw in krate
+            .instantiations
+            .iter()
+            .filter(|raw| all_test || raw.test)
+        {
+            let WireTyArg::Type { text, hash, .. } = &raw.arg else {
+                continue;
+            };
+            let Some(owner) = key_to_id.get(&raw.param.owner).copied() else {
+                continue;
+            };
+            let param = GenericParam {
+                owner,
+                index: raw.param.index,
+            };
+            let place = TestInstance {
+                text: text.clone(),
+                path: raw.file.clone(),
+                line: raw.line,
+            };
+            let known = program
+                .test_instances
+                .entry(param)
+                .or_default()
+                .entry(*hash)
+                .or_insert_with(|| place.clone());
+            if (&place.path, place.line) < (&known.path, known.line) {
+                *known = place;
+            }
+        }
+    }
 }

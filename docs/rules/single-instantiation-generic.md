@@ -87,7 +87,10 @@ promise that no code holds.
 ## How to fix
 
 Replace the parameter with the one type, and delete the parameter and its
-bounds. When the second type is real, add it, and the finding goes away.
+bounds. When the evidence line `tests also use` names other types, the tests
+that fill the parameter with them must then use the production type, or a
+fixture built from it. When the other type is the crate's one empty host for a
+kernel trait, the parameter can stay. When the second type is real, add it, and the finding goes away.
 
 ## When the finding is wrong
 

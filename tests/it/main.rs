@@ -2809,3 +2809,20 @@ fn single_instantiation_generic() {
         ),
     ]);
 }
+
+#[test]
+fn single_instantiation_generic_names_the_types_of_tests() {
+    let found = diagnostics(workspace("single_instantiation_tests", None));
+    let load = found
+        .iter()
+        .find(|diagnostic| diagnostic.key == "fx::load<R>")
+        .expect("the parameter of `load` is reported");
+    assert!(
+        load.evidence
+            .contains(&"tests also use: `tests::Fake` at src/main.rs:35".to_owned()),
+        "{:?}",
+        load.evidence
+    );
+    assert!(load.fix.contains("fixture built from it"), "{}", load.fix);
+    assert!(load.legit_if.contains("empty host"), "{}", load.legit_if);
+}

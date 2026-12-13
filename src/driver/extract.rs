@@ -62,8 +62,8 @@ pub fn extract(
     let production = target.role == Role::Normal && !is_test_harness;
     if production {
         walker.add(MacroUses::default());
-        walker.add(Instances::default());
     }
+    walker.add(Instances::default());
     if target.role == Role::Test || (target.role == Role::Normal && is_test_harness) {
         walker.add(Clocks::default());
     }
