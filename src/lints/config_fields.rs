@@ -33,7 +33,11 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             ConfigSource::Deserialize => "`Deserialize`",
             ConfigSource::Clap => "clap",
         };
-        let field = format!("{}::{}", raw.owner_name, raw.field.name.rsplit("::").next().unwrap_or_default());
+        let field = format!(
+            "{}::{}",
+            raw.owner_name,
+            raw.field.name.rsplit("::").next().unwrap_or_default()
+        );
         let mut notes = vec![format!(
             "production code {} `{}`, but nothing outside derived impls (`{}`, `Debug`, `Clone`, ...) reads `{field}`",
             match raw.source {
@@ -52,8 +56,13 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         diagnostics.push(Diagnostic {
             lint: Lint::InertConfigField,
             key: display(&raw.field),
-            message: format!("config field `{field}` is accepted through {source} but read only by derived impls"),
-            location: Some(Location { file, line: raw.line }),
+            message: format!(
+                "config field `{field}` is accepted through {source} but read only by derived impls"
+            ),
+            location: Some(Location {
+                file,
+                line: raw.line,
+            }),
             notes,
         });
     }

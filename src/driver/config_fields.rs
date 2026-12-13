@@ -5,11 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use rustc_ast::tokenstream::TokenTree;
+use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_ast::tokenstream::TokenTree;
-use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind};
 use rustc_hir::{Expr, ExprKind, ItemKind, Node, Pat, PatKind};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span};
@@ -109,12 +109,7 @@ fn is_derived(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
         || tcx
             .hir_attrs(tcx.local_def_id_to_hir_id(def_id))
             .iter()
-            .any(|attr| {
-                matches!(
-                    attr,
-                    Attribute::Parsed(AttributeKind::AutomaticallyDerived)
-                )
-            })
+            .any(|attr| matches!(attr, Attribute::Parsed(AttributeKind::AutomaticallyDerived)))
 }
 
 /// Whether `owner` is (inside) a derive-generated item, such as serde's `impl Deserialize`.
@@ -164,7 +159,11 @@ fn derived_configs(tcx: TyCtxt<'_>) -> Vec<(LocalDefId, ConfigSource)> {
     configs
 }
 
-fn config_fields(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Vec<RawConfigField> {
+fn config_fields(
+    tcx: TyCtxt<'_>,
+    keys: &KeyBuilder<'_, '_>,
+    ws_root: &Path,
+) -> Vec<RawConfigField> {
     let mut fields = Vec::new();
     for (adt_local, source) in derived_configs(tcx) {
         let adt_did = adt_local.to_def_id();
@@ -197,7 +196,10 @@ fn config_fields(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> 
                 };
                 let (file, line, column) = span_location(tcx, ws_root, def.ident.span);
                 let attrs = tcx.hir_attrs(def.hir_id);
-                let ty = tcx.type_of(field.did).instantiate_identity().skip_normalization();
+                let ty = tcx
+                    .type_of(field.did)
+                    .instantiate_identity()
+                    .skip_normalization();
                 fields.push(RawConfigField {
                     field: key,
                     owner: owner.clone(),
@@ -206,7 +208,11 @@ fn config_fields(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> 
                     file,
                     line,
                     column,
-                    skipped: helper_flag(attrs, &["serde", "arg", "clap"], &["skip", "skip_deserializing"]),
+                    skipped: helper_flag(
+                        attrs,
+                        &["serde", "arg", "clap"],
+                        &["skip", "skip_deserializing"],
+                    ),
                     flatten: helper_flag(attrs, &["serde", "command", "clap"], &["flatten"]),
                     justified: errors::dead_code_suppression(tcx, field_local)
                         == DeadCodeSuppression::Justified,
@@ -254,7 +260,11 @@ fn workspace_types(keys: &KeyBuilder<'_, '_>, ty: Ty<'_>) -> Vec<CanonicalKey> {
 }
 
 fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<String>, u32, u32) {
-    let span = if span.from_expansion() { span.source_callsite() } else { span };
+    let span = if span.from_expansion() {
+        span.source_callsite()
+    } else {
+        span
+    };
     let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
     let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(ws_root, &abs));
     let line = u32::try_from(loc.line).unwrap_or(u32::MAX).max(1);
@@ -294,7 +304,12 @@ impl<'tcx> Walker<'_, 'tcx> {
             .or_insert(at);
     }
 
-    fn projection(&mut self, typeck: &'tcx TypeckResults<'tcx>, expr: &'tcx Expr<'tcx>, base: &'tcx Expr<'tcx>) {
+    fn projection(
+        &mut self,
+        typeck: &'tcx TypeckResults<'tcx>,
+        expr: &'tcx Expr<'tcx>,
+        base: &'tcx Expr<'tcx>,
+    ) {
         let assigned = matches!(
             self.tcx.parent_hir_node(expr.hir_id),
             Node::Expr(parent) if matches!(parent.kind, ExprKind::Assign(lhs, ..) if lhs.hir_id == expr.hir_id)
@@ -322,7 +337,13 @@ impl<'tcx> Walker<'_, 'tcx> {
             return;
         };
         let res = typeck.qpath_res(qpath, pat.hir_id);
-        if !matches!(res, Res::Def(DefKind::Struct | DefKind::Variant | DefKind::TyAlias | DefKind::Union, _) | Res::SelfTyAlias { .. }) {
+        if !matches!(
+            res,
+            Res::Def(
+                DefKind::Struct | DefKind::Variant | DefKind::TyAlias | DefKind::Union,
+                _
+            ) | Res::SelfTyAlias { .. }
+        ) {
             return;
         }
         let variant = adt.variant_of_res(res);

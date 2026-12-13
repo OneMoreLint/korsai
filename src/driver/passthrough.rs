@@ -45,8 +45,11 @@ pub fn extract(
         let Some((layer, adt)) = own_layer(tcx, &keys, owner) else {
             continue;
         };
-        let span = tcx.def_ident_span(owner).unwrap_or_else(|| tcx.def_span(owner));
-        if span.from_expansion() || tcx.def_span(owner).from_expansion() || is_ffi(tcx, owner, span) {
+        let span = tcx
+            .def_ident_span(owner)
+            .unwrap_or_else(|| tcx.def_span(owner));
+        if span.from_expansion() || tcx.def_span(owner).from_expansion() || is_ffi(tcx, owner, span)
+        {
             continue;
         }
         let Some(item) = keys.key_for_def(owner.to_def_id()) else {
@@ -125,7 +128,10 @@ fn own_layer(
             let ty::Adt(adt, _) = self_ty.kind() else {
                 return None;
             };
-            Some((WireLayer::Type(keys.key_for_def(adt.did())?), Some(adt.did())))
+            Some((
+                WireLayer::Type(keys.key_for_def(adt.did())?),
+                Some(adt.did()),
+            ))
         }
         _ => None,
     }
@@ -144,7 +150,10 @@ fn target_layer(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, callee: DefId) -> Op
         }),
         (DefKind::AssocFn, DefKind::Trait) => Some(WireLayer::Trait(keys.key_for_def(parent)?)),
         (DefKind::AssocFn, DefKind::Impl { .. }) => {
-            let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
+            let self_ty = tcx
+                .type_of(parent)
+                .instantiate_identity()
+                .skip_normalization();
             match self_ty.kind() {
                 ty::Adt(adt, _) => Some(WireLayer::Type(keys.key_for_def(adt.did())?)),
                 _ => None,
@@ -161,7 +170,13 @@ fn deref_types(tcx: TyCtxt<'_>) -> HashSet<DefId> {
     let mut found = HashSet::new();
     for item_id in tcx.hir_crate_items(()).free_items() {
         let item = tcx.hir_item(item_id);
-        if !matches!(item.kind, ItemKind::Impl(hir::Impl { of_trait: Some(_), .. })) {
+        if !matches!(
+            item.kind,
+            ItemKind::Impl(hir::Impl {
+                of_trait: Some(_),
+                ..
+            })
+        ) {
             continue;
         }
         let impl_did = item.owner_id.def_id.to_def_id();
@@ -172,7 +187,10 @@ fn deref_types(tcx: TyCtxt<'_>) -> HashSet<DefId> {
         if !wanted.contains(&Some(trait_did)) {
             continue;
         }
-        let self_ty = tcx.type_of(impl_did).instantiate_identity().skip_normalization();
+        let self_ty = tcx
+            .type_of(impl_did)
+            .instantiate_identity()
+            .skip_normalization();
         if let ty::Adt(adt, _) = self_ty.kind() {
             found.insert(adt.did());
         }
@@ -195,11 +213,21 @@ fn is_ffi(tcx: TyCtxt<'_>, owner: LocalDefId, span: Span) -> bool {
         .hir_node_by_def_id(owner)
         .fn_sig()
         .is_some_and(|sig| sig.header.abi != rustc_abi::ExternAbi::Rust);
-    errors::is_entry_or_ffi(tcx, owner, extern_abi, tcx.item_name(owner.to_def_id()).as_str(), span)
+    errors::is_entry_or_ffi(
+        tcx,
+        owner,
+        extern_abi,
+        tcx.item_name(owner.to_def_id()).as_str(),
+        span,
+    )
 }
 
 fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<String>, u32, u32) {
-    let span = if span.from_expansion() { span.source_callsite() } else { span };
+    let span = if span.from_expansion() {
+        span.source_callsite()
+    } else {
+        span
+    };
     let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
     let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(ws_root, &abs));
     let line = u32::try_from(loc.line).unwrap_or(u32::MAX).max(1);
@@ -267,8 +295,12 @@ impl<'tcx> Reader<'_, 'tcx> {
                 loop {
                     tail = peel_drop_temps(tail);
                     match tail.kind {
-                        ExprKind::Call(callee, [inner]) if self.is_wrapping_ctor(callee) => tail = inner,
-                        ExprKind::MethodCall(_, receiver, [], _) if self.is_std_method(tail, &["into"]) => {
+                        ExprKind::Call(callee, [inner]) if self.is_wrapping_ctor(callee) => {
+                            tail = inner
+                        }
+                        ExprKind::MethodCall(_, receiver, [], _)
+                            if self.is_std_method(tail, &["into"]) =>
+                        {
                             tail = receiver;
                         }
                         _ => break,
@@ -299,7 +331,8 @@ impl<'tcx> Reader<'_, 'tcx> {
                     expr = receiver;
                 }
                 ExprKind::MethodCall(_, receiver, [arg], _)
-                    if self.is_std_method(expr, &["map_err"]) && matches!(arg.kind, ExprKind::Path(_)) =>
+                    if self.is_std_method(expr, &["map_err"])
+                        && matches!(arg.kind, ExprKind::Path(_)) =>
                 {
                     expr = receiver;
                 }
@@ -347,7 +380,10 @@ impl<'tcx> Reader<'_, 'tcx> {
             match expr.kind {
                 ExprKind::AddrOf(_, _, inner) | ExprKind::Unary(UnOp::Deref, inner) => expr = inner,
                 ExprKind::MethodCall(_, receiver, [], _)
-                    if self.is_std_method(expr, &["clone", "into", "as_ref", "as_str", "as_deref", "to_owned"]) =>
+                    if self.is_std_method(
+                        expr,
+                        &["clone", "into", "as_ref", "as_str", "as_deref", "to_owned"],
+                    ) =>
                 {
                     expr = receiver;
                 }
@@ -366,21 +402,28 @@ impl<'tcx> Reader<'_, 'tcx> {
     }
 
     fn is_param(&self, expr: &Expr<'_>) -> bool {
-        single_name(expr).is_some_and(|name| name != "self" && self.params.iter().any(|p| p == name))
+        single_name(expr)
+            .is_some_and(|name| name != "self" && self.params.iter().any(|p| p == name))
     }
 
     fn is_std_method(&self, call: &Expr<'_>, names: &[&str]) -> bool {
-        self.typeck.type_dependent_def_id(call.hir_id).is_some_and(|did| {
-            matches!(self.tcx.crate_name(did.krate).as_str(), "core" | "alloc" | "std")
-                && names.contains(&self.tcx.item_name(did).as_str())
-        })
+        self.typeck
+            .type_dependent_def_id(call.hir_id)
+            .is_some_and(|did| {
+                matches!(
+                    self.tcx.crate_name(did.krate).as_str(),
+                    "core" | "alloc" | "std"
+                ) && names.contains(&self.tcx.item_name(did).as_str())
+            })
     }
 
     fn is_wrapping_ctor(&self, callee: &Expr<'_>) -> bool {
         let ExprKind::Path(ref qpath) = callee.kind else {
             return false;
         };
-        let Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) = self.typeck.qpath_res(qpath, callee.hir_id) else {
+        let Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) =
+            self.typeck.qpath_res(qpath, callee.hir_id)
+        else {
             return false;
         };
         let variant = self.tcx.parent(ctor);
@@ -399,7 +442,9 @@ fn peel_drop_temps<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
 }
 
 fn peel_try_or_await<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
-    let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar) = expr.kind else {
+    let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar) =
+        expr.kind
+    else {
         return None;
     };
     match scrutinee.kind {

@@ -5,12 +5,13 @@ use super::program::{
     Program, Reference, Shape, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
 use super::program::{ConfigField, FieldReads};
+use std::collections::BTreeMap;
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
     CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawItem, Role, WireAccess,
     WireFieldFacts, WireItemKind, WireShape, intern_clock_call,
 };
-use crate::wire::WireLayer;
+use crate::wire::{RawLayerFn, WireLayer};
 
 type RefDedupKey = (
     FileId,
@@ -1011,9 +1012,8 @@ fn convert_field_facts(facts: WireFieldFacts) -> FieldFacts {
 /// functions come from production units only; field reads from every unit, a read in a test
 /// unit counting as a test read.
 fn merge_config_and_layers(crates: &[CrateFacts], publishable: &HashSet<String>, program: &mut Program) {
-    let mut fields: std::collections::BTreeMap<CanonicalKey, ConfigField> = std::collections::BTreeMap::new();
-    let mut layer_fns: std::collections::BTreeMap<CanonicalKey, crate::wire::RawLayerFn> =
-        std::collections::BTreeMap::new();
+    let mut fields: BTreeMap<CanonicalKey, ConfigField> = BTreeMap::new();
+    let mut layer_fns: BTreeMap<CanonicalKey, RawLayerFn> = BTreeMap::new();
     for krate in crates {
         let production = krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness;
         for raw in &krate.config_fields {

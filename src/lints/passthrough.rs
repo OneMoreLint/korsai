@@ -22,7 +22,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .collect();
     let mut layers: BTreeMap<&WireLayer, Vec<&RawLayerFn>> = BTreeMap::new();
     for function in &program.layer_fns {
-        let in_generated = function.file.as_deref().is_some_and(|file| generated.contains(file));
+        let in_generated = function
+            .file
+            .as_deref()
+            .is_some_and(|file| generated.contains(file));
         if function.visible && !in_generated {
             layers.entry(&function.layer).or_default().push(function);
         }
@@ -56,7 +59,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
                 .filter_map(|function| function.target.as_ref().map(|(callee, _)| callee))
                 .collect();
             // `Deref` adapters, and newtypes that expose a subset of a larger API on purpose.
-            if own.deref || (own.newtype && matches!(target, WireLayer::Type(_)) && api > forwarded.len()) {
+            if own.deref
+                || (own.newtype && matches!(target, WireLayer::Type(_)) && api > forwarded.len())
+            {
                 continue;
             }
         }
@@ -106,7 +111,10 @@ fn is_facade(program: &Program, forwarders: &[&RawLayerFn]) -> bool {
 fn location(program: &Program, layer: &WireLayer, functions: &[&RawLayerFn]) -> Option<Location> {
     let defined = match layer {
         WireLayer::Type(key) => program.layer_types.get(key).and_then(|own| {
-            own.file.clone().map(|file| Location { file, line: own.line })
+            own.file.clone().map(|file| Location {
+                file,
+                line: own.line,
+            })
         }),
         WireLayer::Module { .. } => program
             .layer_modules
@@ -130,7 +138,9 @@ fn leaf(key: &CanonicalKey) -> &str {
 
 fn display(layer: &WireLayer) -> String {
     let (package, module, name) = match layer {
-        WireLayer::Type(key) | WireLayer::Trait(key) => (&key.package, &key.module, Some(&key.name)),
+        WireLayer::Type(key) | WireLayer::Trait(key) => {
+            (&key.package, &key.module, Some(&key.name))
+        }
         WireLayer::Module { package, path } => (package, path, None),
     };
     std::iter::once(package.as_str())
