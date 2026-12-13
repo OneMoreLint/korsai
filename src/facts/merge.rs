@@ -27,8 +27,8 @@ pub fn merge(
     dev_only: &HashSet<String>,
 ) -> Program {
     crates.sort_by(|a, b| {
-        (a.rank, a.is_test_harness, &a.package, &a.target_src)
-            .cmp(&(b.rank, b.is_test_harness, &b.package, &b.target_src))
+        (a.target_kind, a.is_test_harness, &a.package, &a.target_src)
+            .cmp(&(b.target_kind, b.is_test_harness, &b.package, &b.target_src))
     });
     fold_targets(&mut crates);
 
@@ -324,7 +324,7 @@ fn merge_items(
                     entry.from_macro |= item.from_macro;
                     entry.is_cli_dto |= item.is_cli_dto;
                     if entry.crate_allow.is_none() {
-                        entry.crate_allow = intern_crate_allow(&mut program.crate_allows, item);
+                        entry.crate_allow = crate_allow(item);
                     }
                     if let (Some(dst), Some(src)) = (entry.field.as_mut(), item.field) {
                         dst.may_escape |= src.may_escape;
@@ -358,7 +358,7 @@ fn merge_items(
                 is_cli_dto: item.is_cli_dto,
                 gate: Gate::Production,
                 field: item.field.map(convert_field_facts),
-                crate_allow: intern_crate_allow(&mut program.crate_allows, item),
+                crate_allow: crate_allow(item),
             });
             key_to_id.insert(item.key.clone(), id);
             raw_parents.push(item.parent.clone());
@@ -384,17 +384,12 @@ fn merge_items(
     key_to_id
 }
 
-fn intern_crate_allow(allows: &mut Vec<CrateAllow>, item: &RawItem) -> Option<usize> {
-    let raw = item.crate_allow.as_ref()?;
-    let allow = CrateAllow {
+fn crate_allow(item: &RawItem) -> Option<CrateAllow> {
+    item.crate_allow.as_ref().map(|raw| CrateAllow {
         file: raw.file.clone(),
         line: raw.line,
         lint: raw.lint.clone(),
-    };
-    Some(allows.iter().position(|known| *known == allow).unwrap_or_else(|| {
-        allows.push(allow);
-        allows.len() - 1
-    }))
+    })
 }
 
 fn settle_item_gates(

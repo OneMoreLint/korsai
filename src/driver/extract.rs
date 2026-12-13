@@ -16,7 +16,7 @@ use rustc_span::{ExpnKind, MacroKind, Span};
 use korsai::wire::{
     CanonicalKey, CrateFacts, RawAccessor, RawBlockingCall, RawClock, RawCrateAllow, RawFile,
     RawForwarder, RawItem, RawModule, RawRef, RawSwallowedError, RawTraitImpl, RawTraitInfo, Role, TargetInfo,
-    WireAccess, WireFieldFacts, WireItemKind, WorkspacePlan,
+    WireAccess, WireFieldFacts, WorkspacePlan,
 };
 
 use super::access;
@@ -49,7 +49,7 @@ pub fn extract(
         package: target.package.clone(),
         target_src,
         role: Some(target.role),
-        rank: target.rank,
+        target_kind: target.target_kind,
         is_test_harness,
         ..CrateFacts::default()
     };
@@ -435,9 +435,6 @@ fn collect_item<'tcx>(
     let owner = keys.module_path(def_id);
     let (file, line) = span_location(tcx, ws_root, item.span);
     let exported = tcx.effective_visibilities(()).is_reachable(local_did);
-    let allow_dead_code = errors::has_unjustified_allow_dead_code(tcx, local_did);
-    let dead_code_justified = errors::has_justified_allow_dead_code(tcx, local_did);
-    let crate_allow = crate_allow(tcx, ws_root, local_did);
     let is_cli_dto = cli_dto_types.contains(&def_id);
     let vis_is_public = tcx.visibility(local_did).is_public();
     let from_macro = is_non_include_macro(item.span);
@@ -447,10 +444,7 @@ fn collect_item<'tcx>(
         HirItemKind::Struct(_, _, vdata) | HirItemKind::Union(_, _, vdata) => {
             if let Some(key) = keys.key_for_def(def_id) {
                 let mut raw = base_raw_item(key.clone(), owner.clone(), None, file, line, exported, from_macro);
-                raw.kind = WireItemKind::Type;
-                raw.allow_dead_code = allow_dead_code;
-                raw.dead_code_justified = dead_code_justified;
-                raw.crate_allow.clone_from(&crate_allow);
+                set_dead_code(tcx, ws_root, &mut raw, local_did);
                 raw.is_entry_or_ffi = errors::is_entry_or_ffi(tcx, local_did, false, &key.name, item.span);
                 raw.is_cli_dto = is_cli_dto;
                 push_item(items, item_parents, raw);
@@ -460,17 +454,13 @@ fn collect_item<'tcx>(
         HirItemKind::Enum(_, _, enum_def) => {
             if let Some(key) = keys.key_for_def(def_id) {
                 let mut raw = base_raw_item(key.clone(), owner.clone(), None, file.clone(), line, exported, from_macro);
-                raw.kind = WireItemKind::Type;
-                raw.allow_dead_code = allow_dead_code;
-                raw.dead_code_justified = dead_code_justified;
-                raw.crate_allow.clone_from(&crate_allow);
+                set_dead_code(tcx, ws_root, &mut raw, local_did);
                 raw.is_entry_or_ffi = errors::is_entry_or_ffi(tcx, local_did, false, &key.name, item.span);
                 raw.is_cli_dto = is_cli_dto;
                 push_item(items, item_parents, raw);
                 for variant in enum_def.variants {
                     if let Some(var_key) = keys.key_for_def(variant.def_id.to_def_id()) {
-                        let mut vraw = base_raw_item(var_key.clone(), owner.clone(), Some(key.clone()), file.clone(), line, exported, from_macro);
-                        vraw.kind = WireItemKind::Variant;
+                        let vraw = base_raw_item(var_key.clone(), owner.clone(), Some(key.clone()), file.clone(), line, exported, from_macro);
                         push_item(items, item_parents, vraw);
                         collect_fields(tcx, keys, ws_root, &variant.data, &owner, &var_key, items, item_parents);
                     }
@@ -488,10 +478,7 @@ fn collect_item<'tcx>(
                     is_supertrait: supertraits.contains(&key),
                 });
                 let mut raw = base_raw_item(key.clone(), owner.clone(), None, file.clone(), line, exported, from_macro);
-                raw.kind = WireItemKind::Type;
-                raw.allow_dead_code = allow_dead_code;
-                raw.dead_code_justified = dead_code_justified;
-                raw.crate_allow.clone_from(&crate_allow);
+                set_dead_code(tcx, ws_root, &mut raw, local_did);
                 push_item(items, item_parents, raw);
                 for ti_ref in *trait_items {
                     let ti = tcx.hir_trait_item(*ti_ref);
@@ -506,10 +493,7 @@ fn collect_item<'tcx>(
         HirItemKind::TyAlias(..) => {
             if let Some(key) = keys.key_for_def(def_id) {
                 let mut raw = base_raw_item(key, owner, None, file, line, exported, from_macro);
-                raw.kind = WireItemKind::Type;
-                raw.allow_dead_code = allow_dead_code;
-                raw.dead_code_justified = dead_code_justified;
-                raw.crate_allow.clone_from(&crate_allow);
+                set_dead_code(tcx, ws_root, &mut raw, local_did);
                 push_item(items, item_parents, raw);
             }
         }
@@ -517,10 +501,7 @@ fn collect_item<'tcx>(
             if let Some(key) = keys.key_for_def(def_id) {
                 let ffi = errors::is_entry_or_ffi(tcx, local_did, false, &key.name, item.span);
                 let mut raw = base_raw_item(key, owner, None, file, line, exported, from_macro);
-                raw.kind = WireItemKind::Constant;
-                raw.allow_dead_code = allow_dead_code;
-                raw.dead_code_justified = dead_code_justified;
-                raw.crate_allow.clone_from(&crate_allow);
+                set_dead_code(tcx, ws_root, &mut raw, local_did);
                 raw.is_entry_or_ffi = ffi;
                 push_item(items, item_parents, raw);
             }
@@ -535,12 +516,9 @@ fn collect_item<'tcx>(
                 let ffi = errors::is_entry_or_ffi(tcx, local_did, is_extern, &key.name, item.span)
                     || is_wasm_bindgen_export(wasm_bindgen_exports, &key.name);
                 let mut raw = base_raw_item(key, owner, None, file, line, exported, from_macro);
-                raw.kind = WireItemKind::Function;
                 raw.takes_self = sig.decl.implicit_self().has_implicit_self();
                 raw.own_test = own_test;
-                raw.allow_dead_code = allow_dead_code;
-                raw.dead_code_justified = dead_code_justified;
-                raw.crate_allow.clone_from(&crate_allow);
+                set_dead_code(tcx, ws_root, &mut raw, local_did);
                 raw.is_entry_or_ffi = ffi;
                 raw.is_async = is_async;
                 raw.async_like = async_like;
@@ -568,14 +546,24 @@ fn collect_item<'tcx>(
     }
 }
 
-fn crate_allow(tcx: TyCtxt<'_>, ws_root: &Path, local_did: LocalDefId) -> Option<RawCrateAllow> {
-    let (attr_span, allowed) = errors::crate_root_dead_code_allow(tcx, local_did)?;
-    let (file, line) = span_location(tcx, ws_root, attr_span);
-    Some(RawCrateAllow {
-        file,
-        line,
-        lint: allowed,
-    })
+/// Records how `dead_code` is suppressed at an item: a bare allow, a justified one, or a bare
+/// crate-root allow (reported once at the attribute).
+fn set_dead_code(tcx: TyCtxt<'_>, ws_root: &Path, raw: &mut RawItem, local_did: LocalDefId) {
+    use errors::DeadCodeSuppression::{Bare, CrateRoot, Justified};
+    let suppression = errors::dead_code_suppression(tcx, local_did);
+    raw.allow_dead_code = suppression == Bare;
+    raw.dead_code_justified = matches!(suppression, Justified | CrateRoot { .. });
+    raw.crate_allow = match suppression {
+        CrateRoot { span, lint } => {
+            let (file, line) = span_location(tcx, ws_root, span);
+            Some(RawCrateAllow {
+                file,
+                line,
+                lint: lint.as_str().to_owned(),
+            })
+        }
+        _ => None,
+    };
 }
 
 fn push_item(
@@ -606,33 +594,10 @@ fn collect_fields<'tcx>(
             let may_escape = !field.vis_span.is_empty();
             let (file, line) = span_location(tcx, ws_root, field.span);
             let exported = tcx.effective_visibilities(()).is_reachable(field.def_id);
-            push_item(
-                items,
-                item_parents,
-                RawItem {
-                    name: field_key.name.clone(),
-                    owner: owner.to_vec(),
-                    kind: WireItemKind::Field,
-                    parent: Some(parent_key.clone()),
-                    file,
-                    line,
-                    trait_impl: false,
-                    takes_self: false,
-                    own_test: false,
-                    exported,
-                    allow_dead_code: false,
-                    dead_code_justified: false,
-                    is_entry_or_ffi: false,
-                    is_async: false,
-                    async_like: false,
-                    stringly_error: false,
-                    from_macro: is_non_include_macro(field.span),
-                    is_cli_dto: false,
-                    field: Some(WireFieldFacts { shape, may_escape }),
-                    crate_allow: None,
-                    key: field_key,
-                },
-            );
+            let from_macro = is_non_include_macro(field.span);
+            let mut raw = base_raw_item(field_key, owner.to_vec(), Some(parent_key.clone()), file, line, exported, from_macro);
+            raw.field = Some(WireFieldFacts { shape, may_escape });
+            push_item(items, item_parents, raw);
         }
     }
 }
@@ -657,35 +622,11 @@ fn collect_impl<'tcx>(
     let impl_span = tcx.def_span(impl_did);
     let (impl_file, impl_line) = span_location(tcx, ws_root, impl_span);
     let impl_from_macro = is_non_include_macro(impl_span);
-    push_item(
-        items,
-        item_parents,
-        RawItem {
-            name: impl_key.name.clone(),
-            owner: owner.to_vec(),
-            kind: WireItemKind::Impl,
-            parent: local_target.clone(),
-            file: impl_file,
-            line: impl_line,
-            trait_impl: imp.of_trait.is_some(),
-            takes_self: false,
-            own_test: false,
-            exported: true,
-            allow_dead_code: false,
-            dead_code_justified: false,
-            is_entry_or_ffi: false,
-            is_async: false,
-            async_like: false,
-            stringly_error: false,
-            from_macro: impl_from_macro,
-            is_cli_dto: false,
-            field: None,
-            crate_allow: None,
-            key: impl_key.clone(),
-        },
-    );
-    let assoc_parent = local_target.unwrap_or(impl_key);
     let is_trait_impl = imp.of_trait.is_some();
+    let mut header = base_raw_item(impl_key.clone(), owner.to_vec(), local_target.clone(), impl_file, impl_line, true, impl_from_macro);
+    header.trait_impl = is_trait_impl;
+    push_item(items, item_parents, header);
+    let assoc_parent = local_target.unwrap_or(impl_key);
     let parent_exported = !is_trait_impl && impl_target_is_exported(tcx, impl_did);
 
     for ii_ref in imp.items {
@@ -699,8 +640,6 @@ fn collect_impl<'tcx>(
         let vis_is_public = !is_trait_impl && tcx.visibility(ii_local).is_public();
         let exported = tcx.effective_visibilities(()).is_reachable(ii_local)
             || (vis_is_public && parent_exported);
-        let allow_dead_code = errors::has_unjustified_allow_dead_code(tcx, ii_local);
-        let dead_code_justified = errors::has_justified_allow_dead_code(tcx, ii_local);
         let from_macro = impl_from_macro || is_non_include_macro(ii.span);
         let (takes_self, is_async, is_extern, async_like) = match &ii.kind {
             ImplItemKind::Fn(sig, body) => (
@@ -719,33 +658,15 @@ fn collect_impl<'tcx>(
             && !is_trait_impl
             && !ffi
             && errors::is_stringly_error_fn(tcx, ii_local, is_async);
-        push_item(
-            items,
-            item_parents,
-            RawItem {
-                name: ii_key.name.clone(),
-                owner: owner.to_vec(),
-                kind: ii_key.kind,
-                parent: Some(assoc_parent.clone()),
-                file,
-                line,
-                trait_impl: is_trait_impl,
-                takes_self,
-                own_test: false,
-                exported,
-                allow_dead_code,
-                dead_code_justified,
-                is_entry_or_ffi: ffi,
-                is_async,
-                async_like,
-                stringly_error: stringly,
-                from_macro,
-                is_cli_dto: false,
-                field: None,
-                crate_allow: crate_allow(tcx, ws_root, ii_local),
-                key: ii_key,
-            },
-        );
+        let mut raw = base_raw_item(ii_key, owner.to_vec(), Some(assoc_parent.clone()), file, line, exported, from_macro);
+        raw.trait_impl = is_trait_impl;
+        raw.takes_self = takes_self;
+        set_dead_code(tcx, ws_root, &mut raw, ii_local);
+        raw.is_entry_or_ffi = ffi;
+        raw.is_async = is_async;
+        raw.async_like = async_like;
+        raw.stringly_error = stringly;
+        push_item(items, item_parents, raw);
     }
 }
 

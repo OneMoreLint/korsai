@@ -17,12 +17,10 @@ pub struct Program {
     pub traits: Vec<TraitInfo>,
     pub trait_impls: Vec<TraitImpl>,
     pub derive_used: HashSet<ItemId>,
-    /// Bare crate-root `#![allow(dead_code)]` attributes, indexed by `Item::crate_allow`.
-    pub crate_allows: Vec<CrateAllow>,
 }
 
 /// A bare crate-root `#![allow(dead_code)]` (no reason, not through `cfg_attr`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CrateAllow {
     pub file: Option<String>,
     pub line: u32,
@@ -66,8 +64,8 @@ pub struct Item {
     pub is_cli_dto: bool,
     pub gate: Gate,
     pub field: Option<FieldFacts>,
-    /// Index into `Program::crate_allows` of the crate-root allow that silences this item.
-    pub crate_allow: Option<usize>,
+    /// The crate-root allow that silences this item.
+    pub crate_allow: Option<CrateAllow>,
 }
 
 impl Item {

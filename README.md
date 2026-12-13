@@ -269,7 +269,7 @@ Numbers in this section will come from a reproducible harness:
 - **Precision** (`scripts/corpus/corpus.py precision`) comes from human labels (`TP` / `FP` / `unsure`, two annotators per sampled rule). It is reported per rule with a 95% Wilson interval and the share of findings labeled.
 - **Nightly**: [`.github/workflows/corpus.yml`](.github/workflows/corpus.yml) re-runs a small subset and publishes the tables as a build artifact.
 
-| Corpus | Repositories | KLOC | Findings / KLOC (anti-slop) | Findings / KLOC (architectural) | Labeled precision per rule |
+| Corpus | Repositories | KLOC | Findings / KLOC (`slop` profile) | Findings / KLOC (`architecture` profile) | Labeled precision per rule |
 |---|---:|---:|---:|---:|---|
 | **Gold** | 14 | to be re-measured | to be re-measured | to be re-measured | to be re-measured |
 | **Slop** | 5 | to be re-measured | to be re-measured | to be re-measured | to be re-measured |

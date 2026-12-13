@@ -37,26 +37,14 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Severity {
-    Error,
-}
-
-impl Severity {
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Severity::Error => "error",
-        }
-    }
-}
+/// Every rule reports at this level; the JSON and SARIF outputs carry it per finding.
+pub const SEVERITY: &str = "error";
 
 #[derive(Debug)]
 pub struct Rule {
     pub lint: Lint,
     pub name: &'static str,
     pub profile: Profile,
-    pub severity: Severity,
     pub summary: &'static str,
     pub help: &'static str,
 }
@@ -81,7 +69,6 @@ macro_rules! rules {
             lint: Lint::$lint,
             name: $name,
             profile: Profile::$profile,
-            severity: Severity::Error,
             summary: $summary,
             help: $help,
         }),*];

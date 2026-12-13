@@ -74,13 +74,47 @@ pub struct TargetInfo {
     pub package: String,
     pub crate_name: String,
     pub role: Role,
-    pub rank: u8,
+    pub target_kind: TargetKind,
+}
+
+/// A Cargo target's kind, in merge order: the library first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TargetKind {
+    #[default]
+    Lib,
+    Bin,
+    BuildScript,
+    Example,
+    Test,
+    Bench,
+    Other,
+}
+
+impl TargetKind {
+    /// The module-path segment that keys a non-library target's own items (`bin`,
+    /// `build-script`, ...); `None` for the library, whose items keep plain paths.
+    #[must_use]
+    pub fn segment(self) -> Option<&'static str> {
+        match self {
+            TargetKind::Lib => None,
+            TargetKind::Bin => Some("bin"),
+            TargetKind::BuildScript => Some("build-script"),
+            TargetKind::Example => Some("example"),
+            TargetKind::Test => Some("test"),
+            TargetKind::Bench => Some("bench"),
+            TargetKind::Other => Some("target"),
+        }
+    }
 }
 
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
 pub const WIRE_VERSION: u32 = 1;
+
+/// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
+pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
 
 /// The facts file of one Cargo unit. The driver reads `out_dir` and
 /// `extra_filename` (without its leading `-`, empty when absent) from rustc's
@@ -104,7 +138,7 @@ pub struct CrateFacts {
     pub package: String,
     pub target_src: String,
     pub role: Option<Role>,
-    pub rank: u8,
+    pub target_kind: TargetKind,
     pub is_test_harness: bool,
     pub modules: Vec<RawModule>,
     pub files: Vec<RawFile>,

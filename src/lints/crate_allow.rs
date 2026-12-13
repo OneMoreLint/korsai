@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use super::report::counted;
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ItemId, ItemKind, Program};
+use crate::facts::{CrateAllow, Program};
 
 const SHOWN: usize = 10;
 
@@ -10,41 +10,13 @@ const SHOWN: usize = 10;
 /// of the crate out of `unwired-code`. The items stay unreported one by one; the attribute itself
 /// is reported once, at its own line, listing the production-unreferenced items it hides.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let trait_ids: HashSet<ItemId> = program.traits.iter().map(|t| t.item).collect();
     let hidden_items = super::unwired::hidden_by_crate_allow(program);
-    let mut hidden: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut hidden: BTreeMap<&CrateAllow, Vec<String>> = BTreeMap::new();
     for (index, item) in program.items.iter().enumerate() {
-        let Some(allow) = item.crate_allow else {
+        // `hidden_by_crate_allow` already applies the rule's exemptions.
+        let Some(allow) = item.crate_allow.as_ref().filter(|_| hidden_items[index]) else {
             continue;
         };
-        let id = ItemId::new(index);
-        let is_pub_lib = program
-            .tree
-            .package_of(item.owner)
-            .is_some_and(|pkg| program.publishable_packages.contains(&pkg));
-        if !hidden_items[index]
-            || item.is_test()
-            || !matches!(
-                item.kind,
-                ItemKind::Function | ItemKind::Type | ItemKind::Constant
-            )
-            || item.trait_impl
-            || item.is_entry_or_ffi
-            || item.from_macro
-            || (item.exported && is_pub_lib)
-            || trait_ids.contains(&id)
-            || item.parent.is_some_and(|parent| trait_ids.contains(&parent))
-            || item
-                .file
-                .is_some_and(|f| program.file(f).generated || program.file(f).test)
-            || item
-                .name
-                .rsplit("::")
-                .next()
-                .is_some_and(|leaf| leaf.starts_with('_'))
-        {
-            continue;
-        }
         hidden.entry(allow).or_default().push(format!(
             "{}::{}",
             program.tree.display(item.owner),
@@ -53,10 +25,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     }
 
     let mut diagnostics = Vec::new();
-    for (allow, mut names) in hidden {
-        let Some(attr) = program.crate_allows.get(allow) else {
-            continue;
-        };
+    for (attr, mut names) in hidden {
         names.sort();
         names.dedup();
         let file = attr.file.clone().unwrap_or_default();

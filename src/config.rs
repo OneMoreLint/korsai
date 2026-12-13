@@ -147,12 +147,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
                     .filter(|feature| !feature.is_empty())
                     .map(str::to_owned),
             ),
-            "--exclude" => configuration.exclude.extend(
-                value("--exclude")?
-                    .split(',')
-                    .filter(|package| !package.is_empty())
-                    .map(str::to_owned),
-            ),
+            "--exclude" => configuration.exclude.extend(names(&value("--exclude")?).map(str::to_owned)),
             "--ignore" => {
                 for name in names(&value("--ignore")?) {
                     configuration.ignored.push(parse_rule(name)?);

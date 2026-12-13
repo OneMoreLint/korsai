@@ -312,14 +312,6 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
 /// disagrees with one the package already has, so the segment only shows up in diagnostics
 /// (`app::bin:tool::util::helper`) when it is needed to tell two definitions apart.
 fn target_segment(target: &TargetInfo) -> Option<String> {
-    let kind = match target.rank {
-        0 => return None,
-        1 => "bin",
-        2 => "build-script",
-        3 => "example",
-        4 => "test",
-        5 => "bench",
-        _ => "target",
-    };
+    let kind = target.target_kind.segment()?;
     Some(format!("{kind}:{}", target.crate_name))
 }

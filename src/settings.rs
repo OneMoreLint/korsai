@@ -33,6 +33,15 @@ enum Names {
     Many(Vec<String>),
 }
 
+impl Names {
+    fn list(&self) -> &[String] {
+        match self {
+            Names::One(name) => std::slice::from_ref(name),
+            Names::Many(names) => names,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RuleTable {
@@ -97,10 +106,9 @@ fn select(configuration: &Configuration, file: &File) -> Result<BTreeSet<Lint>, 
         _ if !configuration.profiles.is_empty() => in_profiles(&configuration.profiles),
         (Some(_), Some(_)) => return Err(Error::new("set `profile` or `only`, not both")),
         (Some(only), None) => only.iter().map(|name| parse_rule(name)).collect::<Result<_, _>>()?,
-        (None, Some(Names::One(name))) => in_profiles(&parse_profile(name)?),
-        (None, Some(Names::Many(names))) => {
+        (None, Some(names)) => {
             let mut profiles = Vec::new();
-            for name in names {
+            for name in names.list() {
                 profiles.extend(parse_profile(name)?);
             }
             in_profiles(&profiles)

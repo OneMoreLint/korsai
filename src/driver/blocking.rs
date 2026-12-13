@@ -159,7 +159,7 @@ fn is_file<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> bool {
 }
 
 fn is_std_family(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-    matches!(tcx.crate_name(def_id.krate).as_str(), "std" | "core" | "alloc")
+    crate::errors::STD.contains(&tcx.crate_name(def_id.krate).as_str())
 }
 
 pub fn is_blocking_offload(tcx: TyCtxt<'_>, def_id: DefId) -> bool {

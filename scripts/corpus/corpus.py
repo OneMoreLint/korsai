@@ -27,11 +27,11 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
 DEFAULT_MANIFEST = HERE / "manifest.csv"
 
-# README grouping. Rules a newer korsai reports that are not listed here get their own
-# columns after these, in name order.
-ANTI_SLOP = ["blocking-in-async", "single-impl-trait", "stringly-error", "unwired-code", "silent-error"]
-ARCHITECTURAL = ["field-leak", "long-file", "module-cycle", "shallow-module", "tangle", "time-in-test", "wide-directory"]
-KNOWN_RULES = ANTI_SLOP + ARCHITECTURAL
+# korsai's rule profiles (src/rules.rs). Rules a newer korsai reports that are not listed here
+# get their own columns after these, in name order.
+SLOP = ["blocking-in-async", "silent-error", "single-impl-trait", "stringly-error", "time-in-test", "unwired-code"]
+ARCHITECTURE = ["field-leak", "long-file", "module-cycle", "shallow-module", "tangle", "wide-directory"]
+KNOWN_RULES = SLOP + ARCHITECTURE
 
 LABEL_COLUMNS = ["fingerprint", "repo", "corpus", "rule", "location", "key", "message", "label", "annotator", "note"]
 LABELS = {"tp": "TP", "fp": "FP", "unsure": "unsure"}
@@ -182,7 +182,7 @@ def korsai_flags(korsai: str) -> list[str]:
 
 def diagnostics_of(document: object) -> list[dict]:
     if isinstance(document, dict):
-        document = document.get("diagnostics", document.get("findings", []))
+        document = document.get("diagnostics", [])
     return [d for d in document if isinstance(d, dict)] if isinstance(document, list) else []
 
 
@@ -194,16 +194,14 @@ def location_of(diagnostic: dict) -> tuple[str, str]:
     location = diagnostic.get("location") or {}
     file = location.get("file") if isinstance(location, dict) else None
     line = location.get("line") if isinstance(location, dict) else None
-    file = file or diagnostic.get("file") or ""
-    line = line or diagnostic.get("line") or ""
-    return str(file), str(line)
+    return str(file or ""), str(line or "")
 
 
 def fingerprint(repo: str, diagnostic: dict) -> str:
     """Stable across re-runs at the same commit and across line shifts: repo, rule, the
-    diagnostic key (or message when a korsai has no key) and the file."""
+    diagnostic key and the file."""
     file, _ = location_of(diagnostic)
-    key = diagnostic.get("key") or diagnostic.get("message") or ""
+    key = diagnostic.get("key", "")
     material = "\0".join([repo, rule_of(diagnostic), str(key), file])
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
@@ -331,14 +329,14 @@ def write_results_csv(path: Path, results: list[dict], rules: list[str]) -> None
 
 
 def summary_markdown(results: list[dict], rules: list[str], version: str, flags: list[str]) -> str:
-    anti = [r for r in rules if r in ANTI_SLOP]
-    arch = [r for r in rules if r not in ANTI_SLOP]
+    anti = [r for r in rules if r in SLOP]
+    arch = [r for r in rules if r not in SLOP]
     lines = [
         f"Measured with `{version}` (`korsai check <workspace> {' '.join(flags)}`).",
         "",
         "Counts are findings, not defects: precision needs labels (`corpus.py precision`).",
         "",
-        "| Repo | Corpus | Kind | Status | KLOC | Packages (publish=false) | Total | Anti-slop | Architectural | "
+        "| Repo | Corpus | Kind | Status | KLOC | Packages (publish=false) | Total | Slop | Architecture | "
         + " | ".join(f"`{r}`" for r in rules) + " |",
         "|---|---|---|---|---:|---:|---:|---:|---:|" + "---:|" * len(rules),
     ]
@@ -351,7 +349,7 @@ def summary_markdown(results: list[dict], rules: list[str], version: str, flags:
             + " | ".join(str(c.get(rule, 0)) for rule in rules) + " |"
         )
     lines += ["", "Per corpus, over repos that completed (findings per KLOC in parentheses):", "",
-              "| Corpus | Repos | KLOC | Anti-slop | Architectural | " + " | ".join(f"`{r}`" for r in rules) + " |",
+              "| Corpus | Repos | KLOC | Slop | Architecture | " + " | ".join(f"`{r}`" for r in rules) + " |",
               "|---|---:|---:|---:|---:|" + "---:|" * len(rules)]
     by_corpus: dict[str, list[dict]] = defaultdict(list)
     for r in results:

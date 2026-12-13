@@ -6,11 +6,13 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-use super::cargo::{BUG_REPORT_URL, CargoCheck};
+use super::cargo::CargoCheck;
 use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::config::Configuration;
 use crate::diagnostic::Error;
-use crate::wire::{CrateFacts, PackageInfo, Role, TargetInfo, WorkspacePlan};
+use crate::wire::{
+    BUG_REPORT_URL, CrateFacts, PackageInfo, Role, TargetInfo, TargetKind, WorkspacePlan,
+};
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -177,12 +179,16 @@ fn plan_package(pkg: &MetaPackage, metadata: &Metadata) -> Option<String> {
     if !metadata.workspace_members.contains(&pkg.id) {
         return None;
     }
-    Some(
-        pkg.targets
-            .iter()
-            .find(|t| is_lib(&t.kind))
-            .map_or_else(|| pkg.name.replace('-', "_"), |t| t.name.replace('-', "_")),
-    )
+    Some(package_crate_name(pkg))
+}
+
+/// A package's name in the plan and in facts: its lib target's crate name, else the package
+/// name, with `-` as `_`. `Build::units` matches Cargo units to plan targets by it.
+fn package_crate_name(pkg: &MetaPackage) -> String {
+    pkg.targets
+        .iter()
+        .find(|t| is_lib(&t.kind))
+        .map_or_else(|| pkg.name.replace('-', "_"), |t| t.name.replace('-', "_"))
 }
 
 fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
@@ -194,11 +200,7 @@ fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
             continue;
         }
         ws_members.push(pkg);
-        let crate_name = pkg
-            .targets
-            .iter()
-            .find(|t| is_lib(&t.kind))
-            .map_or_else(|| pkg.name.replace('-', "_"), |t| t.name.replace('-', "_"));
+        let crate_name = package_crate_name(pkg);
         if pkg
             .targets
             .iter()
@@ -270,18 +272,16 @@ fn collect_workspace_targets(
             .transpose()?
             .unwrap_or_else(|| workspace_root.to_path_buf());
 
-        let mut own: Vec<(u8, &MetaTarget)> = pkg
+        let mut own: Vec<(TargetKind, &MetaTarget)> = pkg
             .targets
             .iter()
-            .map(|target| (target_rank(&target.kind), target))
+            .map(|target| (target_kind(&target.kind), target))
             .collect();
         own.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| a.src_path.cmp(&b.src_path)));
 
         let lib_target = own.iter().find(|(_, target)| is_lib(&target.kind));
         let lib_crate = lib_target.map(|(_, target)| target.name.replace('-', "_"));
-        let package_name = lib_crate
-            .clone()
-            .unwrap_or_else(|| pkg.name.replace('-', "_"));
+        let package_name = package_crate_name(pkg);
         let publishable_lib =
             lib_crate.is_some() && !matches!(&pkg.publish, Some(list) if list.is_empty());
         if publishable_lib {
@@ -295,14 +295,14 @@ fn collect_workspace_targets(
             publishable_lib,
         });
 
-        for (rank, target) in own {
+        for (kind, target) in own {
             let src_path = canonical(Path::new(&target.src_path))?;
             targets.push(TargetInfo {
                 src_path: path_string(&src_path)?,
                 package: package_name.clone(),
                 crate_name: target.name.replace('-', "_"),
                 role: target_role(&target.kind),
-                rank,
+                target_kind: kind,
             });
         }
     }
@@ -410,20 +410,21 @@ fn target_role(kinds: &[String]) -> Role {
     }
 }
 
-fn target_rank(kinds: &[String]) -> u8 {
+fn target_kind(kinds: &[String]) -> TargetKind {
+    let has = |kind: &str| kinds.iter().any(|k| k == kind);
     if is_lib(kinds) {
-        0
-    } else if kinds.iter().any(|k| k == "bin") {
-        1
-    } else if kinds.iter().any(|k| k == "custom-build") {
-        2
-    } else if kinds.iter().any(|k| k == "example") {
-        3
-    } else if kinds.iter().any(|k| k == "test") {
-        4
-    } else if kinds.iter().any(|k| k == "bench") {
-        5
+        TargetKind::Lib
+    } else if has("bin") {
+        TargetKind::Bin
+    } else if has("custom-build") {
+        TargetKind::BuildScript
+    } else if has("example") {
+        TargetKind::Example
+    } else if has("test") {
+        TargetKind::Test
+    } else if has("bench") {
+        TargetKind::Bench
     } else {
-        6
+        TargetKind::Other
     }
 }

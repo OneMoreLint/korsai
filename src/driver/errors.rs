@@ -27,28 +27,8 @@ pub fn is_drop_impl(tcx: TyCtxt<'_>, impl_did: DefId) -> bool {
     tcx.lang_items().drop_trait() == Some(trait_did)
 }
 
-pub fn has_unjustified_allow_dead_code(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
-    dead_code_suppression(tcx, local_did) == DeadCodeSuppression::Bare
-}
-
-pub fn has_justified_allow_dead_code(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
-    matches!(
-        dead_code_suppression(tcx, local_did),
-        DeadCodeSuppression::Justified | DeadCodeSuppression::CrateRoot { .. }
-    )
-}
-
-/// The crate-root `#![allow(..)]` without a reason that silences `dead_code` at this item, as the
-/// attribute's span and the lint name it allows (`dead_code`, `unused`, `warnings`).
-pub fn crate_root_dead_code_allow(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Option<(Span, String)> {
-    match dead_code_suppression(tcx, local_did) {
-        DeadCodeSuppression::CrateRoot { span, lint } => Some((span, lint.as_str().to_owned())),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeadCodeSuppression {
+pub enum DeadCodeSuppression {
     /// `dead_code` is not allowed here.
     None,
     /// A bare `#[allow(dead_code)]` / `#[expect(dead_code)]` (or `unused`, `warnings`) on the item
@@ -63,7 +43,7 @@ enum DeadCodeSuppression {
 }
 
 /// Classifies the effective `dead_code` level at an item, the way the compiler resolves it.
-fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCodeSuppression {
+pub fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCodeSuppression {
     let hir_id = tcx.local_def_id_to_hir_id(local_did);
     let spec = tcx.lint_level_spec_at_node(DEAD_CODE, hir_id);
     if !matches!(spec.level(), Level::Allow | Level::Expect) {
@@ -261,7 +241,7 @@ pub fn result_err_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> 
 }
 
 /// Standard-library crates (`std` re-exports items defined in `core` and `alloc`).
-const STD: [&str; 3] = ["std", "core", "alloc"];
+pub(crate) const STD: [&str; 3] = ["std", "core", "alloc"];
 
 /// Crates whose channel `send`/`try_send`/`try_recv` errors only mean "the other side is gone".
 const CHANNELS: [&str; 8] = [

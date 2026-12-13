@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::Report;
 use crate::baseline::fingerprint;
 use crate::diagnostic::Diagnostic;
-use crate::rules::{RULES, Rule};
+use crate::rules::{RULES, Rule, SEVERITY};
 
 /// Version of the JSON output's shape; bumped when a field changes meaning or goes away.
 const JSON_VERSION: u32 = 1;
@@ -20,7 +20,7 @@ pub fn text(report: &Report) -> String {
     let mut out = String::new();
     for diagnostic in diagnostics {
         let rule = diagnostic.lint.rule();
-        let _ = writeln!(out, "{}[{}]: {}", rule.severity.name(), rule.name, diagnostic.message);
+        let _ = writeln!(out, "{}[{}]: {}", SEVERITY, rule.name, diagnostic.message);
         if let Some(location) = &diagnostic.location {
             let _ = writeln!(out, "  --> {}:{}:1", location.file, location.line);
         }
@@ -75,7 +75,7 @@ pub fn json(report: &Report) -> String {
             json!({
                 "rule": rule.name,
                 "lint": rule.name,
-                "severity": rule.severity.name(),
+                "severity": SEVERITY,
                 "profile": rule.profile.name(),
                 "key": diagnostic.key,
                 "fingerprint": fingerprint(diagnostic),
@@ -116,7 +116,7 @@ pub fn sarif(report: &Report) -> String {
                 "fullDescription": { "text": rule.summary },
                 "help": { "text": format!("{}. Suppress with `{}`.", capitalized(rule.help), allow(rule)) },
                 "helpUri": rule.docs(),
-                "defaultConfiguration": { "level": rule.severity.name() },
+                "defaultConfiguration": { "level": SEVERITY },
                 "properties": { "tags": [rule.profile.name()] },
             })
         })
@@ -137,7 +137,7 @@ pub fn sarif(report: &Report) -> String {
             json!({
                 "ruleId": rule.name,
                 "ruleIndex": diagnostic.lint as usize,
-                "level": rule.severity.name(),
+                "level": SEVERITY,
                 "message": { "text": text },
                 "locations": [{
                     "physicalLocation": {

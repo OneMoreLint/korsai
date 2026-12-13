@@ -51,15 +51,18 @@ fn workspace(fixture: &str, variant: Option<&str>) -> PathBuf {
 }
 
 fn keys(root: PathBuf) -> BTreeSet<String> {
-    let configuration = Configuration {
+    configured_keys(&Configuration {
         root,
         ..Configuration::default()
-    };
-    run(&configuration)
-        .unwrap()
-        .into_iter()
-        .map(|diagnostic| format!("{} {}", diagnostic.lint.name(), diagnostic.key))
-        .collect()
+    })
+}
+
+fn diagnostics(root: PathBuf) -> Vec<korsai::Diagnostic> {
+    run(&Configuration {
+        root,
+        ..Configuration::default()
+    })
+    .unwrap()
 }
 
 fn check(cases: &[Case<'_>]) {
@@ -889,12 +892,7 @@ mod tests {
 }
 
 fn reports(root: PathBuf, lint: &str) -> Vec<korsai::Diagnostic> {
-    let configuration = Configuration {
-        root,
-        ..Configuration::default()
-    };
-    run(&configuration)
-        .unwrap()
+    diagnostics(root)
         .into_iter()
         .filter(|diagnostic| diagnostic.lint.name() == lint)
         .collect()
@@ -1099,12 +1097,7 @@ fn ident_impls_keep_generic_arguments_apart() {
 
 #[test]
 fn ident_dead_code_suppression_follows_lint_levels() {
-    let configuration = Configuration {
-        root: workspace("ident_dead_code", None),
-        ..Configuration::default()
-    };
-    let found: BTreeSet<(String, bool)> = run(&configuration)
-        .unwrap()
+    let found: BTreeSet<(String, bool)> = diagnostics(workspace("ident_dead_code", None))
         .into_iter()
         .map(|diagnostic| {
             let suppressed = diagnostic.message.contains("suppressed with `#[allow(dead_code)]`");
@@ -1169,11 +1162,7 @@ fn ident_crate_root_allow_is_reported_once_at_the_attribute() {
     // `unwired-code` one by one, but is reported once at the attribute when it hides any
     // production-unreferenced item. A reason, `cfg_attr`, or a non-root module-level allow stays
     // silent, and a bare root allow that hides nothing is not reported.
-    let configuration = Configuration {
-        root: workspace("ident_crate_allow", None),
-        ..Configuration::default()
-    };
-    let diagnostics = run(&configuration).unwrap();
+    let diagnostics = diagnostics(workspace("ident_crate_allow", None));
     let found: BTreeSet<String> = diagnostics
         .iter()
         .map(|diagnostic| format!("{} {}", diagnostic.lint.name(), diagnostic.key))
