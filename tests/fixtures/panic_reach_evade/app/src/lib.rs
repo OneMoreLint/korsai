@@ -368,3 +368,43 @@ pub fn filter_then_mutated(data: &[f32], rows: u32) -> Option<usize> {
     size -= 1;
     Some(data.chunks_exact(size).count())
 }
+
+pub fn tuple_middle(values: &mut [u8], middle: &[u8], source: &[u8], at: usize, width: usize) {
+    let (Some(to), Some(from), Some(_)) = (
+        values.get_mut(at..at + width),
+        middle.get(..width + 1),
+        source.get(..width),
+    ) else {
+        return;
+    };
+    to.copy_from_slice(from);
+}
+
+pub fn tuple_cast_other(values: &mut [f32], column: &[f32], at: usize, rows: u32) {
+    if let (Some(to), Some(from)) = (
+        values.get_mut(at..at + rows as usize),
+        column.get(at..at + (rows as u8) as usize),
+    ) {
+        to.copy_from_slice(from);
+    }
+}
+
+pub fn tuple_mutable_width(values: &mut [f32], column: &[f32], at: usize, mut rows: u32) {
+    rows += 1;
+    if let (Some(to), Some(from)) = (
+        values.get_mut(at..at + rows as usize),
+        column.get(at..at + rows as usize),
+    ) {
+        to.copy_from_slice(from);
+    }
+}
+
+pub fn tuple_rest(values: &mut [f32], column: &[f32], other: &[f32], at: usize, rows: u32) {
+    if let (Some(to), .., Some(from)) = (
+        values.get_mut(at..at + rows as usize),
+        column.get(at..at + rows as usize),
+        other.get(at..at + rows as usize + 1),
+    ) {
+        to.copy_from_slice(from);
+    }
+}

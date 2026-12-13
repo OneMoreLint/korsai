@@ -707,9 +707,41 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 kind: ExprKind::Let(let_expr),
                 ..
             }) => let_expr.init,
+            Node::Pat(tuple) => self.tuple_init(tuple, some.hir_id)?,
             _ => return None,
         };
         self.subslice(init)
+    }
+
+    /// The element of a tuple expression that `item`, a field of the tuple pattern `tuple`,
+    /// takes apart, when `let` or `if let` matches the whole pattern against the expression.
+    fn tuple_init(&self, tuple: &rustc_hir::Pat<'_>, item: HirId) -> Option<&'tcx Expr<'tcx>> {
+        let PatKind::Tuple(items, dots) = tuple.kind else {
+            return None;
+        };
+        if dots.as_opt_usize().is_some() {
+            return None;
+        }
+        let at = items.iter().position(|field| field.hir_id == item)?;
+        let init = match self.tcx.parent_hir_node(tuple.hir_id) {
+            Node::LetStmt(statement) => statement.init?,
+            Node::Expr(Expr {
+                kind: ExprKind::Let(let_expr),
+                ..
+            }) => let_expr.init,
+            _ => return None,
+        };
+        let mut init = init;
+        while let ExprKind::DropTemps(inner) = init.kind {
+            init = inner;
+        }
+        let ExprKind::Tup(elements) = init.kind else {
+            return None;
+        };
+        if elements.len() != items.len() {
+            return None;
+        }
+        elements.get(at)
     }
 
     /// The extent of the sub-slice that `x.get(range)` or `x.get_mut(range)` holds, also
@@ -785,6 +817,9 @@ impl<'tcx> Bounds<'_, 'tcx> {
         if self.constant(expr).is_some() {
             return true;
         }
+        if let ExprKind::Cast(inner, _) = expr.kind {
+            return self.fixed(inner);
+        }
         let ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) = expr.kind else {
             return false;
         };
@@ -817,6 +852,11 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 first_op.node == op.node
                     && self.same_value(first_left, left)
                     && self.same_value(first_right, right)
+            }
+            (ExprKind::Cast(first, _), ExprKind::Cast(second, _)) => {
+                self.typeck.expr_ty(a) == self.typeck.expr_ty(b)
+                    && self.typeck.expr_ty(first) == self.typeck.expr_ty(second)
+                    && self.same_value(first, second)
             }
             (ExprKind::Field(first, first_name), ExprKind::Field(second, name)) => {
                 first_name.name == name.name

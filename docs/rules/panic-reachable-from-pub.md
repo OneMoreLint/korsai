@@ -117,9 +117,15 @@ both are sub-slices whose ranges have the same constant or the same immutable
 local as their length (`values.get_mut(at..at + rows)?` with
 `column.get(k * stride..k * stride + rows)?`). A sub-slice is `x.get(range)`
 or `x.get_mut(range)` behind `?`, `ok_or` or `ok_or_else`, `&x[range]`, or a
-local bound to one by `let`, `if let Some(..)` or `let Some(..) else`. A
-range has a length when it is `..n`, `start..start + n` or `start..end`
-with `let end = start.checked_add(n)?`.
+local bound to one by `let`, `if let Some(..)` or `let Some(..) else`, also
+as one element of a tuple pattern with no `..` that takes apart a tuple
+expression of the same size (`if let (Some(to), Some(from)) = (a.get_mut(..n),
+b.get(..n))`; each name takes the element at its own position). A range has a
+length when it is `..n`, `start..start + n` or `start..end` with
+`let end = start.checked_add(n)?`. Two lengths are one value when they are
+the same constant, or the same immutable locals, fields and lengths joined by
+the same operators and the same `as` casts (`rows as usize` on both sides). A
+length that has a different cast, or a mutable local, is not one value.
 
 `String::truncate` is not a panic when its length ends on a character
 boundary of the same string: the length of a prefix that `trim_end`,

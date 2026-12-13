@@ -345,3 +345,23 @@ pub fn nonzero_rows(data: &[f32], rows: u32) -> Result<usize, ()> {
         .ok_or(())?;
     Ok(data.chunks(size).count())
 }
+
+pub fn tuple_copy(values: &mut [f32], column: &[f32], at: usize, start: usize, rows: u32) {
+    if let (Some(to), Some(from)) = (
+        values.get_mut(at..at + rows as usize),
+        column.get(start..start + rows as usize),
+    ) {
+        to.copy_from_slice(from);
+    }
+}
+
+pub fn tuple_third(values: &mut [u8], middle: &[u8], source: &[u8], at: usize, width: usize) {
+    let (Some(to), Some(_), Some(from)) = (
+        values.get_mut(at..at + width),
+        middle.get(..width + 1),
+        source.get(..width),
+    ) else {
+        return;
+    };
+    to.copy_from_slice(from);
+}
