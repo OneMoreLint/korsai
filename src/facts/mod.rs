@@ -13,7 +13,7 @@ pub use load::Located;
 pub use program::{
     BlockingCall, ClockUse, CrateAllow, DetachedTask, File, FileId, Item, ItemId, ItemKind,
     LogSwallow, Program, Reexport, ReexportKind, Reference, SourceErasure, StubFn, SwallowedError,
-    Wrapper,
+    Visibility, Wrapper,
 };
 pub use tree::{NodeId, NodeKind, Tree};
 

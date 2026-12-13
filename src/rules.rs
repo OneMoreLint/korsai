@@ -169,6 +169,9 @@ rules! {
     ShimReexport => "shim-reexport", Architecture, STATE,
         "`pub use` and `pub type` names for another workspace crate's item that no public signature of the crate needs, or that give callers a second path to the item.",
         "delete the re-export and import the item from its own crate where it is used";
+    PubWithoutWorkspaceUser => "pub-without-workspace-user", Architecture, STATE,
+        "`pub` items of a library with `publish = false` that no other workspace crate and no other target of the package uses.",
+        "change `pub` to `pub(crate)`";
 }
 
 impl Lint {

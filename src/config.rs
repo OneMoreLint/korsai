@@ -23,7 +23,7 @@ Rule selection:
   architecture:  tangle, module-cycle, pass-through-layer, field-leak,
                  wide-directory, long-file, log-and-swallow,
                  impl-away-from-type, accessor-beside-pub-field,
-                 synonym-function, shim-reexport
+                 synonym-function, shim-reexport, pub-without-workspace-user
 
   korsai.toml at the workspace root sets the same choices; flags override it.
 

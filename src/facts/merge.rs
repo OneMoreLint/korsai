@@ -422,6 +422,7 @@ fn merge_items(
                     if let (Some(dst), Some(src)) = (entry.field.as_mut(), item.field) {
                         dst.may_escape |= src.may_escape;
                     }
+                    entry.in_lib |= krate.target_kind == TargetKind::Lib;
                 }
                 existing
             } else {
@@ -453,6 +454,8 @@ fn merge_items(
                     gate: Gate::Production,
                     field: item.field,
                     crate_allow: item.crate_allow.clone(),
+                    visibility: item.visibility,
+                    in_lib: krate.target_kind == TargetKind::Lib,
                 });
                 key_to_id.insert(item.key.clone(), id);
                 gate_facts.push(ItemGateFacts {

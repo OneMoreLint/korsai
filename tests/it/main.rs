@@ -1255,6 +1255,7 @@ fn ident_non_lib_targets_keep_their_own_modules() {
             "unwired-code app::bin:tool::util::lib_dead",
             "unwired-code app::only_tested",
             "unwired-code app::shared::shared_dead",
+            "pub-without-workspace-user app::util::helper",
             "unwired-code app::util::lib_dead",
             "unwired-code common::telemetry::never_emitted",
         ],
@@ -2309,6 +2310,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "accessor_pub_pos",
         "synonym_pos",
         "shim_reexport_pos",
+        "pub_without_workspace_user_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2344,7 +2346,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 21, "{rules:?}");
+    assert_eq!(rules.len(), 22, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2453,6 +2455,26 @@ fn shim_reexport() {
             "shim_reexport_evade",
             None,
             &["shim-reexport facade::Codec"],
+        ),
+    ]);
+}
+
+#[test]
+fn pub_without_workspace_user() {
+    check(&[
+        case(
+            "pub_without_workspace_user_pos",
+            None,
+            &[
+                "pub-without-workspace-user core_lib::Engine::advance",
+                "pub-without-workspace-user core_lib::scale",
+            ],
+        ),
+        case("pub_without_workspace_user_neg", None, &[]),
+        case(
+            "pub_without_workspace_user_evade",
+            None,
+            &["pub-without-workspace-user core_lib::inner::scale"],
         ),
     ]);
 }

@@ -6,7 +6,7 @@ use crate::wire::{
 };
 pub use crate::wire::{
     RawCrateAllow as CrateAllow, ReexportKind, WireFieldFacts as FieldFacts,
-    WireItemKind as ItemKind,
+    WireItemKind as ItemKind, WireVis as Visibility,
 };
 
 #[derive(Debug, Default)]
@@ -89,6 +89,9 @@ pub struct Item {
     pub field: Option<FieldFacts>,
     /// The crate-root allow that silences this item.
     pub crate_allow: Option<CrateAllow>,
+    pub visibility: Visibility,
+    /// Defined in the package's library target.
+    pub in_lib: bool,
 }
 
 impl Item {

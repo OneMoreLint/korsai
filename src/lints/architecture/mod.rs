@@ -7,6 +7,7 @@ mod passthrough;
 mod placement;
 mod reexports;
 mod tangles;
+mod visibility;
 
 use crate::facts::Program;
 use crate::graph::Graph;
@@ -26,5 +27,6 @@ pub fn check(
     diagnostics.extend(passthrough::check(program));
     diagnostics.extend(placement::check(program, generated));
     diagnostics.extend(reexports::check(program, &options.shim_reexport));
+    diagnostics.extend(visibility::check(program));
     diagnostics
 }
