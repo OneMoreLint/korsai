@@ -10,6 +10,10 @@ pub fn render(scene: &Scene, fast: bool) -> u8 {
     scene.draw(fast) + u8::from(fast)
 }
 
+pub fn blur(_soft: bool) -> u8 {
+    0
+}
+
 pub fn frame(scene: &Scene) -> u8 {
-    render(scene, true) + scene.draw(false) + Scene::draw(scene, true)
+    blur(true) + render(scene, true) + scene.draw(false) + Scene::draw(scene, true)
 }

@@ -19,6 +19,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Fixed
 
+- `bool-literal-argument` strips a leading `_` and an `is_` or `has_` prefix from the parameter name before it looks for that name in the function name (`precipitation(has_precipitation)` is not reported), and the message shows the parameter without its leading `_`.
 - `single-impl-trait` no longer reports a trait whose implementation is for a type of another crate (an extension trait, where the orphan rule forbids an inherent `impl`), or whose implementation is generic over a type parameter (`impl<V: Bound> Trait for Wrapper<V>`). The facts format changed (`WIRE_VERSION` 5). An implementation behind a `#[cfg]` that is off is still not seen; the rule page says so.
 - `blocking-in-async` no longer reports blocking calls in a task spawned with `IoTaskPool::get().spawn(..)` of `bevy_tasks`: that pool exists for blocking I/O. `ComputeTaskPool` is still checked.
 - `error-source-erasure` takes a variant that holds an error as evidence only when the erased error converts into what that variant holds, or the erased error is a workspace type that holds an error itself. Leaf errors (syntax errors, `Utf8Error`) turned into text for a target whose only error-holding variant takes an unrelated error type (`Pack(PackError)` beside `Syntax { message }`) are no longer reported.

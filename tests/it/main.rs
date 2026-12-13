@@ -2586,6 +2586,7 @@ fn bool_literal_argument() {
             None,
             &[
                 "bool-literal-argument fx::scene::Scene::draw(wireframe)",
+                "bool-literal-argument fx::scene::blur(soft)",
                 "bool-literal-argument fx::scene::render(fast)",
             ],
         ),

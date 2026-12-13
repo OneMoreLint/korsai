@@ -13,6 +13,12 @@ impl Panel {
         self.visible = visible;
     }
 
+    pub fn precipitation(&mut self, has_precipitation: bool) {
+        self.visible = has_precipitation;
+    }
+
+    pub fn tint(&mut self, _tint: bool) {}
+
     pub fn shown(&self) -> u8 {
         u8::from(self.visible)
     }
@@ -34,6 +40,8 @@ pub fn keep<T>(value: T) -> Option<T> {
 
 pub fn frame(panel: &mut Panel, fast: bool, steps: u8) -> u8 {
     panel.set_visible(true);
+    panel.precipitation(true);
+    panel.tint(true);
     let mut slow = false;
     if steps > 3 {
         slow = true;

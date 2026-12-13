@@ -726,7 +726,13 @@ fn merge_bool_args(
             let Some(&callee) = key_to_id.get(&raw.callee) else {
                 continue;
             };
-            if program.item(callee).name.contains(raw.param_name.as_str()) {
+            let param_name = raw.param_name.trim_start_matches('_');
+            let stem = ["is_", "has_"]
+                .iter()
+                .find_map(|prefix| param_name.strip_prefix(prefix))
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or(param_name);
+            if param_name.is_empty() || program.item(callee).name.contains(stem) {
                 continue;
             }
             let site = production_site(
@@ -748,7 +754,7 @@ fn merge_bool_args(
                     column: raw.column,
                     callee,
                     param_index: raw.param_index,
-                    param_name: raw.param_name.clone(),
+                    param_name: param_name.to_owned(),
                     code: raw.code.clone(),
                     via: raw.via,
                 });
