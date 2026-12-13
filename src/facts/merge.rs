@@ -2,16 +2,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::load::Dependencies;
 use super::program::{
-    BlockingCall, BodyHash, BoolArg, Callee, ClockUse, ConfigField, DetachedTask, ErrorTextMatch,
-    FieldReads, File, FileId, Forwarder, Gate, GenericParam, ImportPath, Instantiation, Item,
-    ItemId, ItemKind, LogSwallow, PanicSite, ParamDecl, Program, Reexport, Reference,
-    SourceErasure, StubFn, SwallowedError, TestInstance, TraitImpl, TraitInfo, TupleIndex, TyArg,
-    Wrapper,
+    BlockingCall, BodyHash, BoolArg, BoundKind, BoundSite, Callee, ClockUse, ConfigField,
+    DetachedTask, ErrorTextMatch, FieldReads, File, FileId, Forwarder, Gate, GenericParam,
+    ImportPath, Instantiation, Item, ItemId, ItemKind, LogSwallow, PanicSite, ParamDecl, Program,
+    Reexport, Reference, SourceErasure, StubFn, SwallowedError, TestInstance, TraitImpl, TraitInfo,
+    TupleIndex, TyArg, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
     CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawForwarder, RawLayerFn, Role,
-    TargetKind, WireAccess, WireLayer, WireParam, WireTyArg, intern_clock_call,
+    TargetKind, WireAccess, WireBoundKind, WireLayer, WireParam, WireTyArg, intern_clock_call,
 };
 
 type RefDedupKey = (
@@ -218,6 +218,17 @@ fn unsegment_calls(krate: &mut CrateFacts, package: &str, segment: &str) {
             WireTyArg::Type { key: arg, .. } => arg.iter_mut().for_each(key),
             WireTyArg::Param(source) => param(source),
             WireTyArg::Opaque => {}
+        }
+    }
+    for raw in &mut krate.bound_sites {
+        key(&mut raw.trait_key);
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+        match &mut raw.kind {
+            WireBoundKind::Param(bounded) => param(bounded),
+            WireBoundKind::Dyn(WireTyArg::Type { key: arg, .. }) => arg.iter_mut().for_each(key),
+            WireBoundKind::Dyn(WireTyArg::Param(source)) => param(source),
+            WireBoundKind::Dyn(WireTyArg::Opaque) | WireBoundKind::Untracked => {}
         }
     }
 }
@@ -1649,14 +1660,9 @@ fn merge_instantiations(
     key_to_id: &HashMap<CanonicalKey, ItemId>,
     program: &mut Program,
 ) {
-    let id = |key: &CanonicalKey| key_to_id.get(key).copied();
-    let param = |raw: &WireParam| {
-        id(&raw.owner).map(|owner| GenericParam {
-            owner,
-            index: raw.index,
-        })
-    };
+    let param = |raw: &WireParam| generic_param(key_to_id, raw);
     let mut seen: HashSet<(GenericParam, TyArg, Option<ItemId>)> = HashSet::new();
+    let mut seen_bounds: HashSet<(ItemId, BoundKind, Option<ItemId>)> = HashSet::new();
     for krate in crates.iter().filter(|krate| is_production_unit(krate)) {
         let package = program
             .tree
@@ -1681,24 +1687,7 @@ fn merge_instantiations(
             let Some(target) = param(&raw.param) else {
                 continue;
             };
-            let arg = match &raw.arg {
-                WireTyArg::Type {
-                    text,
-                    hash,
-                    key,
-                    kind,
-                } => TyArg::Type {
-                    text: text.clone(),
-                    hash: *hash,
-                    key: key.as_ref().and_then(id),
-                    kind: *kind,
-                },
-                WireTyArg::Param(source) => match param(source) {
-                    Some(source) => TyArg::Param(source),
-                    None => TyArg::Opaque,
-                },
-                WireTyArg::Opaque => TyArg::Opaque,
-            };
+            let arg = ty_arg(key_to_id, &raw.arg);
             let Some((file, holder)) = production_site(
                 program,
                 package,
@@ -1714,14 +1703,32 @@ fn merge_instantiations(
                 program.instantiations.push(Instantiation {
                     param: target,
                     arg,
+                    holder,
                     file,
                     line: raw.line,
                     column: raw.column,
                 });
             }
         }
+        merge_bound_sites(
+            krate,
+            package,
+            file_ids,
+            key_to_id,
+            program,
+            &mut seen_bounds,
+        );
     }
     merge_test_instances(crates, key_to_id, program);
+    program.bound_sites.sort_by(|a, b| {
+        (a.trait_item, a.file, a.line, a.column, &a.kind).cmp(&(
+            b.trait_item,
+            b.file,
+            b.line,
+            b.column,
+            &b.kind,
+        ))
+    });
     program.instantiations.sort_by(|a, b| {
         (a.param, a.file, a.line, a.column, &a.arg)
             .cmp(&(b.param, b.file, b.line, b.column, &b.arg))
@@ -1745,7 +1752,10 @@ fn merge_test_instances(
             .iter()
             .filter(|raw| all_test || raw.test)
         {
-            let WireTyArg::Type { text, hash, .. } = &raw.arg else {
+            let WireTyArg::Type {
+                text, hash, key, ..
+            } = &raw.arg
+            else {
                 continue;
             };
             let Some(owner) = key_to_id.get(&raw.param.owner).copied() else {
@@ -1757,6 +1767,7 @@ fn merge_test_instances(
             };
             let place = TestInstance {
                 text: text.clone(),
+                key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
                 path: raw.file.clone(),
                 line: raw.line,
             };
@@ -1770,5 +1781,79 @@ fn merge_test_instances(
                 *known = place;
             }
         }
+    }
+}
+
+/// The bound sites of one production unit.
+fn merge_bound_sites(
+    krate: &CrateFacts,
+    package: NodeId,
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+    seen: &mut HashSet<(ItemId, BoundKind, Option<ItemId>)>,
+) {
+    for raw in krate.bound_sites.iter().filter(|raw| !raw.test) {
+        let Some(&trait_item) = key_to_id.get(&raw.trait_key) else {
+            continue;
+        };
+        let kind = match &raw.kind {
+            WireBoundKind::Param(bounded) => match generic_param(key_to_id, bounded) {
+                Some(bounded) => BoundKind::Param(bounded),
+                None => BoundKind::Untracked,
+            },
+            WireBoundKind::Dyn(object) => BoundKind::Dyn(ty_arg(key_to_id, object)),
+            WireBoundKind::Untracked => BoundKind::Untracked,
+        };
+        let Some((file, holder)) = production_site(
+            program,
+            package,
+            file_ids,
+            key_to_id,
+            &raw.file,
+            &raw.module,
+            raw.holder.as_ref(),
+        ) else {
+            continue;
+        };
+        if seen.insert((trait_item, kind.clone(), holder)) {
+            program.bound_sites.push(BoundSite {
+                trait_item,
+                kind,
+                file,
+                line: raw.line,
+                column: raw.column,
+            });
+        }
+    }
+}
+
+fn generic_param(
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    raw: &WireParam,
+) -> Option<GenericParam> {
+    key_to_id.get(&raw.owner).map(|&owner| GenericParam {
+        owner,
+        index: raw.index,
+    })
+}
+
+fn ty_arg(key_to_id: &HashMap<CanonicalKey, ItemId>, raw: &WireTyArg) -> TyArg {
+    match raw {
+        WireTyArg::Type {
+            text,
+            hash,
+            key,
+            kind,
+        } => TyArg::Type {
+            text: text.clone(),
+            hash: *hash,
+            key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
+            kind: *kind,
+        },
+        WireTyArg::Param(source) => {
+            generic_param(key_to_id, source).map_or(TyArg::Opaque, TyArg::Param)
+        }
+        WireTyArg::Opaque => TyArg::Opaque,
     }
 }

@@ -78,6 +78,9 @@ pub struct Program {
     pub instance_sets: HashMap<GenericParam, InstanceSet>,
     /// The concrete types test code gives each type parameter, one place for each type.
     pub test_instances: HashMap<GenericParam, BTreeMap<u64, TestInstance>>,
+    /// Places in production code that name a workspace trait as a bound, one per trait, kind
+    /// and holder.
+    pub bound_sites: Vec<BoundSite>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -446,6 +449,7 @@ pub enum TyArg {
 pub struct Instantiation {
     pub param: GenericParam,
     pub arg: TyArg,
+    pub holder: Option<ItemId>,
     pub file: FileId,
     pub line: u32,
     pub column: u32,
@@ -473,6 +477,8 @@ impl InstanceSet {
 #[derive(Debug, Clone)]
 pub struct TestInstance {
     pub text: String,
+    /// The workspace struct, enum or union it is, references peeled.
+    pub key: Option<ItemId>,
     pub path: String,
     pub line: u32,
 }
@@ -481,10 +487,29 @@ pub struct TestInstance {
 #[derive(Debug, Clone)]
 pub struct InstanceArg {
     pub text: String,
+    /// The workspace struct, enum or union it is, references peeled.
+    pub key: Option<ItemId>,
     /// The first production place that gives it, for an argument given directly.
     pub site: Option<(FileId, u32, u32)>,
     /// The parameter it comes through, for an argument passed on by another generic.
     pub via: Option<GenericParam>,
+}
+
+/// A place that names a trait as a bound; fields as in `RawBoundSite`.
+#[derive(Debug, Clone)]
+pub struct BoundSite {
+    pub trait_item: ItemId,
+    pub kind: BoundKind,
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BoundKind {
+    Param(GenericParam),
+    Dyn(TyArg),
+    Untracked,
 }
 
 impl Program {

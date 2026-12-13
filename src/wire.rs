@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 17;
+pub const WIRE_VERSION: u32 = 18;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -281,6 +281,8 @@ pub struct CrateFacts {
     pub generic_params: Vec<RawGenericParam>,
     #[serde(default)]
     pub instantiations: Vec<RawInstantiation>,
+    #[serde(default)]
+    pub bound_sites: Vec<RawBoundSite>,
 }
 
 /// A positional field read (`.0`) of the tuple that a workspace function declares as its
@@ -530,6 +532,32 @@ pub enum WireTyArg {
     /// function item, `impl Trait`, a projection, `Vec<T>`, or a parameter of an item
     /// without a key.
     Opaque,
+}
+
+/// A place that names a workspace trait as a bound: a bound on a type parameter, a coercion
+/// to `dyn Trait`, or a bound korsai does not follow. Found once per trait, kind and holder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawBoundSite {
+    pub trait_key: CanonicalKey,
+    pub kind: WireBoundKind,
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub test: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WireBoundKind {
+    /// `T: Trait` or `impl Trait` in argument position: the parameter it bounds.
+    Param(WireParam),
+    /// A coercion to `dyn Trait` from the type that becomes the trait object.
+    Dyn(WireTyArg),
+    /// A bound whose types korsai does not record: on an associated type, on a return-position
+    /// `impl Trait`, or on a type that is not a parameter.
+    Untracked,
 }
 
 /// What a concrete argument is, for the arguments that do not count as a real use.

@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::report::{counted, item_display, legit};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ItemId, Program};
+use crate::facts::{
+    BoundKind, BoundSite, GenericParam, InstanceArg, ItemId, ItemKind, Program, TestInstance, TyArg,
+};
 use crate::settings::{SelfScope, SingleImplTraitOptions};
 
 #[derive(Clone, Copy, Default)]
@@ -33,6 +35,7 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
         }
     }
 
+    let uses = Uses::new(program);
     let mut diagnostics = Vec::new();
     for info in &program.traits {
         if !info.has_members || info.is_supertrait {
@@ -68,23 +71,32 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
         } else {
             0
         };
-        if !matches!((trait_stats.prod_impls, doubles), (0, _) | (1, 0)) {
-            continue;
-        }
         let Some(name) = item_display(program, info.item) else {
             continue;
         };
+        let (message, evidence, fix, legit_if) =
+            if matches!((trait_stats.prod_impls, doubles), (0, _) | (1, 0)) {
+                let (message, evidence, fix, legit_if) = advice(&name, trait_stats);
+                (message, vec![evidence], fix, legit_if)
+            } else if doubles > 0 {
+                continue;
+            } else if let Some(found) =
+                uses.single_self(program, info.item, &name, options.count_test_impls)
+            {
+                found
+            } else {
+                continue;
+            };
         let location = info
             .file
             .and_then(|f| program.file(f))
             .map(|file| Location::at(file.path.clone(), info.line, info.column));
-        let (message, evidence, fix, legit_if) = advice(&name, trait_stats);
         diagnostics.push(Diagnostic {
             lint: Lint::SingleImplTrait,
             key: name,
             message,
             location,
-            evidence: vec![evidence],
+            evidence,
             fix,
             legit_if,
         });
@@ -145,4 +157,390 @@ fn advice(name: &str, trait_stats: ImplStats) -> (String, String, String, String
         )
     };
     (message, evidence, fix, legit_if)
+}
+
+/// What production code does with the implementations of traits: the bound sites that name a
+/// trait, the parameters that pass their types on, and the types that calls reach.
+struct Uses<'p> {
+    sites: HashMap<ItemId, Vec<&'p BoundSite>>,
+    passes: HashMap<GenericParam, Vec<GenericParam>>,
+    /// Workspace types whose implementation of a trait a call reaches directly.
+    called: HashMap<ItemId, HashSet<ItemId>>,
+    /// Traits with an associated constant or type, which code uses without a call.
+    not_only_methods: HashSet<ItemId>,
+    /// Workspace structs, enums and unions without fields or variants.
+    fieldless: HashSet<ItemId>,
+    /// The parameters each workspace type is the argument of, impl parameters left out.
+    arguments_of: HashMap<ItemId, HashSet<GenericParam>>,
+}
+
+/// The types that the bound sites of one trait take, when every site is known.
+#[derive(Default)]
+struct Filled {
+    sites: usize,
+    first: Option<(String, u32, u32)>,
+    selves: BTreeMap<u64, InstanceArg>,
+    /// Fieldless types that fill only this trait's bound sites and `Self`: no use of their own.
+    fillers: BTreeMap<u64, InstanceArg>,
+    reached: HashSet<ItemId>,
+}
+
+impl<'p> Uses<'p> {
+    fn new(program: &'p Program) -> Uses<'p> {
+        let traits: HashSet<ItemId> = program.traits.iter().map(|info| info.item).collect();
+        let mut sites: HashMap<ItemId, Vec<&BoundSite>> = HashMap::new();
+        for site in &program.bound_sites {
+            sites.entry(site.trait_item).or_default().push(site);
+        }
+        let mut passes: HashMap<GenericParam, Vec<GenericParam>> = HashMap::new();
+        let mut called: HashMap<ItemId, HashSet<ItemId>> = HashMap::new();
+        let mut arguments_of: HashMap<ItemId, HashSet<GenericParam>> = HashMap::new();
+        for instantiation in &program.instantiations {
+            if let TyArg::Type { key: Some(key), .. } = instantiation.arg
+                && program
+                    .item(instantiation.param.owner)
+                    .is_some_and(|owner| owner.kind != ItemKind::Impl)
+            {
+                arguments_of
+                    .entry(key)
+                    .or_default()
+                    .insert(instantiation.param);
+            }
+            match &instantiation.arg {
+                TyArg::Param(source) => {
+                    passes.entry(*source).or_default().push(instantiation.param);
+                }
+                TyArg::Type { key: Some(key), .. }
+                    if instantiation.param.index == 0
+                        && traits.contains(&instantiation.param.owner)
+                        && instantiation
+                            .holder
+                            .and_then(|holder| program.item(holder))
+                            .is_none_or(|holder| holder.kind != ItemKind::Impl) =>
+                {
+                    called
+                        .entry(instantiation.param.owner)
+                        .or_default()
+                        .insert(*key);
+                }
+                TyArg::Type { .. } | TyArg::Opaque => {}
+            }
+        }
+        let impls: HashMap<ItemId, (ItemId, Option<ItemId>)> = program
+            .trait_impls
+            .iter()
+            .filter_map(|imp| {
+                let self_type = imp
+                    .self_key
+                    .as_ref()
+                    .and_then(|key| program.item_ids.get(key).copied());
+                Some((imp.impl_item?, (imp.trait_item, self_type)))
+            })
+            .collect();
+        for &(_, callee) in &program.dispatches {
+            if let Some(impl_item) = program.item(callee).and_then(|item| item.parent)
+                && let Some(&(trait_item, Some(self_type))) = impls.get(&impl_item)
+            {
+                called.entry(trait_item).or_default().insert(self_type);
+            }
+        }
+        let not_only_methods = program
+            .items
+            .iter()
+            .filter(|item| item.kind != ItemKind::Function)
+            .filter_map(|item| item.parent)
+            .filter(|parent| traits.contains(parent))
+            .collect();
+        let with_members: HashSet<ItemId> = program
+            .items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::Field | ItemKind::Variant))
+            .filter_map(|item| item.parent)
+            .collect();
+        let fieldless = program
+            .item_ids
+            .values()
+            .copied()
+            .filter(|id| {
+                !with_members.contains(id)
+                    && program
+                        .item(*id)
+                        .is_some_and(|item| item.kind == ItemKind::Type)
+            })
+            .collect();
+        Uses {
+            sites,
+            passes,
+            called,
+            not_only_methods,
+            fieldless,
+            arguments_of,
+        }
+    }
+
+    /// Whether a type that fills `param` reaches a call through `trait_item`'s `Self`, here or
+    /// in a generic it is passed on to.
+    fn dispatches(
+        &self,
+        param: GenericParam,
+        trait_item: ItemId,
+        objects: &HashSet<GenericParam>,
+    ) -> bool {
+        let target = GenericParam {
+            owner: trait_item,
+            index: 0,
+        };
+        let mut seen = HashSet::from([param]);
+        let mut work = vec![param];
+        while let Some(at) = work.pop() {
+            if at == target || objects.contains(&at) {
+                return true;
+            }
+            for &next in self.passes.get(&at).into_iter().flatten() {
+                if seen.insert(next) {
+                    work.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    /// The types the bound sites of `trait_item` take; `None` when a site is out of korsai's
+    /// sight.
+    fn filled(&self, program: &Program, trait_item: ItemId, with_tests: bool) -> Option<Filled> {
+        let sites = self.sites.get(&trait_item).map_or(&[][..], Vec::as_slice);
+        let objects: HashSet<GenericParam> = sites
+            .iter()
+            .filter_map(|site| match site.kind {
+                BoundKind::Dyn(TyArg::Param(source)) => Some(source),
+                _ => None,
+            })
+            .collect();
+        let mut filled = Filled::default();
+        for site in sites {
+            let set = match &site.kind {
+                BoundKind::Untracked | BoundKind::Dyn(TyArg::Opaque) => return None,
+                BoundKind::Dyn(TyArg::Type {
+                    text, hash, key, ..
+                }) => {
+                    filled.reached.extend(*key);
+                    filled.selves.entry(*hash).or_insert_with(|| InstanceArg {
+                        text: text.clone(),
+                        key: *key,
+                        site: Some((site.file, site.line, site.column)),
+                        via: None,
+                    });
+                    filled.add_site(program, site);
+                    continue;
+                }
+                BoundKind::Dyn(TyArg::Param(param)) => {
+                    let set = program.instance_sets.get(param);
+                    if set.is_some_and(|set| set.open) {
+                        return None;
+                    }
+                    set
+                }
+                &BoundKind::Param(param) => {
+                    let owner = program.item(param.owner)?;
+                    if owner.trait_impl || program.used_outside(param.owner) {
+                        return None;
+                    }
+                    let set = program.instance_sets.get(&param);
+                    if set.is_some_and(|set| set.open) {
+                        return None;
+                    }
+                    if !self.not_only_methods.contains(&trait_item)
+                        && !self.dispatches(param, trait_item, &objects)
+                    {
+                        continue;
+                    }
+                    if with_tests {
+                        filled.add_tests(program.test_instances.get(&param));
+                    }
+                    set
+                }
+            };
+            filled.add_site(program, site);
+            if let Some(set) = set {
+                for arg in set.fillers.values() {
+                    filled.reached.extend(arg.key);
+                }
+                filled.add(&set.counted);
+            }
+        }
+        if with_tests {
+            let calls = GenericParam {
+                owner: trait_item,
+                index: 0,
+            };
+            for test in program.test_instances.get(&calls).into_iter().flatten() {
+                filled.reached.extend(test.1.key);
+            }
+        }
+        self.set_fillers_apart(&mut filled, trait_item, sites);
+        Some(filled)
+    }
+
+    /// Moves the fieldless types that fill no parameter but the bound sites and `Self` of
+    /// `trait_item` from the selves to the fillers.
+    fn set_fillers_apart(&self, filled: &mut Filled, trait_item: ItemId, sites: &[&BoundSite]) {
+        let bounded: HashSet<GenericParam> = sites
+            .iter()
+            .filter_map(|site| match site.kind {
+                BoundKind::Param(param) => Some(param),
+                _ => None,
+            })
+            .chain([GenericParam {
+                owner: trait_item,
+                index: 0,
+            }])
+            .collect();
+        let (fillers, selves) =
+            std::mem::take(&mut filled.selves)
+                .into_iter()
+                .partition(|(_, arg)| {
+                    arg.key.is_some_and(|key| {
+                        self.fieldless.contains(&key)
+                            && self
+                                .arguments_of
+                                .get(&key)
+                                .is_none_or(|params| params.is_subset(&bounded))
+                    })
+                });
+        filled.selves = selves;
+        filled.fillers = fillers;
+    }
+
+    /// A trait with several implementations whose bound sites take one type only, or whose
+    /// calls reach at most one of them.
+    fn single_self(
+        &self,
+        program: &Program,
+        trait_item: ItemId,
+        name: &str,
+        with_tests: bool,
+    ) -> Option<(String, Vec<String>, String, String)> {
+        let mut filled = self.filled(program, trait_item, with_tests)?;
+        filled
+            .reached
+            .extend(self.called.get(&trait_item).into_iter().flatten());
+        let mut live = Vec::new();
+        let mut unreached = Vec::new();
+        for imp in program
+            .trait_impls
+            .iter()
+            .filter(|imp| imp.trait_item == trait_item && !imp.test)
+        {
+            let self_type = imp
+                .self_key
+                .as_ref()
+                .and_then(|key| program.item_ids.get(key).copied());
+            let display = self_type.and_then(|id| item_display(program, id));
+            match (self_type, display) {
+                (Some(id), Some(display))
+                    if !self.not_only_methods.contains(&trait_item)
+                        && !filled.reached.contains(&id) =>
+                {
+                    unreached.push(format!("`{display}`"));
+                }
+                (_, display) => {
+                    live.push(display.map_or_else(|| "a type".to_owned(), |d| format!("`{d}`")));
+                }
+            }
+        }
+        let total = live.len() + unreached.len();
+        let legit_if = legit(
+            Lint::SingleImplTrait,
+            "the other implementations fill these sites in code korsai does not see (tests, other features, crates outside the workspace, macro output), or the trait is a world view a kernel takes as `&W` and its other implementation is the crate's one empty host, a shape that a project rule can allow",
+        );
+        if live.len() <= 1 && !unreached.is_empty() {
+            unreached.sort();
+            let reached = live
+                .first()
+                .map_or_else(|| "none of them".to_owned(), |only| format!("only {only}"));
+            return Some((
+                format!(
+                    "trait `{name}` has {total} implementations, but calls and bound sites reach {reached}"
+                ),
+                vec![format!(
+                    "no production call and no bound site reaches the implementations for {}",
+                    unreached.join(", ")
+                )],
+                format!(
+                    "delete the implementations that nothing reaches; with one left, use that type directly, move the methods of `{name}` into its inherent `impl`, and delete the trait"
+                ),
+                legit_if,
+            ));
+        }
+        if filled.selves.len() != 1 {
+            return None;
+        }
+        let (_, only) = filled.selves.pop_first()?;
+        let place = filled.first.map_or_default(|(path, line, column)| {
+            format!(" (the first at {path}:{line}:{column})")
+        });
+        let code = if with_tests {
+            "production and test code fill"
+        } else {
+            "production code fills"
+        };
+        let mut evidence = vec![format!(
+            "{code} {} that name `{name}` with `{}` only{place}; the other implementations are called directly or not at all",
+            counted(filled.sites, "bound site"),
+            only.text
+        )];
+        if !filled.fillers.is_empty() {
+            let texts: Vec<String> = filled
+                .fillers
+                .values()
+                .map(|arg| format!("`{}`", arg.text))
+                .collect();
+            evidence.push(format!(
+                "these types beside it fill the sites too, but have no fields and fill no parameter other than the bound sites of `{name}`, so they do not count: {}",
+                texts.join(", ")
+            ));
+        }
+        Some((
+            format!(
+                "trait `{name}` has {total} implementations, but every bound site gets only `{}`",
+                only.text
+            ),
+            evidence,
+            format!(
+                "take `{}` at those sites, move the methods of `{name}` into inherent `impl`s of the types that implement it, and delete the trait",
+                only.text
+            ),
+            legit_if,
+        ))
+    }
+}
+
+impl Filled {
+    fn add<'a>(&mut self, args: impl IntoIterator<Item = (&'a u64, &'a InstanceArg)>) {
+        for (&hash, arg) in args {
+            self.reached.extend(arg.key);
+            self.selves.entry(hash).or_insert_with(|| arg.clone());
+        }
+    }
+
+    fn add_tests(&mut self, tests: Option<&BTreeMap<u64, TestInstance>>) {
+        for (&hash, test) in tests.into_iter().flatten() {
+            self.reached.extend(test.key);
+            self.selves.entry(hash).or_insert_with(|| InstanceArg {
+                text: test.text.clone(),
+                key: test.key,
+                site: None,
+                via: None,
+            });
+        }
+    }
+
+    fn add_site(&mut self, program: &Program, site: &BoundSite) {
+        self.sites += 1;
+        if self.first.is_none() {
+            self.first = program
+                .file(site.file)
+                .map(|file| (file.path.clone(), site.line, site.column));
+        }
+    }
 }

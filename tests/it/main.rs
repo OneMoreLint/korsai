@@ -2346,6 +2346,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "forwarding_wrapper_pos",
         "panic_reach_pos",
         "single_instantiation_pos",
+        "single_impl_bounds_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2653,6 +2654,58 @@ fn single_impl_trait_self_scope() {
             &[
                 "single-impl-trait app::Render",
                 "single-impl-trait app::Summary",
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn single_impl_trait_bound_sites() {
+    check(&[
+        case(
+            "single_impl_bounds_pos",
+            None,
+            &[
+                "single-impl-trait fx::BodyView",
+                "single-impl-trait fx::Lights",
+                "single-impl-trait fx::Shape",
+                "single-instantiation-generic fx::total<S>",
+                "unwired-code fx::NoBodies",
+            ],
+        ),
+        case(
+            "single_impl_bounds_neg",
+            None,
+            &[
+                "single-instantiation-generic fx::drive<E>",
+                "single-instantiation-generic fx::stamp<C>",
+                "unwired-code fx::Replay",
+            ],
+        ),
+        case(
+            "single_impl_bounds_neg",
+            Some("production-only"),
+            &[
+                "single-impl-trait fx::Clock",
+                "single-impl-trait fx::Engine",
+                "single-instantiation-generic fx::drive<E>",
+                "single-instantiation-generic fx::stamp<C>",
+                "unwired-code fx::Replay",
+            ],
+        ),
+        case(
+            "single_impl_bounds_evade",
+            None,
+            &[
+                "single-impl-trait fx::Cache",
+                "single-impl-trait fx::Sink",
+                "single-impl-trait fx::Store",
+                "single-instantiation-generic fx::emit<K>",
+                "single-instantiation-generic fx::hold<K>",
+                "single-instantiation-generic fx::keep<K>",
+                "single-instantiation-generic fx::read<S>",
+                "single-instantiation-generic fx::relay<K>",
+                "single-instantiation-generic fx::touch<S>",
             ],
         ),
     ]);

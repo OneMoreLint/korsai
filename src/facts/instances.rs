@@ -27,6 +27,7 @@ pub(super) fn instance_sets(program: &Program) -> HashMap<GenericParam, Instance
                 };
                 let arg = InstanceArg {
                     text: text.clone(),
+                    key: *key,
                     site: Some((instantiation.file, instantiation.line, instantiation.column)),
                     via: None,
                 };
@@ -67,6 +68,7 @@ pub(super) fn instance_sets(program: &Program) -> HashMap<GenericParam, Instance
                 for (&hash, arg) in list {
                     let arg = InstanceArg {
                         text: arg.text.clone(),
+                        key: arg.key,
                         site: None,
                         via: Some(source),
                     };

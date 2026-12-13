@@ -12,10 +12,11 @@ use crate::diagnostic::Error;
 pub use crate::wire::TargetKind;
 pub use load::Located;
 pub use program::{
-    BlockingCall, BodyHash, BoolArg, BoolArgVia, Callee, ClockUse, CrateAllow, DetachedTask,
-    ErrorTextMatch, File, FileId, Forwarder, Gate, GenericParam, InstanceArg, Item, ItemId,
-    ItemKind, LogSwallow, PanicKind, PanicSite, ParamDecl, Program, Reexport, ReexportKind,
-    Reference, SourceErasure, StubFn, SwallowedError, TupleIndex, Visibility, Wrapper,
+    BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockUse,
+    CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, Forwarder, Gate, GenericParam,
+    InstanceArg, Item, ItemId, ItemKind, LogSwallow, PanicKind, PanicSite, ParamDecl, Program,
+    Reexport, ReexportKind, Reference, SourceErasure, StubFn, SwallowedError, TestInstance,
+    TupleIndex, TyArg, Visibility, Wrapper,
 };
 pub use tree::{NodeId, NodeKind, Tree};
 

@@ -1,0 +1,2 @@
+[rules.single-impl-trait]
+count_test_impls = false

@@ -9,15 +9,17 @@ use std::rc::Rc;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
 use rustc_hir::{self as hir, Expr, ExprKind, ItemKind};
+use rustc_middle::ty::adjustment::{Adjust, PointerCoercion};
 use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{
-    self, GenericArgs, GenericParamDef, GenericParamDefKind, Ty, TypeVisitableExt,
+    self, AssocKind, Clause, GenericArgs, GenericParamDef, GenericParamDefKind, Ty,
+    TypeVisitableExt,
 };
 use rustc_span::Span;
 
 use korsai::wire::{
-    CanonicalKey, CrateFacts, RawGenericParam, RawInstantiation, StableHash, WireArgKind,
-    WireParam, WireTyArg,
+    CanonicalKey, CrateFacts, RawBoundSite, RawGenericParam, RawInstantiation, StableHash,
+    WireArgKind, WireBoundKind, WireParam, WireTyArg,
 };
 
 use crate::passes::bodies::hash_arg;
@@ -30,6 +32,8 @@ pub struct Instances {
     seen: BTreeSet<(WireParam, WireTyArg, Option<CanonicalKey>)>,
     instantiations: Vec<RawInstantiation>,
     params: Vec<RawGenericParam>,
+    bounds_seen: BTreeSet<(CanonicalKey, WireBoundKind, Option<CanonicalKey>)>,
+    bound_sites: Vec<RawBoundSite>,
 }
 
 /// Where arguments are found.
@@ -238,6 +242,7 @@ impl Instances {
         match item.kind {
             ItemKind::Struct(..) | ItemKind::Enum(..) | ItemKind::Union(..) => {
                 self.declare(cx, def_id);
+                self.bounds(cx, def_id, test);
                 for field in tcx.adt_def(def_id).all_fields() {
                     let ty = tcx
                         .type_of(field.did)
@@ -261,7 +266,9 @@ impl Instances {
                     self.record(cx, &place, found);
                 }
             }
+            ItemKind::Trait { .. } => self.bounds(cx, def_id, test),
             ItemKind::Impl(imp) => {
+                self.bounds(cx, def_id, test);
                 let self_ty = tcx
                     .type_of(def_id)
                     .instantiate_identity()
@@ -284,6 +291,113 @@ impl Instances {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn bound_site(&mut self, cx: &mut Cx<'_, '_>, at: &At, trait_id: DefId, kind: WireBoundKind) {
+        let Some(trait_key) = self.key(cx, trait_id) else {
+            return;
+        };
+        let seen = (trait_key, kind, at.holder.clone());
+        if self.bounds_seen.contains(&seen) {
+            return;
+        }
+        let Some(site) = cx.sites.position(at.span, &at.module, at.test) else {
+            return;
+        };
+        let (trait_key, kind, holder) = seen.clone();
+        self.bounds_seen.insert(seen);
+        self.bound_sites.push(RawBoundSite {
+            trait_key,
+            kind,
+            file: site.file,
+            line: site.line,
+            column: site.column,
+            module: at.module.to_vec(),
+            holder,
+            test: at.test,
+        });
+    }
+
+    /// The workspace traits that the where clauses and inline bounds of `def_id` name, by the
+    /// parameter they bound. A trait's `Self` bounds are its supertraits, not bound sites.
+    fn bounds(&mut self, cx: &mut Cx<'_, '_>, def_id: DefId, test: bool) {
+        let tcx = cx.tcx;
+        let at = |span: Span, module: &Rc<[String]>, holder: Option<CanonicalKey>| At {
+            span,
+            module: Rc::clone(module),
+            holder,
+            test,
+        };
+        let module: Rc<[String]> = cx.keys.module_path(def_id).into();
+        let holder = self.key(cx, def_id);
+        let is_trait = tcx.def_kind(def_id) == DefKind::Trait;
+        for &(clause, span) in tcx.clauses_of(def_id).clauses {
+            let Some(trait_id) = workspace_trait(cx, clause) else {
+                continue;
+            };
+            let self_ty = clause
+                .as_trait_clause()
+                .map(|bound| bound.skip_binder().self_ty());
+            let kind = match self_ty.map(Ty::kind) {
+                Some(ty::Param(param)) if is_trait && param.index == 0 => continue,
+                Some(ty::Param(_)) => match self_ty.and_then(|ty| self.argument(cx, def_id, ty)) {
+                    Some(WireTyArg::Param(param)) => WireBoundKind::Param(param),
+                    _ => WireBoundKind::Untracked,
+                },
+                _ => WireBoundKind::Untracked,
+            };
+            self.bound_site(cx, &at(span, &module, holder.clone()), trait_id, kind);
+        }
+        if is_trait {
+            for assoc in tcx.associated_items(def_id).in_definition_order() {
+                match assoc.kind {
+                    AssocKind::Type { .. } => {
+                        self.untracked_bounds(
+                            cx,
+                            assoc.def_id,
+                            &at(span_of(cx, assoc.def_id), &module, holder.clone()),
+                        );
+                    }
+                    AssocKind::Fn { .. } => self.bounds(cx, assoc.def_id, test),
+                    AssocKind::Const { .. } => {}
+                }
+            }
+        }
+    }
+
+    /// The workspace traits that the bounds of an associated type or an opaque type name.
+    fn untracked_bounds(&mut self, cx: &mut Cx<'_, '_>, def_id: DefId, at: &At) {
+        for &(clause, _) in cx.tcx.explicit_item_bounds(def_id).skip_binder() {
+            if let Some(trait_id) = workspace_trait(cx, clause) {
+                self.bound_site(cx, at, trait_id, WireBoundKind::Untracked);
+            }
+        }
+    }
+
+    /// Coercions of `expr` to `dyn Trait` of a workspace trait, by the type that becomes the
+    /// trait object.
+    fn dyn_coercions<'tcx>(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
+        let Some(typeck) = cx.scope.typeck_of(expr.hir_id) else {
+            return;
+        };
+        let Some(mut source) = typeck.expr_ty_opt(expr) else {
+            return;
+        };
+        let context = typeck.hir_owner.def_id.to_def_id();
+        for adjustment in typeck.expr_adjustments(expr) {
+            if matches!(adjustment.kind, Adjust::Pointer(PointerCoercion::Unsize))
+                && let Some((trait_id, object)) = unsized_into(source, adjustment.target)
+                && cx.keys.is_workspace_def(trait_id)
+            {
+                let kind = WireBoundKind::Dyn(
+                    self.argument(cx, context, object)
+                        .unwrap_or(WireTyArg::Opaque),
+                );
+                let at = Instances::body_at(cx, expr.span);
+                self.bound_site(cx, &at, trait_id, kind);
+            }
+            source = adjustment.target;
         }
     }
 
@@ -310,6 +424,32 @@ fn unnameable(ty: Ty<'_>) -> bool {
     )
 }
 
+fn workspace_trait(cx: &Cx<'_, '_>, clause: Clause<'_>) -> Option<DefId> {
+    let trait_id = clause.as_trait_clause()?.skip_binder().def_id();
+    cx.keys.is_workspace_def(trait_id).then_some(trait_id)
+}
+
+fn span_of(cx: &Cx<'_, '_>, def_id: DefId) -> Span {
+    cx.tcx.def_span(def_id)
+}
+
+/// The workspace-visible trait of the `dyn` that an unsizing coercion from `source` to
+/// `target` makes, and the type that becomes the trait object.
+fn unsized_into<'tcx>(source: Ty<'tcx>, target: Ty<'tcx>) -> Option<(DefId, Ty<'tcx>)> {
+    match (source.kind(), target.kind()) {
+        (_, ty::Dynamic(preds, ..)) => Some((preds.principal_def_id()?, source)),
+        (ty::Ref(_, from, _), ty::Ref(_, to, _)) | (ty::RawPtr(from, _), ty::RawPtr(to, _)) => {
+            unsized_into(from, to)
+        }
+        (ty::Adt(from_adt, from), ty::Adt(to_adt, to)) if from_adt.did() == to_adt.did() => from
+            .types()
+            .zip(to.types())
+            .filter(|(from, to)| from != to)
+            .find_map(|(from, to)| unsized_into(from, to)),
+        _ => None,
+    }
+}
+
 impl<'tcx> Collector<'tcx> for Instances {
     fn top_item(&mut self, cx: &mut Cx<'_, 'tcx>, item: &'tcx hir::Item<'tcx>, generated: bool) {
         if !generated {
@@ -330,9 +470,20 @@ impl<'tcx> Collector<'tcx> for Instances {
                 .skip_normalization(),
         );
         let found = self.found_in(cx, def_id, sig.inputs_and_output.iter());
+        let at = Instances::body_at(cx, tcx.def_span(def_id));
         if !found.is_empty() {
-            let at = Instances::body_at(cx, tcx.def_span(def_id));
             self.record(cx, &at, found);
+        }
+        if !matches!(tcx.def_kind(tcx.parent(def_id)), DefKind::Trait) {
+            self.bounds(cx, def_id, at.test);
+        }
+        for part in sig.output().walk() {
+            if let Some(ty) = part.as_type()
+                && let ty::Alias(_, alias) = ty.kind()
+                && let ty::Opaque { def_id: opaque } = alias.kind
+            {
+                self.untracked_bounds(cx, opaque, &at);
+            }
         }
     }
 
@@ -360,6 +511,7 @@ impl<'tcx> Collector<'tcx> for Instances {
     }
 
     fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
+        self.dyn_coercions(cx, expr);
         let Some(typeck) = cx.scope.typeck_of(expr.hir_id) else {
             return;
         };
@@ -380,5 +532,6 @@ impl<'tcx> Collector<'tcx> for Instances {
         params.dedup_by(|a, b| a.param == b.param);
         facts.generic_params = params;
         facts.instantiations = self.instantiations;
+        facts.bound_sites = self.bound_sites;
     }
 }

@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `single-impl-trait` also reports a trait with several production implementations when every bound site that names it (`T: Trait`, an `impl Trait` argument, a coercion to `dyn Trait`) gets one `Self` type only in production code, or when calls and bound sites reach at most one of its implementations. A bound site counts only when the parameter reaches a call through the trait, directly or through the generics it is passed on to, or a coercion to `dyn Trait`. A fieldless type that fills only the bound sites of the trait (a dummy or an empty host) does not count beside the real type; the evidence names it. With `count_test_impls = true` (the default) the types that test code passes to a bound site count too. A bound that korsai does not follow (on an associated type, a return-position `impl Trait`, a type that is not a parameter, the parameter of a trait impl, an item that a publishable library exports, or a `dyn` value of an unknown type) leaves the trait alone, and so does a test double while `count_test_impls` is `true`. The facts format changed (`WIRE_VERSION` 18).
+
 ## [0.6.0] - 2026-12-13
 
 ### Changed
