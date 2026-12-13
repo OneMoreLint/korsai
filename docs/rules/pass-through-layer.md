@@ -1,0 +1,105 @@
+# `pass-through-layer`
+
+Profile: `architecture` (opt-in) · Severity: error. Run it with `--profile architecture` or `--profile all`, or enable it in `korsai.toml`.
+
+Replaces `shallow-module` (see [Replaced rule](#replaced-rule)).
+
+## What it catches
+
+A type or module whose public functions are, for at least 70%, one-call
+forwarders to one other type, trait or module. The finding names the layer
+underneath and lists every forwarder.
+
+```rust
+pub struct UserService {
+    repo: UserRepository,
+}
+
+impl UserService {
+    pub fn get_user(&self, id: UserId) -> Option<User> {
+        self.repo.get_user(id)
+    }
+
+    pub async fn delete_user(&self, id: UserId) -> Result<(), DbError> {
+        self.repo.delete_user(id).await
+    }
+    // ...
+}
+```
+
+A forwarder's body is one call to a workspace function. That call gets the
+function's own parameters (or `self` and its fields) unchanged, apart from
+`&`, `*`, `.clone()`, `.into()`, `.as_ref()`, `.as_str()`, `.as_deref()` and
+`.to_owned()`. Its result is returned as is, apart from `?`, `.await`, `Ok(..)`,
+`Some(..)`, `.into()` and `.map_err(path)`; `let x = call?; Ok(x)` counts too.
+Public means visible outside the defining module (`pub`, `pub(crate)`,
+`pub(super)`). Methods are grouped by their inherent impl's type, and free
+functions by their module. The forwarding targets are grouped by their type, by
+their trait (for calls through `dyn Trait` or a generic bound) or by their
+module.
+
+## Why it matters
+
+The "handler → service → repository → DAO" stack that coding agents like to
+generate often adds no behaviour: every method of the upper layer calls the
+same method one layer down. Each layer is another file to read and another
+signature to change when the API moves, and it hides nothing.
+
+## How to fix
+
+Let callers use the layer underneath directly and delete the pass-through.
+Or give the layer real work: validation, authorization, caching, transactions,
+error mapping or combining several calls.
+
+## How to suppress
+
+Put a comment with a reason on the reported line or on the line above it (the
+reason is required; without one the suppression is ignored and the finding
+says so):
+
+```rust
+// korsai: allow(pass-through-layer) — <why this is fine here>
+```
+
+`--` or `:` also work as the separator. For a whole file, put an inner doc
+comment in the file's header:
+
+```rust
+//! korsai: allow(pass-through-layer) — <why this is fine in this file>
+```
+
+To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or
+set `[rules.pass-through-layer] enabled = false`. To adopt korsai on existing
+code, record current findings with `korsai check --write-baseline
+korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
+
+## Not reported
+
+- Trait impls: delegation is what the trait asks for.
+- Types that implement `Deref` or `DerefMut`.
+- Newtypes that restrict an API: a tuple struct with one field
+  (`struct ReadOnly(Repo)`) whose target type has more public functions than
+  the newtype forwards to.
+- Layers with fewer than 3 public functions, private forwarders, `extern`/FFI
+  functions, macro-generated functions and generated files.
+- Re-export modules (`pub use`): they define no functions.
+
+## Known limitations
+
+- Opt-in (`architecture` profile). Deliberate facades, such as a stable public
+  API over an internal module, are reported as well; suppress them with a
+  reason.
+- Forwarders to functions outside the workspace (`self.inner.len()` on a
+  `Vec`) are not forwarders here, so wrappers of std or third-party types are
+  never reported.
+- A forwarder that also logs, or adds a constant argument, counts as work.
+
+## Replaced rule
+
+`shallow-module` was removed. It reported modules that exposed a large share
+of their functions, and it fired mostly on well-designed crates. Configuration
+that still names it fails with an error that points to `pass-through-layer`
+(`--only`, `--ignore`, `korsai.toml`'s `only`, `ignore` and `[rules.*]`). A
+`// korsai: allow(shallow-module)` comment is reported as naming an unknown
+rule. The new rule judges something else, so korsai does not map old
+suppressions to it: review them, then delete them or rewrite them.

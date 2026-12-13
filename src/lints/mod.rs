@@ -6,10 +6,11 @@ mod errors;
 mod layout;
 mod leaks;
 mod report;
-mod shallow;
 mod tangles;
 mod traits;
 mod unwired;
+mod config_fields;
+mod passthrough;
 
 pub use crate::diagnostic::{Diagnostic, Lint, Location};
 use crate::facts::Program;
@@ -20,7 +21,6 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = cycles::check(program);
     diagnostics.extend(tangles::check(program, &graph));
     diagnostics.extend(leaks::check(program, &graph));
-    diagnostics.extend(shallow::check(program, &graph));
     diagnostics.extend(layout::check(program));
     diagnostics.extend(clocks::check(program));
     diagnostics.extend(errors::check(program));
@@ -28,6 +28,8 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(traits::check(program));
     diagnostics.extend(unwired::check(program));
     diagnostics.extend(crate_allow::check(program));
+    diagnostics.extend(passthrough::check(program));
+    diagnostics.extend(config_fields::check(program));
     diagnostics.sort_by(|a, b| {
         a.lint
             .cmp(&b.lint)

@@ -4,11 +4,13 @@ use super::program::{
     BlockingCall, ClockUse, CrateAllow, FieldFacts, File, FileId, Gate, Item, ItemId, ItemKind,
     Program, Reference, Shape, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
+use super::program::{ConfigField, FieldReads};
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
     CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawItem, Role, WireAccess,
     WireFieldFacts, WireItemKind, WireShape, intern_clock_call,
 };
+use crate::wire::WireLayer;
 
 type RefDedupKey = (
     FileId,
@@ -46,6 +48,7 @@ pub fn merge(
     let (accesses, raw_forwarders, raw_accessors) =
         merge_references_and_clocks(&crates, &file_ids, &key_to_id, &mut program);
     merge_anti_slop_facts(&crates, &file_ids, &key_to_id, &mut program);
+    merge_config_and_layers(&crates, publishable, &mut program);
 
     program.wrappers = resolve_wrappers(&key_to_id, &raw_forwarders, &raw_accessors);
     relax(&mut program, &accesses);
@@ -198,6 +201,39 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         key(&mut raw.trait_key);
     }
     keys(&mut krate.derive_used);
+    for raw in &mut krate.config_fields {
+        key(&mut raw.field);
+        key(&mut raw.owner);
+        keys(&mut raw.nested);
+    }
+    for raw in &mut krate.field_reads {
+        key(&mut raw.field);
+    }
+    for raw in &mut krate.config_uses {
+        key(&mut raw.owner);
+    }
+    for raw in &mut krate.layer_fns {
+        key(&mut raw.item);
+        unsegment_layer(&mut raw.layer, &package, segment);
+        if let Some((target, layer)) = &mut raw.target {
+            key(target);
+            unsegment_layer(layer, &package, segment);
+        }
+    }
+    for raw in &mut krate.layer_types {
+        key(&mut raw.key);
+    }
+}
+
+fn unsegment_layer(layer: &mut WireLayer, package: &str, segment: &str) {
+    match layer {
+        WireLayer::Type(key) | WireLayer::Trait(key) => unsegment_key(key, package, segment),
+        WireLayer::Module { package: owner, path } => {
+            if owner == package {
+                unsegment_path(path, segment);
+            }
+        }
+    }
 }
 
 fn merge_modules_and_files(crates: &[CrateFacts], program: &mut Program) -> HashMap<String, FileId> {
@@ -968,5 +1004,58 @@ fn convert_field_facts(facts: WireFieldFacts) -> FieldFacts {
     FieldFacts {
         shape: convert_shape(facts.shape),
         may_escape: facts.may_escape,
+    }
+}
+
+/// Collects the facts of `inert-config-field` and `pass-through-layer`. Config fields and layer
+/// functions come from production units only; field reads from every unit, a read in a test
+/// unit counting as a test read.
+fn merge_config_and_layers(crates: &[CrateFacts], publishable: &HashSet<String>, program: &mut Program) {
+    let mut fields: std::collections::BTreeMap<CanonicalKey, ConfigField> = std::collections::BTreeMap::new();
+    let mut layer_fns: std::collections::BTreeMap<CanonicalKey, crate::wire::RawLayerFn> =
+        std::collections::BTreeMap::new();
+    for krate in crates {
+        let production = krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness;
+        for raw in &krate.config_fields {
+            fields.entry(raw.field.clone()).or_insert_with(|| ConfigField {
+                public_api: raw.exported && publishable.contains(&raw.owner.package),
+                raw: raw.clone(),
+            });
+        }
+        for read in &krate.field_reads {
+            let reads: &mut FieldReads = program.field_reads.entry(read.field.clone()).or_default();
+            let slot = if production && !read.test {
+                &mut reads.production
+            } else {
+                &mut reads.test
+            };
+            let at = (read.file.clone(), read.line, read.column);
+            if slot.as_ref().is_none_or(|first| at < *first) {
+                *slot = Some(at);
+            }
+        }
+        if production {
+            program.config_uses.extend(krate.config_uses.iter().cloned());
+        }
+        for raw in &krate.layer_fns {
+            layer_fns.entry(raw.item.clone()).or_insert_with(|| raw.clone());
+        }
+        for raw in &krate.layer_types {
+            program.layer_types.entry(raw.key.clone()).or_insert_with(|| raw.clone());
+        }
+    }
+    program.config_fields = fields.into_values().collect();
+    program.layer_fns = layer_fns.into_values().collect();
+    for raw in &program.layer_fns {
+        let layers = std::iter::once(&raw.layer).chain(raw.target.as_ref().map(|(_, layer)| layer));
+        for layer in layers {
+            if let WireLayer::Module { package, path } = layer
+                && !program.layer_modules.contains_key(layer)
+            {
+                let package = program.tree.child(Tree::root(), NodeKind::Package, package);
+                let node = ensure_module(&mut program.tree, package, path);
+                program.layer_modules.insert(layer.clone(), node);
+            }
+        }
     }
 }

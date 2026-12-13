@@ -17,8 +17,8 @@ Rule selection:
   --ignore <rules>         skip these rules
 
   slop:          silent-error, stringly-error, blocking-in-async, unwired-code,
-                 single-impl-trait, time-in-test
-  architecture:  tangle, module-cycle, shallow-module, field-leak,
+                 single-impl-trait, time-in-test, inert-config-field
+  architecture:  tangle, module-cycle, pass-through-layer, field-leak,
                  wide-directory, long-file
 
   korsai.toml at the workspace root sets the same choices; flags override it.
