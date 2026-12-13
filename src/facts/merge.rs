@@ -29,6 +29,7 @@ type RefDedupKey = (
 pub fn merge(
     mut crates: Vec<CrateFacts>,
     publishable: &HashSet<String>,
+    registry: &HashSet<String>,
     dev_only: &HashSet<String>,
 ) -> Program {
     crates.sort_by(|a, b| {
@@ -51,7 +52,7 @@ pub fn merge(
     let (accesses, raw_forwarders, raw_accessors) =
         merge_references_and_clocks(&crates, &file_ids, &key_to_id, &mut program);
     merge_anti_slop_facts(&crates, &file_ids, &key_to_id, &mut program);
-    merge_config_and_layers(&crates, publishable, &mut program);
+    merge_config_and_layers(&crates, publishable, registry, &mut program);
 
     program.wrappers = resolve_wrappers(&key_to_id, &raw_forwarders, &raw_accessors);
     relax(&mut program, &accesses);
@@ -1175,15 +1176,21 @@ fn merge_tasks_and_stubs(
 
 /// Collects the facts of `inert-config-field` and `pass-through-layer`. Config fields and layer
 /// functions come from production units only; field reads from every unit, a read in a test
-/// unit counting as a test read.
-fn merge_config_and_layers(crates: &[CrateFacts], publishable: &HashSet<String>, program: &mut Program) {
+/// unit counting as a test read. A config type counts as public API only in a library a
+/// registry would accept (`registry`): agent workspaces often leave out `publish = false`.
+fn merge_config_and_layers(
+    crates: &[CrateFacts],
+    publishable: &HashSet<String>,
+    registry: &HashSet<String>,
+    program: &mut Program,
+) {
     let mut fields: BTreeMap<CanonicalKey, ConfigField> = BTreeMap::new();
     let mut layer_fns: BTreeMap<CanonicalKey, RawLayerFn> = BTreeMap::new();
     for krate in crates {
         let production = krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness;
         for raw in &krate.config_fields {
             fields.entry(raw.field.clone()).or_insert_with(|| ConfigField {
-                public_api: raw.exported && publishable.contains(&raw.owner.package),
+                public_api: raw.exported && registry.contains(&raw.owner.package),
                 raw: raw.clone(),
             });
         }

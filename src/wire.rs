@@ -530,7 +530,8 @@ pub struct RawFieldRead {
 }
 
 /// A workspace type that production code deserializes (`Load`) or serializes (`Output`)
-/// through a callee bounded by a config or `Serialize` trait.
+/// through a callee bounded by a config or `Serialize` trait, or loads through a handler
+/// parameter such as `axum::Json<T>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RawConfigUse {
     pub owner: CanonicalKey,

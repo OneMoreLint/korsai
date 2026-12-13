@@ -316,7 +316,7 @@ impl FileId {
 #[derive(Debug, Clone)]
 pub struct ConfigField {
     pub raw: RawConfigField,
-    /// The owner is exported by a publishable library: its users may read the field.
+    /// The owner is exported by a library a registry would accept: its users may read the field.
     pub public_api: bool,
 }
 

@@ -9,15 +9,7 @@ use crate::wire::{CanonicalKey, ConfigSource};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let loaded = reached(program, &configs(program));
-    let written = reached(
-        program,
-        &program
-            .config_uses
-            .iter()
-            .filter(|config_use| config_use.output)
-            .map(|config_use| &config_use.owner)
-            .collect(),
-    );
+    let written = reached(program, &outputs(program));
     let mut diagnostics = Vec::new();
     for config in &program.config_fields {
         let raw = &config.raw;
@@ -98,6 +90,27 @@ fn configs(program: &Program) -> BTreeSet<&CanonicalKey> {
                     || clap.contains(&config_use.owner)
                     || named_like_config(&config_use.owner.name))
         })
+        .map(|config_use| &config_use.owner)
+        .collect()
+}
+
+/// Types that production code serializes and never deserializes, such as a status report. A
+/// type it also deserializes makes a round trip (settings loaded from a store and saved back,
+/// a loaded config printed back): writing a field out again does not make it take effect.
+fn outputs(program: &Program) -> BTreeSet<&CanonicalKey> {
+    let deserialized = reached(
+        program,
+        &program
+            .config_uses
+            .iter()
+            .filter(|config_use| !config_use.output)
+            .map(|config_use| &config_use.owner)
+            .collect(),
+    );
+    program
+        .config_uses
+        .iter()
+        .filter(|config_use| config_use.output && !deserialized.contains(&config_use.owner))
         .map(|config_use| &config_use.owner)
         .collect()
 }
