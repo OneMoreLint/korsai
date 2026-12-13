@@ -243,12 +243,16 @@ fn only(fixture: &str, variant: Option<&str>, rule: korsai::Lint) -> BTreeSet<St
 fn pass_through_layer() {
     let rule = korsai::Lint::PassThroughLayer;
     // Sync service over a repository, async service over a trait store, a module of free
-    // functions over the service; silent for a `Deref` adapter, a newtype exposing a subset, a
+    // functions over the service, services that forward through a lock, beside constructors or
+    // with a request's field; silent for a `Deref` adapter, a newtype exposing a subset, a
     // layer that does work, a tiny one, private forwarders and trait impls.
     assert_eq!(
         only("pass_layer", None, rule),
         BTreeSet::from([
             "pass-through-layer shop::api".to_owned(),
+            "pass-through-layer shop::locked::BuiltService".to_owned(),
+            "pass-through-layer shop::locked::LockedService".to_owned(),
+            "pass-through-layer shop::locked::RequestService".to_owned(),
             "pass-through-layer shop::orders::OrderService".to_owned(),
             "pass-through-layer shop::service::UserService".to_owned(),
         ])
@@ -276,10 +280,8 @@ fn inert_config_field() {
         "inert-config-field svc::protocol::Limits::max_bytes",
     ];
     assert_eq!(only("inert_config", None, rule), inert.map(str::to_owned).into());
-    // Printing the whole config serializes every field of it, nested ones included.
-    // `Quote` (read through `serde_json`, not named like configuration) is a protocol message.
-    let unserialized = [inert[0], inert[1], inert[7]];
-    assert_eq!(only("inert_config", Some("serialized"), rule), unserialized.map(str::to_owned).into());
+    // Printing the loaded config back is a round trip: it makes no field take effect.
+    assert_eq!(only("inert_config", Some("serialized"), rule), inert.map(str::to_owned).into());
     // A publishable library's public config may be read by its users.
     assert_eq!(only("inert_library", None, rule), BTreeSet::new());
     assert_eq!(
@@ -1894,5 +1896,57 @@ fn fake_implementation_matches_marker_words_log_macros_empty_values_and_platform
     assert_eq!(
         report(&found, "stub_shapes::Feed::details").notes,
         ["its comment calls it a placeholder: \"In production this would call the explorer API.\""]
+    );
+}
+
+#[test]
+fn inert_config_field_output_handlers_and_registries() {
+    let rule = korsai::Lint::InertConfigField;
+    // A type production code only serializes (a status report) writes every field of the config
+    // inside it, nested ones included. `Quote` (read through `serde_json`, not named like
+    // configuration) is a protocol message.
+    let unserialized = [
+        "inert-config-field svc::cli::Cli::dry_run",
+        "inert-config-field svc::cli::Command::Serve::workers",
+        "inert-config-field svc::protocol::Limits::max_bytes",
+    ];
+    assert_eq!(only("inert_config", Some("status"), rule), unserialized.map(str::to_owned).into());
+    // Handler parameters (`Json`, `Query`, `Form`, rmcp's `Parameters`, also from a macro) load
+    // their type; settings loaded from a store and saved back are judged. A request body not
+    // named like configuration, and a local wrapper named `Json`, are not.
+    assert_eq!(
+        only("inert_handlers", None, rule),
+        BTreeSet::from([
+            "inert-config-field panel::mcp::PulseArgs::problems".to_owned(),
+            "inert-config-field panel::settings::GlobalSettings::gas_cap_pct".to_owned(),
+            "inert-config-field panel::settings::NotifySettings::quiet_hours".to_owned(),
+            "inert-config-field panel::web::LoginOptions::remember".to_owned(),
+            "inert-config-field panel::web::SearchParams::limit".to_owned(),
+        ])
+    );
+    // Without `publish = false`, a library still cannot be published to crates.io without a
+    // description and a license; one that names a registry in `publish` can be.
+    assert_eq!(
+        only("inert_library", Some("undescribed"), rule),
+        BTreeSet::from(["inert-config-field settings::Settings::max_connections".to_owned()])
+    );
+    assert_eq!(only("inert_library", Some("registry"), rule), BTreeSet::new());
+}
+
+#[test]
+fn pass_through_layer_leaves_constructors_out_of_the_count() {
+    let found: Vec<korsai::Diagnostic> = run(&Configuration {
+        root: workspace("pass_layer", None),
+        only: vec![korsai::Lint::PassThroughLayer],
+        ..Configuration::default()
+    })
+    .unwrap();
+    let built = found
+        .iter()
+        .find(|diagnostic| diagnostic.key == "shop::locked::BuiltService")
+        .unwrap();
+    assert_eq!(
+        built.notes[0],
+        "3 of its 4 public functions only forward to `shop::repo::UserRepository`, passing their arguments unchanged"
     );
 }

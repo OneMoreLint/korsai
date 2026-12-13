@@ -40,7 +40,7 @@ pub fn load(text: &str) -> Result<Config, serde_json::Error> {
     serde_json::from_str(text)
 }
 
-/// Prints the effective configuration: every field reaches the output.
+/// Prints the loaded configuration back: a round trip, which makes no field take effect.
 pub fn show(config: &Config) -> String {
     serde_json::to_string_pretty(config).unwrap_or_default()
 }

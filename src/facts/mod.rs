@@ -28,6 +28,7 @@ pub fn analyze(located: Located, configuration: &Configuration) -> Result<Progra
     Ok(merge::merge(
         loaded.crates,
         &loaded.publishable_packages,
+        &loaded.registry_packages,
         &loaded.dev_only_packages,
     ))
 }

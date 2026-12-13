@@ -533,7 +533,8 @@ pub struct RawFieldRead {
 }
 
 /// A workspace type that production code deserializes (`Load`) or serializes (`Output`)
-/// through a callee bounded by a config or `Serialize` trait.
+/// through a callee bounded by a config or `Serialize` trait, or loads through a handler
+/// parameter such as `axum::Json<T>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RawConfigUse {
     pub owner: CanonicalKey,
@@ -559,6 +560,8 @@ pub struct RawLayerFn {
     pub visible: bool,
     /// Reachable from the crate's public API.
     pub exported: bool,
+    /// An associated function without `self` that returns `Self` (or `Result`/`Option` of it).
+    pub constructor: bool,
     /// The workspace function its body only forwards to, with that function's layer.
     pub target: Option<(CanonicalKey, WireLayer)>,
     pub file: Option<String>,

@@ -31,18 +31,25 @@ The rule judges only configuration that production code loads:
   them);
 - `Deserialize` types loaded through a configuration crate (`toml`,
   `serde_yaml`, `config`, `figment`, `envy`, `confy`, `ron`, `json5`, ...);
-- `Deserialize` types loaded any other way (`serde_json::from_str`, a generic
-  helper bounded by `DeserializeOwned`) whose name ends in `Config`,
+- `Deserialize` types loaded any other way (`serde_json::from_str`,
+  `serde_json::from_value`, a generic helper bounded by `DeserializeOwned`, a
+  web or MCP handler parameter `axum::Json<T>`, `axum::extract::Query<T>`,
+  `axum::Form<T>` or rmcp's `Parameters<T>`) whose name ends in `Config`,
   `Configuration`, `Settings`, `Options`, `Opts`, `Args`, `Arguments`, `Cli`,
   `Conf`, `Params`, `Parameters`, `Preferences` or `Prefs`;
 - config types nested in the fields of those (`#[serde(flatten)]` and
   `#[command(subcommand)]` included).
 
 Loading is a production call whose callee is bounded by `Deserialize`,
-`DeserializeOwned` or a clap trait for that type. A `Deserialize` message read
+`DeserializeOwned` or a clap trait for that type, or a production function or
+closure that takes one of the handler parameters above (the macro-generated
+signature of an rmcp `#[tool]` included). Settings that a UI edits, stored as
+JSON and loaded with `serde_json::from_value`, are judged like a config file. A
+`Deserialize` message read
 from an HTTP API or a JSON protocol (`reqwest::Response::json`,
-`serde_json::from_slice`) is not configuration. Its unread fields document the
-format, so the rule leaves them alone.
+`serde_json::from_slice`), or a request body such as `Json<CreateOrder>`, is
+not configuration. Its unread fields document the format, so the rule leaves
+them alone.
 
 ## Why it matters
 
@@ -84,12 +91,22 @@ korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 
 ## Not reported
 
-- Types exported by a publishable library: its users may read the field.
+- Types exported by a library that can be published: its users may read the
+  field. A library counts when its `publish` names a registry, or when it does
+  not say `publish = false` and has the `description` and `license` (or
+  `license-file`) that crates.io requires. Agent workspaces often leave
+  `publish` out of internal crates, so a library without that metadata is
+  judged like an application. (`unwired-code` and `single-impl-trait` still
+  exempt every library without `publish = false`.)
 - `#[serde(skip)]`, `#[serde(skip_deserializing)]` and `#[arg(skip)]` fields
   (not read from input), and `#[serde(flatten)]`/`#[command(flatten)]` fields
   (the nested type's own fields are judged).
-- Types that production code also serializes, such as a `config show` command
-  that prints the effective configuration: every field reaches the output.
+- Types that production code serializes but never deserializes, such as a
+  status report, and the config types nested in them: every field reaches the
+  output. A type that production code both deserializes and serializes makes a
+  round trip (settings loaded from a database and saved back, a loaded config
+  printed by a `config show` command) and is judged: writing a field out again
+  does not make it take effect.
 - Types that derive `Deserialize` but are never loaded in production
   (`unwired-code` covers those).
 - Hand-written `Deserialize` impls.
@@ -103,8 +120,15 @@ korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 - Loading is found through trait bounds of the called function. A load hidden
   behind a non-generic helper of another crate, or through `dyn` erasure, is
   missed, and the type is then not judged.
-- Serialization makes the whole type (and the config types nested in it)
-  count as read, even if the serialized output is never shown to anyone.
+- A field that only another program reads after a round trip, such as a UI
+  preference that the backend stores and serves back but never uses itself,
+  or options serialized for a child process, is reported. Suppress it with a
+  reason.
+- Serialization of a type that is never deserialized makes the config types
+  nested in it count as read, even if the output is never shown to anyone.
+- Handler parameters are recognized for axum and rmcp only. Other frameworks
+  (`actix_web::web::Json`, `axum_extra`) load through their own extractors,
+  which the rule does not see.
 - Reads through macros that build their own field access from strings (for
   example a reflection-style `get("field")`) are not seen.
 - Tuple fields (`Serve(ServeArgs)`) are not judged; the nested type's named

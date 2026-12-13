@@ -28,6 +28,12 @@ struct MetaPackage {
     #[serde(default)]
     publish: Option<Vec<String>>,
     #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    license: Option<String>,
+    #[serde(default)]
+    license_file: Option<String>,
+    #[serde(default)]
     dependencies: Vec<MetaDep>,
     targets: Vec<MetaTarget>,
 }
@@ -42,6 +48,9 @@ struct MetaDep {
 pub struct LoadedWorkspace {
     pub crates: Vec<CrateFacts>,
     pub publishable_packages: HashSet<String>,
+    /// Publishable libraries that a registry would accept: `publish` names a registry, or the
+    /// package has the `description` and `license` (or `license-file`) crates.io requires.
+    pub registry_packages: HashSet<String>,
     pub dev_only_packages: HashSet<String>,
 }
 
@@ -106,7 +115,7 @@ pub fn load(located: Located, configuration: &Configuration) -> Result<LoadedWor
         metadata,
         workspace_root,
     } = located;
-    let (packages, publishable_packages, targets) =
+    let (packages, publishable_packages, registry_packages, targets) =
         collect_workspace_targets(&metadata, &workspace_root, &configuration.exclude)?;
     let dev_only_packages = collect_dev_only_packages(&metadata);
 
@@ -168,6 +177,7 @@ pub fn load(located: Located, configuration: &Configuration) -> Result<LoadedWor
     Ok(LoadedWorkspace {
         crates: found.crates,
         publishable_packages,
+        registry_packages,
         dev_only_packages,
     })
 }
@@ -248,7 +258,12 @@ fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
     dev_only
 }
 
-type CollectedWorkspace = (Vec<PackageInfo>, HashSet<String>, Vec<TargetInfo>);
+type CollectedWorkspace = (
+    Vec<PackageInfo>,
+    HashSet<String>,
+    HashSet<String>,
+    Vec<TargetInfo>,
+);
 
 /// Excluded packages stay out of the plan: the driver compiles them like any
 /// other dependency and the lints see them as external crates.
@@ -259,6 +274,7 @@ fn collect_workspace_targets(
 ) -> Result<CollectedWorkspace, String> {
     let mut packages = Vec::new();
     let mut publishable_packages = HashSet::new();
+    let mut registry_packages = HashSet::new();
     let mut targets = Vec::new();
     for pkg in &metadata.packages {
         if !metadata.workspace_members.contains(&pkg.id) || exclude.contains(&pkg.name) {
@@ -285,6 +301,11 @@ fn collect_workspace_targets(
             lib_crate.is_some() && !matches!(&pkg.publish, Some(list) if list.is_empty());
         if publishable_lib {
             publishable_packages.insert(package_name.clone());
+            let crates_io_ready = pkg.description.is_some()
+                && (pkg.license.is_some() || pkg.license_file.is_some());
+            if pkg.publish.is_some() || crates_io_ready {
+                registry_packages.insert(package_name.clone());
+            }
         }
 
         packages.push(PackageInfo {
@@ -305,7 +326,7 @@ fn collect_workspace_targets(
             });
         }
     }
-    Ok((packages, publishable_packages, targets))
+    Ok((packages, publishable_packages, registry_packages, targets))
 }
 
 fn driver_stamp(driver_bin: &Path) -> String {

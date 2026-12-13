@@ -10,7 +10,7 @@ use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{Expr, ExprKind, ItemKind, Node, Pat, PatKind};
+use rustc_hir::{Expr, ExprKind, ItemKind, Node, Param, Pat, PatKind};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span};
 
@@ -22,7 +22,7 @@ use korsai::wire::{
 use crate::errors::{self, DeadCodeSuppression};
 use crate::files::{file_name_to_path, relative_path};
 use crate::keys::KeyBuilder;
-use crate::types;
+use crate::{paths, types};
 
 /// Adds this unit's config fields, field reads and config uses to `facts`.
 pub fn extract(
@@ -74,6 +74,16 @@ pub fn extract(
 const CONFIG_CRATES: [&str; 13] = [
     "config", "confy", "envy", "figment", "json5", "ron", "serde_env", "serde_ini", "serde_yaml",
     "serde_yml", "toml", "toml_edit", "twelf",
+];
+
+/// Handler parameter types whose framework deserializes the request into their type argument:
+/// axum's body, query and form extractors and rmcp's tool parameters.
+const EXTRACTORS: [&str; 5] = [
+    "axum::Json",
+    "axum::Form",
+    "axum::extract::Query",
+    "rmcp::handler::server::wrapper::Parameters",
+    "rmcp::handler::server::tool::Parameters",
 ];
 
 /// The config trait a derive implements, read off the trait's crate and name.
@@ -406,9 +416,37 @@ impl<'tcx> Walker<'_, 'tcx> {
             }
         }
     }
+
+    /// Records the types a handler parameter such as `Json<GlobalSettings>` or
+    /// `Parameters<PulseArgs>` makes its framework deserialize.
+    fn extractor(&mut self, typeck: &'tcx TypeckResults<'tcx>, param: &'tcx Param<'tcx>) {
+        for arg in typeck.pat_ty(param.pat).walk() {
+            if let ty::GenericArgKind::Type(inner) = arg.kind()
+                && let ty::Adt(adt, args) = inner.kind()
+                && paths::lookup(self.tcx, adt.did(), &EXTRACTORS, |path| path).is_some()
+            {
+                for loaded in args.types().flat_map(|ty| workspace_types(self.keys, ty)) {
+                    self.uses.insert(RawConfigUse {
+                        owner: loaded,
+                        output: false,
+                        config_crate: false,
+                    });
+                }
+            }
+        }
+    }
 }
 
 impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
+    fn visit_param(&mut self, param: &'tcx Param<'tcx>) {
+        if self.production
+            && let Some(typeck) = self.typeck.filter(|t| t.hir_owner == param.hir_id.owner)
+        {
+            self.extractor(typeck, param);
+        }
+        intravisit::walk_param(self, param);
+    }
+
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         if let Some(typeck) = self.typeck.filter(|t| t.hir_owner == expr.hir_id.owner) {
             if let ExprKind::Field(base, _) = expr.kind {

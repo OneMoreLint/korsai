@@ -28,13 +28,19 @@ impl UserService {
 ```
 
 A forwarder's body is one call to a workspace function. That call gets the
-function's own parameters (or `self` and its fields) unchanged, apart from
+function's own parameters (or `self`), or fields of them, unchanged, apart from
 `&`, `*`, `.clone()`, `.into()`, `.as_ref()`, `.as_str()`, `.as_deref()` and
-`.to_owned()`. Its result is returned as is, apart from `?`, `.await`, `Ok(..)`,
-`Some(..)`, `.into()` and `.map_err(path)`; `let x = call?; Ok(x)` counts too.
-Public means visible outside the defining module (`pub`, `pub(crate)`,
-`pub(super)`). Methods are grouped by their inherent impl's type, and free
-functions by their module. The forwarding targets are grouped by their type, by
+`.to_owned()`: `self.repo.get(req.id)` forwards. The call may go through a lock
+on its receiver: `.lock()`, `.read()` or `.write()` of a `Mutex` or `RwLock`
+(std, tokio, `parking_lot`/`lock_api`, `futures`, `async-lock`) followed by
+`.await`, `?`, `.unwrap()` or `.expect(..)`, as in
+`self.repo.lock().await.get(id).await`. Its result is returned as is, apart
+from `?`, `.await`, `Ok(..)`, `Some(..)`, `.into()` and `.map_err(path)`;
+`let x = call?; Ok(x)` counts too. Public means visible outside the defining
+module (`pub`, `pub(crate)`, `pub(super)`). Constructors (associated functions
+without `self` that return `Self`, `Result<Self, _>` or `Option<Self>`) build
+the layer and are left out of the count. Methods are grouped by their inherent
+impl's type, and free functions by their module. The forwarding targets are grouped by their type, by
 their trait (for calls through `dyn Trait` or a generic bound) or by their
 module.
 
@@ -80,8 +86,9 @@ korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
 - Newtypes that restrict an API: a tuple struct with one field
   (`struct ReadOnly(Repo)`) whose target type has more public functions than
   the newtype forwards to.
-- Layers with fewer than 3 public functions, private forwarders, `extern`/FFI
-  functions, macro-generated functions and generated files.
+- Layers with fewer than 3 public functions besides their constructors,
+  private forwarders, `extern`/FFI functions, macro-generated functions and
+  generated files.
 - Re-export modules (`pub use`): they define no functions.
 
 ## Known limitations
