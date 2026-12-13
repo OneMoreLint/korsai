@@ -90,7 +90,7 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
                 ExprKind::Match(_, arms, MatchSource::Normal) => {
                     let arm = arms
                         .iter()
-                        .find(|arm| errors::silent_err_arm(cx.tcx, arm).is_some())
+                        .find(|arm| errors::silent_err_arm(cx.tcx, arm))
                         .map_or(expr.span, |arm| arm.span);
                     (arm, arm)
                 }

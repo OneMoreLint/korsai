@@ -491,7 +491,7 @@ pub fn detect_expr<'tcx>(
                 return None;
             }
             arms.iter()
-                .any(|arm| silent_err_arm(tcx, arm).is_some())
+                .any(|arm| silent_err_arm(tcx, arm))
                 .then_some(err_ty)
         }
         ExprKind::If(cond, _, None) => {
@@ -1099,20 +1099,22 @@ fn is_variant_call(expr: &Expr<'_>, variant: &str) -> bool {
 /// deliberate.
 /// (`Err(_) => return None` is left alone: in a function returning `Option`, `None` already
 /// is the failure.)
-pub fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> Option<&'static str> {
+pub fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> bool {
     if arm.guard.is_some() || !is_variant_pat(arm.pat, "Err") {
-        return None;
+        return false;
     }
     let PatKind::TupleStruct(_, [only], _) = arm.pat.kind else {
-        return None;
+        return false;
     };
     if !pat_is_ignored(tcx, only, arm.body.span) || arm.body.span.from_expansion() {
-        return None;
+        return false;
     }
-    let text = tcx.sess.source_map().span_to_snippet(arm.body.span).ok()?;
+    let Ok(text) = tcx.sess.source_map().span_to_snippet(arm.body.span) else {
+        return false;
+    };
     let (code, comments) = split_comments(&text);
     if states_intent(&comments) {
-        return None;
+        return false;
     }
     let code = code.trim();
     let inner = code
@@ -1121,18 +1123,13 @@ pub fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> Option<&'static str> {
         .unwrap_or(code)
         .trim();
     if matches!(inner, "" | "()" | "{}" | "continue" | "continue;") {
-        return Some("Err(_) => {}");
+        return true;
     }
     let only_return =
         inner.starts_with("return") && !inner.trim_end_matches(';').contains([';', '!']);
-    let value = returned_value(arm.body).filter(|_| only_return)?;
-    if is_variant_call(value, "Ok") {
-        Some("Err(_) => return Ok(..)")
-    } else if is_default_call(value) {
-        Some("Err(_) => return Default::default()")
-    } else {
-        None
-    }
+    returned_value(arm.body)
+        .filter(|_| only_return)
+        .is_some_and(|value| is_variant_call(value, "Ok") || is_default_call(value))
 }
 
 /// The value of `return value` when it is the whole arm body.
