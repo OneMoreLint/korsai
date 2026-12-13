@@ -7,6 +7,14 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/OneMoreLint/korsai/releases/latest"><img src="https://img.shields.io/github/v/release/OneMoreLint/korsai" alt="Latest release"></a>
+  <a href="https://github.com/OneMoreLint/korsai/actions/workflows/ci.yml"><img src="https://github.com/OneMoreLint/korsai/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="#install--usage"><img src="https://img.shields.io/badge/prebuilt-macOS%20%7C%20Linux-2f81f7" alt="Prebuilt for macOS and Linux"></a>
+  <a href="#using-with-coding-agents"><img src="https://img.shields.io/badge/agent%20plugin-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity-8a63d2" alt="Agent plugin for Claude Code, Codex and Antigravity"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="MIT or Apache-2.0 license"></a>
+</p>
+
+<p align="center">
   <a href="#install--usage">Install &amp; Usage</a> &nbsp;·&nbsp;
   <a href="#why-korsai">Why korsai?</a> &nbsp;·&nbsp;
   <a href="#rules">Rules (20)</a> &nbsp;·&nbsp;
@@ -45,6 +53,8 @@ error[fake-implementation]: `stub_fake::send_email` ignores `to`, `subject`, `bo
 ---
 
 ## Install & Usage
+
+> Writing code with an AI agent? Install the [OneMoreLint agent plugin](#agent-plugin) and run `/onemorelint:setup`: it sets korsai up for you, and the agent then fixes what korsai finds after every change.
 
 ### 1. Standalone install (recommended — no nightly toolchain needed)
 
@@ -320,6 +330,26 @@ Rules come in two profiles, and both run by default. Findings of `slop` rules ar
 ## Using with coding agents
 
 `korsai` sits in an agent's verification loop next to `cargo test`. Agents that parse output should use `--format json`: every finding carries `evidence`, `fix`, `legit_if` and a `docs_url`, so the agent can fix the structure instead of guessing.
+
+### Agent plugin
+
+If agents write your code, install the [OneMoreLint agent plugin](https://github.com/OneMoreLint/agent-plugins) next to korsai. It works in Claude Code, Codex and Antigravity, and one install covers tsuka, korsai and kotachi:
+
+```bash
+# Claude Code
+claude plugin install onemorelint --marketplace OneMoreLint/agent-plugins
+# Codex
+codex plugin marketplace add OneMoreLint/agent-plugins && codex plugin add onemorelint@onemorelint
+# Antigravity
+agy plugin install https://github.com/OneMoreLint/agent-plugins
+```
+
+- `/onemorelint:setup` installs korsai with Homebrew, or with the installer when there is no Homebrew, and runs it once.
+- After the agent changes Rust code, the plugin's `lint` skill runs korsai, makes the change that each finding's `fix` names, and suppresses a finding only when its `legit_if` holds, with a reason. When it cannot tell, it asks you. It never moves findings into a baseline or turns rules off in `korsai.toml` unless you ask.
+
+In Codex and Antigravity, ask in plain words: "set up korsai", "lint this for slop".
+
+### Without the plugin
 
 Drop this into your `AGENTS.md` or `CLAUDE.md`:
 
