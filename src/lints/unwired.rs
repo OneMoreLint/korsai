@@ -423,3 +423,10 @@ fn item_display(program: &Program, id: ItemId) -> String {
     let item = program.item(id);
     format!("{}::{}", program.tree.display(item.owner), item.name)
 }
+
+/// Which items production reaches, by `ItemId` index: the liveness this rule judges dead
+/// code by, for rules that only report what production can run.
+pub fn reachable(program: &Program) -> Vec<bool> {
+    let refs = collect_refs(program);
+    liveness(program, &refs, false).1
+}

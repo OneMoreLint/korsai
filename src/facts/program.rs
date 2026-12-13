@@ -17,6 +17,8 @@ pub struct Program {
     pub traits: Vec<TraitInfo>,
     pub trait_impls: Vec<TraitImpl>,
     pub derive_used: HashSet<ItemId>,
+    pub detached_tasks: Vec<DetachedTask>,
+    pub stub_fns: Vec<StubFn>,
 }
 
 /// A bare crate-root `#![allow(dead_code)]` (no reason, not through `cfg_attr`).
@@ -195,6 +197,34 @@ pub enum Wrapper {
         stored: Vec<ItemId>,
         to_read: bool,
     },
+}
+
+/// A spawned task or thread with a fallible output whose handle is dropped.
+#[derive(Debug, Clone)]
+pub struct DetachedTask {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub holder: Option<ItemId>,
+    pub spawner: String,
+    pub output: String,
+    pub dropped: String,
+    pub runs: Option<String>,
+    pub option_failure: Option<u32>,
+}
+
+/// A function whose body is a constant "success" value while it ignores parameters.
+#[derive(Debug, Clone)]
+pub struct StubFn {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub item: ItemId,
+    pub returns: String,
+    pub unused: Vec<String>,
+    pub marker: Option<String>,
+    pub trait_impl: bool,
+    pub foreign_trait: bool,
 }
 
 impl Program {

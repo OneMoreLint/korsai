@@ -20,6 +20,8 @@ mod extract;
 mod files;
 mod keys;
 mod types;
+mod tasks;
+mod stubs;
 
 use std::fs;
 use std::path::{Path, PathBuf};

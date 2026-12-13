@@ -133,6 +133,10 @@ pub fn extract(
     facts.swallowed_errors = walker.swallowed_errors;
     facts.blocking_calls = walker.blocking_calls;
     facts.derive_used = derive_used.into_iter().collect();
+    if target.role == Role::Normal && !is_test_harness {
+        facts.detached_tasks = super::tasks::collect(tcx, &keys, ws_root);
+        facts.stub_fns = super::stubs::collect(tcx, &keys, ws_root);
+    }
     facts
 }
 

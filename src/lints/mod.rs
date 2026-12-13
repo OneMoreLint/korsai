@@ -10,6 +10,8 @@ mod shallow;
 mod tangles;
 mod traits;
 mod unwired;
+mod tasks;
+mod stubs;
 
 pub use crate::diagnostic::{Diagnostic, Lint, Location};
 use crate::facts::Program;
@@ -28,6 +30,8 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(traits::check(program));
     diagnostics.extend(unwired::check(program));
     diagnostics.extend(crate_allow::check(program));
+    diagnostics.extend(tasks::check(program));
+    diagnostics.extend(stubs::check(program));
     diagnostics.sort_by(|a, b| {
         a.lint
             .cmp(&b.lint)

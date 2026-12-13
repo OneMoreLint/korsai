@@ -157,6 +157,10 @@ pub struct CrateFacts {
     pub trait_impls: Vec<RawTraitImpl>,
     #[serde(default)]
     pub derive_used: Vec<CanonicalKey>,
+    #[serde(default)]
+    pub detached_tasks: Vec<RawDetachedTask>,
+    #[serde(default)]
+    pub stub_fns: Vec<RawStubFn>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -322,4 +326,45 @@ pub const CLOCK_CALLS: &[&str] = &[
 #[must_use]
 pub fn intern_clock_call(call: &str) -> Option<&'static str> {
     CLOCK_CALLS.iter().copied().find(|&known| known == call)
+}
+
+/// A spawned task or thread whose fallible output is lost: its handle is dropped.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawDetachedTask {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// The resolved spawner, `tokio::spawn` or `std::thread::spawn`.
+    pub spawner: String,
+    /// The task's output type, `Result<(), anyhow::Error>`.
+    pub output: String,
+    /// How the handle is lost: dropped at the end of its statement, discarded by `let _ =`,
+    /// bound to an unused `_name`, passed to `drop`, or detached by `.detach()`.
+    pub dropped: String,
+    /// What the task runs, when it is a call: `worker::Worker::run`.
+    pub runs: Option<String>,
+    /// Why an `Option` output counts as a failure (`?` on an `Option` in the task body).
+    pub option_failure: Option<u32>,
+}
+
+/// A function whose whole body is a constant "success" value while it ignores parameters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawStubFn {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub module: Vec<String>,
+    pub item: CanonicalKey,
+    /// The constant the body returns, as written (`Ok(())`, `Vec::new()`).
+    pub returns: String,
+    /// Parameters the body ignores, as written (`_input`, `request`).
+    pub unused: Vec<String>,
+    /// The comment line in or above the function that calls it a placeholder
+    /// (`In a real implementation, this would ...`).
+    pub marker: Option<String>,
+    /// Implements a method of a trait; `foreign_trait` when the trait is not the workspace's.
+    pub trait_impl: bool,
+    pub foreign_trait: bool,
 }
