@@ -25,6 +25,10 @@ All notable changes to `korsai` are documented here. The format follows
 - Fingerprints and the JSON shape are unchanged. The facts format is at version 4, so the first run after updating rebuilds the facts cache.
 - Release bundles carry only the linker tools rustc ships (`rust-lld`, `gcc-ld`, `rust-objcopy`, `wasm-component-ld`), not the LLVM tools installed next to them, which rustc never runs.
 
+### Fixed
+
+- A bench or test target with `harness = false` no longer fails with "korsai-driver wrote no valid facts": Cargo builds it in test mode, but rustc gets no `--test`, so its facts never matched the unit.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

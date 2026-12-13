@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::config::Configuration;
 use crate::wire::{
-    BUG_REPORT_URL, CrateFacts, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name,
+    BUG_REPORT_URL, CrateFacts, Role, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name,
 };
 
 /// rustc errors printed for a failed `cargo check`; a workspace missing a
@@ -553,7 +553,8 @@ fn read_unit_facts(unit: &Unit, facts_dir: &Path) -> Option<CrateFacts> {
     (facts.wire_version == WIRE_VERSION
         && facts.package == unit.package
         && facts.target_src == unit.target_src
-        && facts.is_test_harness == unit.test)
+        && (facts.role.is_some_and(|role| role != Role::Normal)
+            || facts.is_test_harness == unit.test))
         .then_some(facts)
 }
 

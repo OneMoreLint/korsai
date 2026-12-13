@@ -1532,6 +1532,12 @@ fn one_target_compiled_twice_uses_the_normal_and_target_build() {
 }
 
 #[test]
+fn bench_without_harness_has_facts() {
+    let root = workspace("bench_no_harness", None);
+    assert_eq!(keys(root), BTreeSet::new());
+}
+
+#[test]
 fn excluded_packages_need_not_compile() {
     let root = workspace("build_exclude", None);
     let mut configuration = Configuration {

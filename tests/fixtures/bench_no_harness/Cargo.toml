@@ -1,0 +1,10 @@
+[package]
+name = "bench_no_harness"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[[bench]]
+name = "decode"
+harness = false
