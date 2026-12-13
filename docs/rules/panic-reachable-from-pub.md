@@ -115,6 +115,15 @@ local bound to one by `let`, `if let Some(..)` or `let Some(..) else`. A
 range has a length when it is `..n`, `start..start + n` or `start..end`
 with `let end = start.checked_add(n)?`.
 
+`String::truncate` is not a panic when its length ends on a character
+boundary of the same string: the length of a prefix that `trim_end`,
+`trim_end_matches` or `trim_ascii_end` returned
+(`text.truncate(text.trim_end_matches('0').len())`, also through an
+immutable local), or the length of the string itself. The string must not
+change between that read and the call. A length read before an append
+(`let old = text.len(); text.push_str(..); text.truncate(old)`) is still
+reported, and so is the length of a `trim_start*` result.
+
 The same bounds apply to the length that a slice, an array or a `Vec` has at
 the index, `remove`, `swap_remove`, `insert`, `split_at`, `split_off` or
 `drain`. The rule knows that a value is below the length, or up to it, when:

@@ -307,3 +307,9 @@ pub fn prefix(out: &mut [f32], buf: &[f32]) {
         out.copy_from_slice(buf);
     }
 }
+
+pub fn trimmed(mut text: String) -> String {
+    let kept = text.trim_end_matches('0').trim_end_matches('.').len();
+    text.truncate(kept);
+    text
+}

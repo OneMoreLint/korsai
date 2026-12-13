@@ -284,3 +284,21 @@ pub fn other_start(values: &mut [f32], column: &[f32], at: usize, skip: usize) -
     values.get_mut(at..skip + 4)?.copy_from_slice(source);
     Some(())
 }
+
+pub fn trimmed_start(mut text: String) -> String {
+    let kept = text.trim_start_matches('0').len();
+    text.truncate(kept);
+    text
+}
+
+pub fn trimmed_other(mut text: String, other: &str) -> String {
+    text.truncate(other.trim_end().len());
+    text
+}
+
+pub fn replaced_after_trim(mut text: String, other: String) -> String {
+    let kept = text.trim_end().len();
+    text = other;
+    text.truncate(kept);
+    text
+}

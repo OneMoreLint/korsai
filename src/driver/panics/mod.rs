@@ -184,7 +184,7 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
     (
         "alloc::string::String::truncate",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::CharBoundary,
     ),
     (
         "alloc::string::String::drain",
@@ -217,6 +217,8 @@ enum Spared {
     NonZeroConstant,
     /// Called on a slice with a slice of the same length.
     SameLengthArray,
+    /// Called on a string with a length that ends on one of its character boundaries.
+    CharBoundary,
     /// Called with an index below the length that a search over the same receiver returned.
     SearchedBelow,
     /// Called with an index up to the length that a search over the same receiver returned.
@@ -299,6 +301,9 @@ pub fn panicking_call<'tcx>(
                     .is_some_and(|len| bounds.fixed_len(source) == Some(len))
                     || bounds.same_length(receiver, source)
             }),
+        Spared::CharBoundary => call_parts
+            .as_ref()
+            .is_some_and(|(bounds, receiver, len)| bounds.char_boundary(receiver, len)),
         Spared::SearchedBelow => fits(Bound::Below),
         Spared::SearchedUpTo => fits(Bound::UpTo),
     };

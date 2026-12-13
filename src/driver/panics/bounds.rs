@@ -83,6 +83,16 @@ const OK_OR: &[&str] = &[
 /// The sums that return `None` on overflow instead of a wrong value.
 const CHECKED_ADD: &[&str] = &["core::num::checked_add"];
 
+/// The lengths of a string in bytes.
+const STRING_LENS: &[&str] = &["core::str::len", "alloc::string::String::len"];
+
+/// The methods that return a prefix of a string, which ends on a character boundary.
+const END_TRIMS: &[&str] = &[
+    "core::str::trim_end",
+    "core::str::trim_end_matches",
+    "core::str::trim_ascii_end",
+];
+
 /// `small < large` when `strict`, else `small <= large`, between unsigned integers.
 struct Order<'tcx> {
     small: &'tcx Expr<'tcx>,
@@ -472,6 +482,42 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 self.fixed(first) && self.fixed(second) && self.same_value(first, second)
             }
         }
+    }
+
+    /// `len` ends on a character boundary of the string `receiver` at `at`: it is the length
+    /// of the receiver, or of a prefix that trimming the end of the receiver returned, and the
+    /// receiver has not changed since that read.
+    pub fn char_boundary(&self, receiver: &Expr<'_>, len: &'tcx Expr<'tcx>) -> bool {
+        if let ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) = len.kind
+            && let Res::Local(local) = path.res
+            && let Some(init) = immutable_let_init(self.tcx, local)
+        {
+            return self.char_boundary(receiver, init);
+        }
+        let ExprKind::MethodCall(_, mut text, [], _) = len.kind else {
+            return false;
+        };
+        if !self.calls(len, STRING_LENS) {
+            return false;
+        }
+        while let ExprKind::MethodCall(_, inner, ..) = text.kind
+            && self.calls(text, END_TRIMS)
+        {
+            text = inner;
+        }
+        let Some(place) = Place::of(text) else {
+            return false;
+        };
+        Place::of(receiver).as_ref() == Some(&place)
+            && stable_between(self.tcx, self.typeck, &place, text, self.at)
+    }
+
+    /// `call` is a method call to one of `paths`.
+    fn calls(&self, call: &Expr<'_>, paths: &[&str]) -> bool {
+        self.typeck
+            .type_dependent_def_id(call.hir_id)
+            .and_then(|def_id| paths::lookup(self.tcx, def_id, paths, |path| path))
+            .is_some()
     }
 
     /// How long the slice that `expr` evaluates to is.
