@@ -95,7 +95,10 @@ pub fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<Str
     };
     let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
     let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(ws_root, &abs));
-    let line = u32::try_from(loc.line).unwrap_or(u32::MAX).max(1);
-    let column = u32::try_from(loc.col_display + 1).unwrap_or(u32::MAX);
-    (file, line, column)
+    (file, one_based(loc.line), one_based(loc.col_display + 1))
+}
+
+/// A 1-based source position as `u32`, saturating and never 0.
+pub fn one_based(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX).max(1)
 }

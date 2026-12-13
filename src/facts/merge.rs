@@ -699,18 +699,21 @@ fn merge_errors_and_blocking(
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for raw in &krate.swallowed_errors {
-            let Some(&file_id) = file_ids.get(&raw.file) else {
+            let Some((file_id, holder)) = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            ) else {
                 continue;
             };
-            let module = ensure_module(&mut program.tree, package, &raw.module);
-            let holder = raw
-                .holder
-                .as_ref()
-                .and_then(|key| key_to_id.get(key).copied());
-            let is_test = raw.in_test
-                || program.tree.is_test(module)
-                || holder.is_some_and(|h| program.item(h).is_test());
-            if !is_test && seen_errors.insert((file_id, raw.line, holder, raw.kind.clone())) {
+            if raw.in_test {
+                continue;
+            }
+            if seen_errors.insert((file_id, raw.line, holder, raw.kind.clone())) {
                 program.swallowed_errors.push(SwallowedError {
                     file: file_id,
                     line: raw.line,
@@ -721,19 +724,21 @@ fn merge_errors_and_blocking(
             }
         }
         for raw in &krate.blocking_calls {
-            let Some(&file_id) = file_ids.get(&raw.file) else {
+            let Some((file_id, holder)) = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            ) else {
                 continue;
             };
-            let module = ensure_module(&mut program.tree, package, &raw.module);
-            let holder = raw
-                .holder
-                .as_ref()
-                .and_then(|key| key_to_id.get(key).copied());
-            let is_test = raw.in_test
-                || program.tree.is_test(module)
-                || holder.is_some_and(|h| program.item(h).is_test());
-            if !is_test
-                && seen_blocking.insert((file_id, raw.line, holder, raw.call.clone(), raw.in_async))
+            if raw.in_test {
+                continue;
+            }
+            if seen_blocking.insert((file_id, raw.line, holder, raw.call.clone(), raw.in_async))
             {
                 program.blocking_calls.push(BlockingCall {
                     file: file_id,
@@ -1063,9 +1068,6 @@ fn merge_swallows(
     let mut seen_swallows: HashSet<(FileId, u32, u32)> = HashSet::new();
     let mut seen_erasures: HashSet<(FileId, u32, u32)> = HashSet::new();
     for krate in crates {
-        if krate.role.unwrap_or(Role::Normal) != Role::Normal || krate.is_test_harness {
-            continue;
-        }
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);

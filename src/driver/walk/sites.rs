@@ -6,7 +6,7 @@ use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::RawFile;
 
-use crate::files::{file_name_to_path, file_stats, relative_path, span_file_path, span_location};
+use crate::files::{file_name_to_path, file_stats, one_based, relative_path, span_file_path, span_location};
 
 /// A place in the workspace: a path relative to the workspace root, a 1-based line and a
 /// 1-based character column.
@@ -106,6 +106,3 @@ fn is_include(span: Span) -> bool {
     )
 }
 
-fn one_based(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX).max(1)
-}

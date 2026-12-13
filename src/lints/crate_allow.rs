@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use super::report::counted;
+use super::report::{counted, item_display};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{CrateAllow, Program};
+use crate::facts::{CrateAllow, ItemId, Program};
 
 const SHOWN: usize = 10;
 
@@ -17,11 +17,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let Some(allow) = item.crate_allow.as_ref().filter(|_| hidden_items[index]) else {
             continue;
         };
-        hidden.entry(allow).or_default().push(format!(
-            "{}::{}",
-            program.tree.display(item.owner),
-            item.name
-        ));
+        hidden.entry(allow).or_default().push(item_display(program, ItemId::new(index)));
     }
 
     let mut diagnostics = Vec::new();
