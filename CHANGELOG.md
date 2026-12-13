@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `accessor-beside-pub-field` reports only pure getters: a method that takes `&self`, writes nothing and hands out exactly one field. Builders, setters and methods that read several fields are no longer reported.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added

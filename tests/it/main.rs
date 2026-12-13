@@ -2388,7 +2388,6 @@ fn accessor_beside_pub_field() {
                 "accessor-beside-pub-field fx::q::Q::bits",
                 "accessor-beside-pub-field fx::q::Q::items",
                 "accessor-beside-pub-field fx::q::Q::name",
-                "accessor-beside-pub-field fx::q::Q::set_bits",
             ],
         ),
     ]);

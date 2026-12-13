@@ -119,13 +119,22 @@ fn diagnostic(
     }
 }
 
-/// Accessors that hand out a field which reaches at least as far as the accessor itself.
+/// Pure getters that hand out a field which reaches at least as far as the getter itself.
 fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (&accessor_id, wrapper) in &program.wrappers {
-        let Wrapper::Accessor { lent, copied, .. } = wrapper else {
+        let Wrapper::Accessor {
+            lent,
+            copied,
+            to_read: true,
+            ..
+        } = wrapper
+        else {
             continue;
         };
+        if lent.len() + copied.len() != 1 {
+            continue;
+        }
         let accessor = program.item(accessor_id);
         if !handwritten(program, accessor) {
             continue;

@@ -6,9 +6,9 @@ On by default; `--profile slop` leaves it out.
 
 ## What it catches
 
-An inherent method that only hands out a field of `self` (a getter that
-returns it, a copy or a borrow of it, or a setter that stores into it) while
-the field itself is visible at least as far as the method:
+A pure getter: an inherent method that takes `&self`, only hands out one
+field of `self` (returned, copied, `.clone()`d or borrowed), and writes
+nothing, while the field itself is visible at least as far as the method:
 
 ```rust
 pub struct Q {
@@ -76,5 +76,8 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 - Only accessors of the type's own fields count. A method that reads a field
   of a field (`self.inner.count`), or a field reached through `Deref`, is not
   an accessor here.
+- Builders (`with_*`, consuming `self`), setters (`&mut self`), getters that
+  take `self` by value, and methods that read more than one field are not
+  pure getters and are not reported.
 - An accessor that computes (`self.len == 0`, `self.bits + 0`) is not an
   accessor here.

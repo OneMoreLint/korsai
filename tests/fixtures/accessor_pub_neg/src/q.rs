@@ -35,3 +35,24 @@ impl Deref for Q {
         &self.inner
     }
 }
+
+pub struct Open {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Open {
+    pub fn with_x(mut self, x: f32) -> Open {
+        self.x = x;
+        self
+    }
+
+    pub fn set_y(&mut self, y: f32) {
+        self.y = y;
+    }
+
+    pub fn coords(&self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
+}
