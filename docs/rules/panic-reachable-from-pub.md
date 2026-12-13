@@ -35,12 +35,16 @@ A panic is one of these:
 An index that a search over the same receiver returned is not a panic when
 the search bounds it:
 
-- `Ok` of `binary_search` and `Some` of `iter().position` are below the
-  length, so indexing, `remove`, `swap_remove`, `insert`, `split_at` and
+- `Ok` of `binary_search` and `Some` of `iter().position` or
+  `iter().rposition` are below the length, so indexing, `remove`, `swap_remove`, `insert`, `split_at` and
   `split_off` with them do not panic;
-- `partition_point`, `Err` of `binary_search` and `len - len % n` are up to
-  the length, so only `insert`, `split_at` and `split_off` with them do not
-  panic.
+- `partition_point`, `Err` of `binary_search`, `len - len % n`, the `count()` of
+  `iter()` after `take_while`, `skip_while`, `take`, `skip`, `filter` or
+  `step_by` (any of them, which can only drop items), and
+  `iter().rposition(..).map_or(v.len(), |i| i + 1)` (the default is the length
+  of the searched place, the closure returns its argument or the argument plus
+  one) are up to the length, so only `insert`, `split_at` and `split_off` with
+  them do not panic. `chain`, `map` and other adapters are not followed.
 
 The index is an immutable local that `let`, `if let`, `let else` or a
 `match` arm binds to the search, or the search itself. A `match` on a tuple
@@ -52,7 +56,9 @@ Result<usize, usize> { self.items.binary_search(&key) }`); the receiver is
 then the argument that the call passes for that parameter. The rule follows
 one such function, not a chain of them, and not a trait method. Between the search
 and the call, no code can use the receiver other than through a shared
-borrow, and the call is in the same loop or closure as the search.
+borrow, and the call is in the same loop or closure as the search. A call of
+`get_mut`, `iter_mut`, `front_mut`, `back_mut` or `swap` on a `VecDeque` keeps
+its length, as the methods of a slice do.
 
 Reading the first element of a slice or a `Vec` (`v[0]`, `&v[1..]`, `&v[..1]`)
 is not a panic after a check that the same receiver is not empty:

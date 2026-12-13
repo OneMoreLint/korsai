@@ -31,6 +31,15 @@ const LENS: &[&str] = &[
     "alloc::collections::VecDeque::len",
 ];
 
+/// The methods of a `VecDeque` that borrow it mutably and keep the number of its elements.
+const KEEPS_LENGTH: &[&str] = &[
+    "alloc::collections::VecDeque::get_mut",
+    "alloc::collections::VecDeque::iter_mut",
+    "alloc::collections::VecDeque::front_mut",
+    "alloc::collections::VecDeque::back_mut",
+    "alloc::collections::VecDeque::swap",
+];
+
 /// A local variable and the fields read from it, such as `self.items`.
 #[derive(PartialEq, Eq)]
 pub struct Place {
@@ -376,15 +385,16 @@ fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr
                 matches!(
                     first_input(tcx, def_id).map(Ty::kind),
                     Some(ty::Ref(_, _, Mutability::Not))
-                ) || tcx.inherent_impl_of_assoc(def_id).is_some_and(|block| {
-                    matches!(
-                        tcx.type_of(block)
-                            .instantiate_identity()
-                            .skip_normalization()
-                            .kind(),
-                        ty::Slice(_) | ty::Array(..)
-                    )
-                })
+                ) || paths::lookup(tcx, def_id, KEEPS_LENGTH, |path| path).is_some()
+                    || tcx.inherent_impl_of_assoc(def_id).is_some_and(|block| {
+                        matches!(
+                            tcx.type_of(block)
+                                .instantiate_identity()
+                                .skip_normalization()
+                                .kind(),
+                            ty::Slice(_) | ty::Array(..)
+                        )
+                    })
             }),
         Node::Expr(Expr {
             kind: ExprKind::Index(base, ..),

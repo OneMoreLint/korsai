@@ -446,3 +446,55 @@ pub fn header_shifted(bytes: &[u8]) -> Option<usize> {
     let (_, rest) = size.split_at(11);
     Some(rest.len())
 }
+
+pub fn map_or_other_default(mut grouped: Vec<u8>, other: &[u8], item: u8) -> Vec<u8> {
+    let end = grouped
+        .iter()
+        .rposition(|present| *present == item)
+        .map_or(other.len(), |index| index + 1);
+    grouped.insert(end, item);
+    grouped
+}
+
+pub fn map_or_two_past(mut grouped: Vec<u8>, item: u8) -> Vec<u8> {
+    let end = grouped
+        .iter()
+        .rposition(|present| *present == item)
+        .map_or(grouped.len(), |index| index + 2);
+    grouped.insert(end, item);
+    grouped
+}
+
+pub fn map_or_scaled(mut grouped: Vec<u8>, item: u8) -> Vec<u8> {
+    let end = grouped
+        .iter()
+        .position(|present| *present == item)
+        .map_or(grouped.len(), |index| index * 2);
+    grouped.insert(end, item);
+    grouped
+}
+
+pub fn counted_chain(mut jobs: Vec<u8>, other: &[u8]) -> Vec<u8> {
+    let at = jobs.iter().chain(other).count();
+    jobs.insert(at, 1);
+    jobs
+}
+
+pub fn counted_other(mut jobs: Vec<u8>, other: &[u8]) -> Vec<u8> {
+    let at = other.iter().take_while(|job| **job == 0).count();
+    jobs.insert(at, 1);
+    jobs
+}
+
+pub fn counted_then_cleared(mut jobs: Vec<u8>) -> Vec<u8> {
+    let at = jobs.iter().take_while(|job| **job == 0).count();
+    jobs.clear();
+    jobs.insert(at, 1);
+    jobs
+}
+
+pub fn ready_after_pop(slots: &mut std::collections::VecDeque<u64>, tick: u64) {
+    let at = slots.partition_point(|slot| *slot < tick);
+    slots.pop_front();
+    slots.insert(at, tick);
+}

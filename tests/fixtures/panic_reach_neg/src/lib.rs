@@ -391,3 +391,32 @@ pub fn header_sizes(bytes: &[u8]) -> Option<(usize, usize)> {
     let (width, height) = size.split_at(4);
     Some((kind.len() + width.len(), height.len()))
 }
+
+pub fn grouped_pairs(mut grouped: Vec<(u8, u8)>, item: (u8, u8)) -> Vec<(u8, u8)> {
+    let end = grouped
+        .iter()
+        .rposition(|present| present.0 == item.0)
+        .map_or(grouped.len(), |index| index + 1);
+    grouped.insert(end, item);
+    grouped
+}
+
+pub fn after_leading(mut jobs: Vec<u8>) -> Vec<u8> {
+    let at = jobs.iter().take_while(|job| **job == 0).count();
+    jobs.insert(at, 1);
+    jobs
+}
+
+pub fn after_skipped(mut jobs: Vec<u8>) -> Vec<u8> {
+    let at = jobs.iter().skip(1).filter(|job| **job > 0).count();
+    jobs.insert(at, 1);
+    jobs
+}
+
+pub fn ready(slots: &mut std::collections::VecDeque<u64>, tick: u64) {
+    let at = slots.partition_point(|slot| *slot < tick);
+    match slots.get_mut(at) {
+        Some(slot) if *slot == tick => *slot = 0,
+        _ => slots.insert(at, tick),
+    }
+}

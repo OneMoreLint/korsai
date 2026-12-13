@@ -544,6 +544,110 @@ const ITERS: &[&str] = &[
     "alloc::collections::VecDeque::iter_mut",
 ];
 
+/// The iterator methods whose items are some of the items of the receiver and no others.
+const SHRINKING_ADAPTERS: &[&str] = &[
+    "core::iter::Iterator::take_while",
+    "core::iter::Iterator::skip_while",
+    "core::iter::Iterator::take",
+    "core::iter::Iterator::skip",
+    "core::iter::Iterator::filter",
+    "core::iter::Iterator::step_by",
+];
+
+/// The search that `map_or` or `count` makes of another search or of an iterator.
+fn combinator_search<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    def_id: DefId,
+    expr: &'tcx Expr<'tcx>,
+    hops: usize,
+) -> Option<Search<'tcx>> {
+    mapped_search(tcx, typeck, def_id, expr, hops)
+        .or_else(|| counted_search(tcx, typeck, def_id, expr))
+}
+
+/// The search that `receiver.map_or(default, mapper)` makes of a position, when `default` is
+/// the length of the searched place and `mapper` returns the position or the next one: the
+/// index is up to the length.
+fn mapped_search<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    def_id: DefId,
+    expr: &'tcx Expr<'tcx>,
+    hops: usize,
+) -> Option<Search<'tcx>> {
+    paths::lookup(tcx, def_id, &["core::option::Option::map_or"], |path| path)?;
+    let ExprKind::MethodCall(_, receiver, [default, mapper], _) = expr.kind else {
+        return None;
+    };
+    let search = search_of(tcx, typeck, receiver, hops)?;
+    let Found::Option(Bound::Below) = search.found else {
+        return None;
+    };
+    if length_of(tcx, typeck, default)? != search.place || !returns_item_or_next(tcx, mapper) {
+        return None;
+    }
+    Some(Search {
+        found: Found::Index(Bound::UpTo),
+        ..search
+    })
+}
+
+/// The search that `iter().count()` makes of a place, also after adapters that only drop
+/// items: the count is up to the length.
+fn counted_search<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    def_id: DefId,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<Search<'tcx>> {
+    paths::lookup(tcx, def_id, &["core::iter::Iterator::count"], |path| path)?;
+    let ExprKind::MethodCall(_, mut items, [], _) = expr.kind else {
+        return None;
+    };
+    while let ExprKind::MethodCall(_, inner, _, _) = items.kind
+        && let Some(adapter) = typeck.type_dependent_def_id(items.hir_id)
+        && paths::lookup(tcx, adapter, SHRINKING_ADAPTERS, |path| path).is_some()
+    {
+        items = inner;
+    }
+    let ExprKind::MethodCall(_, searched, _, _) = items.kind else {
+        return None;
+    };
+    let iter = typeck.type_dependent_def_id(items.hir_id)?;
+    paths::lookup(tcx, iter, ITERS, |path| path)?;
+    Some(Search {
+        expr,
+        place: Place::of(searched)?,
+        found: Found::Index(Bound::UpTo),
+    })
+}
+
+/// `mapper` is a closure that returns its argument, or the argument plus the literal `1`.
+fn returns_item_or_next(tcx: TyCtxt<'_>, mapper: &Expr<'_>) -> bool {
+    let ExprKind::Closure(closure) = mapper.kind else {
+        return false;
+    };
+    let body = tcx.hir_body(closure.body);
+    let [param] = body.params else {
+        return false;
+    };
+    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), item, _, None) = param.pat.kind
+    else {
+        return false;
+    };
+    let is_item = |expr: &Expr<'_>| {
+        matches!(expr.kind, ExprKind::Path(QPath::Resolved(None, path))
+            if path.res == Res::Local(item))
+    };
+    match body.value.kind {
+        ExprKind::Binary(op, left, right) => {
+            op.node == BinOpKind::Add && is_item(left) && int_literal(right) == Some(1)
+        }
+        _ => is_item(body.value),
+    }
+}
+
 /// A search, the place it searched and what it returns.
 struct Search<'tcx> {
     expr: &'tcx Expr<'tcx>,
@@ -827,6 +931,9 @@ fn search_of<'tcx>(
         }
         ExprKind::MethodCall(_, receiver, _, _) => {
             let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
+            if let Some(search) = combinator_search(tcx, typeck, def_id, expr, hops) {
+                return Some(search);
+            }
             if paths::lookup(
                 tcx,
                 def_id,
@@ -845,9 +952,15 @@ fn search_of<'tcx>(
                 search.found = Found::Result(bound, None);
                 return Some(search);
             }
-            if paths::lookup(tcx, def_id, &["core::iter::Iterator::position"], |path| {
-                path
-            })
+            if paths::lookup(
+                tcx,
+                def_id,
+                &[
+                    "core::iter::Iterator::position",
+                    "core::iter::Iterator::rposition",
+                ],
+                |path| path,
+            )
             .is_some()
             {
                 let ExprKind::MethodCall(_, searched, _, _) = receiver.kind else {
