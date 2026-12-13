@@ -265,6 +265,9 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
     for raw in &mut krate.layer_types {
         key(&mut raw.key);
     }
+    for raw in &mut krate.conversions {
+        key(&mut raw.target);
+    }
     for raw in &mut krate.body_hashes {
         key(&mut raw.item);
     }
@@ -1410,7 +1413,12 @@ fn merge_config_and_layers(
                 .entry(raw.key.clone())
                 .or_insert_with(|| raw.clone());
         }
+        program
+            .conversions
+            .extend(krate.conversions.iter().cloned());
     }
+    program.conversions.sort();
+    program.conversions.dedup();
     program.config_fields = fields.into_values().collect();
     program.layer_fns = layer_fns.into_values().collect();
     program.public_layer_fns = program

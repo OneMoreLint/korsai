@@ -2322,6 +2322,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
         "test_only_api_pos",
         "dependency_for_one_item_pos",
         "dup_body_pos",
+        "forwarding_wrapper_pos",
     ]
     .map(|fixture| workspace(fixture, None))
     .into_iter()
@@ -2357,7 +2358,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             );
         }
     }
-    assert_eq!(rules.len(), 26, "{rules:?}");
+    assert_eq!(rules.len(), 27, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -2402,6 +2403,31 @@ fn impl_away_from_type() {
             "impl_away_evade",
             None,
             &["impl-away-from-type fx::consumer::deeper::impl State"],
+        ),
+    ]);
+}
+
+#[test]
+fn forwarding_wrapper() {
+    // A newtype over a workspace type that forwards its whole API is this rule's finding, not
+    // also `pass-through-layer`'s. A check in a constructor, `TryFrom` in another crate, a
+    // method of its own beyond a trivial step, no forwarder or no construction seen keeps a
+    // newtype out; a trivial method of its own does not.
+    check(&[
+        case(
+            "forwarding_wrapper_pos",
+            None,
+            &[
+                "forwarding-wrapper fx::ids::Ids",
+                "forwarding-wrapper fx::ids::Name",
+                "forwarding-wrapper fx::repo::Store",
+            ],
+        ),
+        case("forwarding_wrapper_neg", None, &[]),
+        case(
+            "forwarding_wrapper_evade",
+            None,
+            &["forwarding-wrapper fx::Ids"],
         ),
     ]);
 }

@@ -27,7 +27,7 @@ Rule selection:
                  impl-away-from-type, accessor-beside-pub-field,
                  synonym-function, shim-reexport, pub-without-workspace-user,
                  dependency-for-one-item, bool-literal-argument,
-                 tuple-return-indexed
+                 tuple-return-indexed, forwarding-wrapper
 
   korsai.toml at the workspace root sets the same choices; flags override it.
 

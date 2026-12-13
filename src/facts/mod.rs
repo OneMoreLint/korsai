@@ -12,9 +12,9 @@ pub use crate::wire::TargetKind;
 pub use load::Located;
 pub use program::{
     BlockingCall, BodyHash, BoolArg, BoolArgVia, Callee, ClockUse, CrateAllow, DetachedTask,
-    ErrorTextMatch, File, FileId, Gate, Item, ItemId, ItemKind, LogSwallow, Program, Reexport,
-    ReexportKind, Reference, SourceErasure, StubFn, SwallowedError, TupleIndex, Visibility,
-    Wrapper,
+    ErrorTextMatch, File, FileId, Forwarder, Gate, Item, ItemId, ItemKind, LogSwallow, Program,
+    Reexport, ReexportKind, Reference, SourceErasure, StubFn, SwallowedError, TupleIndex,
+    Visibility, Wrapper,
 };
 pub use tree::{NodeId, NodeKind, Tree};
 

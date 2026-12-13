@@ -94,6 +94,9 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 - Newtypes that restrict an API: a tuple struct with one field
   (`struct ReadOnly(Repo)`) whose target type has more public functions than
   the newtype forwards to.
+- Newtypes that [`forwarding-wrapper`](forwarding-wrapper.md) reports: a
+  one-field tuple struct that forwards to its field and holds no invariant
+  gets that finding instead of this one.
 - Layers with fewer than 3 public functions besides their constructors,
   private forwarders, `extern`/FFI functions, macro-generated functions and
   generated files.

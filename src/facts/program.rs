@@ -6,7 +6,8 @@ pub use crate::wire::{
     WireItemKind as ItemKind, WireVis as Visibility,
 };
 use crate::wire::{
-    CanonicalKey, RawConfigField, RawConfigUse, RawLayerFn, RawLayerType, TargetKind, WireLayer,
+    CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
+    TargetKind, WireLayer,
 };
 
 #[derive(Debug, Default)]
@@ -46,6 +47,8 @@ pub struct Program {
     /// Production inherent methods and free functions, by item key.
     pub layer_fns: Vec<RawLayerFn>,
     pub layer_types: HashMap<CanonicalKey, RawLayerType>,
+    /// Production impls of `From`, `TryFrom` and `FromStr` for workspace types.
+    pub conversions: Vec<RawConversion>,
     /// The tree node of every module layer.
     pub layer_modules: HashMap<WireLayer, NodeId>,
     /// Layer functions exported by a publishable library.

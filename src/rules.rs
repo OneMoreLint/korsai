@@ -190,6 +190,9 @@ rules! {
     TupleReturnIndexed => "tuple-return-indexed", Architecture, STATE,
         "Workspace functions that return a tuple whose fields production calls read by position (`.0`, `.1`).",
         "return a struct whose fields name the parts of the tuple";
+    ForwardingWrapper => "forwarding-wrapper", Architecture, HOLLOW,
+        "One-field tuple structs whose methods forward to the field and that every constructor builds without a check.",
+        "use the field's type directly and delete the wrapper, or give it an invariant: a private field and a constructor that rejects bad input";
 }
 
 impl Lint {

@@ -1,5 +1,6 @@
-//! Facts for `pass-through-layer`: every production inherent method and free function, its
-//! visibility, and the workspace function its body only forwards to.
+//! Facts for `pass-through-layer` and `forwarding-wrapper`: every production inherent method
+//! and free function, its visibility, the workspace function its body only forwards to and
+//! whether it checks its input; and the conversion impls that build workspace types.
 //!
 //! The forwarder facts of `body.rs` stop at `async fn`, `?` and `.await`; the service and
 //! repository layers this rule looks for are mostly written that way, so this module reads
@@ -14,12 +15,15 @@ use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     self as hir, Body, ClosureKind, CoroutineDesugaring, CoroutineKind, Expr, ExprKind, ItemKind,
-    PatKind, StmtKind, UnOp,
+    MatchSource, PatKind, StmtKind, UnOp,
 };
+use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, GenericArgKind, TyCtxt, TypeckResults};
-use rustc_span::Span;
+use rustc_span::{Span, sym};
 
-use korsai::wire::{CanonicalKey, CrateFacts, RawLayerFn, RawLayerType, WireLayer};
+use korsai::wire::{
+    CanonicalKey, ConversionTrait, CrateFacts, RawConversion, RawLayerFn, RawLayerType, WireLayer,
+};
 
 use crate::access::{peel_try_or_await, single_name};
 use crate::errors;
@@ -77,20 +81,130 @@ pub fn extract<'tcx>(
             .filter(|&callee| callee != owner.to_def_id())
             .and_then(|callee| Some((keys.key_for_def(callee)?, target_layer(tcx, keys, callee)?)))
             .filter(|(_, target)| *target != layer);
+        let constructor = adt.is_some_and(|adt| is_constructor(tcx, owner, adt));
         facts.layer_fns.push(RawLayerFn {
             item,
             layer,
             visible: visible(tcx, owner),
             exported: tcx.effective_visibilities(()).is_reachable(owner),
-            constructor: adt.is_some_and(|adt| is_constructor(tcx, owner, adt)),
+            constructor,
             target,
             file,
             line,
             column,
             sig_types: sig_types(tcx, keys, owner),
+            validates: checks_input(tcx, owner) || (constructor && is_fallible(tcx, owner)),
         });
     }
     facts.layer_types = types.into_values().collect();
+    facts.conversions = conversions(tcx, keys);
+}
+
+/// Impls of `From`, `TryFrom` and `FromStr` for workspace types.
+fn conversions(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>) -> Vec<RawConversion> {
+    let mut found = Vec::new();
+    for item_id in tcx.hir_crate_items(()).free_items() {
+        let impl_did = item_id.owner_id.def_id;
+        if !matches!(tcx.def_kind(impl_did), DefKind::Impl { of_trait: true }) {
+            continue;
+        }
+        let Some(trait_ref) = tcx.impl_opt_trait_ref(impl_did.to_def_id()) else {
+            continue;
+        };
+        let trait_did = trait_ref.instantiate_identity().skip_normalization().def_id;
+        let via = if tcx.is_diagnostic_item(sym::From, trait_did) {
+            ConversionTrait::From
+        } else if tcx.is_diagnostic_item(sym::TryFrom, trait_did) {
+            ConversionTrait::TryFrom
+        } else if tcx.crate_name(trait_did.krate) == sym::core
+            && tcx.item_name(trait_did).as_str() == "FromStr"
+        {
+            ConversionTrait::FromStr
+        } else {
+            continue;
+        };
+        let Some(adt) = impl_adt(tcx, impl_did.to_def_id()) else {
+            continue;
+        };
+        if !keys.is_workspace_def(adt) {
+            continue;
+        }
+        let Some(target) = keys.key_for_def(adt) else {
+            continue;
+        };
+        let validates = tcx
+            .associated_item_def_ids(impl_did)
+            .iter()
+            .filter_map(|did| did.as_local())
+            .filter(|&did| tcx.def_kind(did) == DefKind::AssocFn)
+            .any(|did| checks_input(tcx, did));
+        found.push(RawConversion {
+            target,
+            via,
+            validates,
+        });
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Whether the body branches or builds a `None` or an `Err`. `?`, `.await` and `for` loops
+/// pass values on rather than check them.
+fn checks_input(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
+    let mut finder = InputCheck {
+        tcx,
+        typeck: tcx.typeck(owner),
+        found: false,
+    };
+    finder.visit_body(tcx.hir_body_owned_by(owner));
+    finder.found
+}
+
+struct InputCheck<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+    found: bool,
+}
+
+impl<'tcx> Visitor<'tcx> for InputCheck<'tcx> {
+    type NestedFilter = nested_filter::OnlyBodies;
+
+    fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
+        self.tcx
+    }
+
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.found {
+            return;
+        }
+        self.found = match expr.kind {
+            ExprKind::If(..)
+            | ExprKind::Match(_, _, MatchSource::Normal | MatchSource::Postfix) => true,
+            ExprKind::Path(ref qpath) => match self.typeck.qpath_res(qpath, expr.hir_id) {
+                Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) => {
+                    let variant = self.tcx.parent(ctor);
+                    self.tcx.is_lang_item(variant, LangItem::OptionNone)
+                        || self.tcx.is_lang_item(variant, LangItem::ResultErr)
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        intravisit::walk_expr(self, expr);
+    }
+}
+
+/// Whether the function returns `Option` or `Result`.
+fn is_fallible(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
+    let output = tcx
+        .fn_sig(owner)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder()
+        .output();
+    matches!(output.kind(), ty::Adt(def, _)
+        if tcx.is_diagnostic_item(sym::Result, def.did()) || tcx.is_diagnostic_item(sym::Option, def.did()))
 }
 
 /// The workspace types, aliases and traits that the signature names: the ADTs of the

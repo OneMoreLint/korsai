@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 12;
+pub const WIRE_VERSION: u32 = 13;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -261,6 +261,8 @@ pub struct CrateFacts {
     pub layer_fns: Vec<RawLayerFn>,
     #[serde(default)]
     pub layer_types: Vec<RawLayerType>,
+    #[serde(default)]
+    pub conversions: Vec<RawConversion>,
     #[serde(default)]
     pub reexports: Vec<RawReexport>,
     #[serde(default)]
@@ -774,6 +776,7 @@ pub enum WireLayer {
 }
 
 /// A production inherent method or free function with a body.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawLayerFn {
     pub item: CanonicalKey,
@@ -793,6 +796,10 @@ pub struct RawLayerFn {
     /// parameters, return type, generic arguments and bounds.
     #[serde(default)]
     pub sig_types: Vec<CanonicalKey>,
+    /// The body checks its input: it branches, builds a `None` or an `Err`, or, for a
+    /// constructor, returns `Option` or `Result` of `Self`.
+    #[serde(default)]
+    pub validates: bool,
 }
 
 /// A workspace struct or enum that holds inherent functions, as a `pass-through-layer` candidate.
@@ -806,6 +813,22 @@ pub struct RawLayerType {
     pub newtype: bool,
     /// Implements `Deref` or `DerefMut`.
     pub deref: bool,
+}
+
+/// A production impl of a std conversion trait for a workspace struct, enum or union.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RawConversion {
+    pub target: CanonicalKey,
+    pub via: ConversionTrait,
+    /// The conversion function checks its input, as in [`RawLayerFn::validates`].
+    pub validates: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ConversionTrait {
+    From,
+    TryFrom,
+    FromStr,
 }
 
 /// The fingerprint of a production function's signature and body (`duplicate-body`).

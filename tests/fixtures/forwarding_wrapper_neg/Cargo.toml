@@ -1,0 +1,3 @@
+[workspace]
+members = ["app", "crates/ids"]
+resolver = "3"
