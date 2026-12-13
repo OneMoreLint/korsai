@@ -2,9 +2,12 @@ use rustc_attr_ir::lint::LintCheckKind;
 use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
-use rustc_hir::{Arm, Expr, ExprKind, MatchSource, Pat, PatKind, QPath, Stmt, StmtKind};
+use rustc_hir::intravisit::{self, Visitor};
+use rustc_hir::{
+    Arm, Block, Expr, ExprKind, HirId, MatchSource, Node, Pat, PatKind, QPath, Stmt, StmtKind,
+};
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt, TypeckResults};
-use rustc_span::{ExpnKind, MacroKind, Span, sym};
+use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 use rustc_structures::CrateType;
 
 pub fn is_proc_macro_crate(tcx: TyCtxt<'_>) -> bool {
@@ -198,45 +201,62 @@ pub fn result_err_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> 
     ty_args.next()
 }
 
+/// Standard-library crates (`std` re-exports items defined in `core` and `alloc`).
+const STD: [&str; 3] = ["std", "core", "alloc"];
+
+/// Crates whose channel `send`/`try_send`/`try_recv` errors only mean "the other side is gone".
+const CHANNELS: [&str; 8] = [
+    "std",
+    "core",
+    "alloc",
+    "tokio",
+    "crossbeam_channel",
+    "futures_channel",
+    "async_channel",
+    "flume",
+];
+
 pub fn is_ignored_err_type<'tcx>(tcx: TyCtxt<'tcx>, err_ty: Ty<'tcx>) -> bool {
     match err_ty.kind() {
         ty::Never | ty::Int(_) | ty::Uint(_) | ty::Bool => true,
+        // The unparsed rest of the input (`Result<char, &OsStr>`): data, not an error.
+        ty::Ref(_, inner, _) => match inner.kind() {
+            ty::Slice(elem) => matches!(elem.kind(), ty::Uint(ty::UintTy::U8)),
+            ty::Adt(adt, _) => {
+                STD.contains(&tcx.crate_name(adt.did().krate).as_str())
+                    && matches!(tcx.item_name(adt.did()).as_str(), "OsStr" | "Path")
+            }
+            _ => false,
+        },
         ty::Adt(adt, _) => {
             let krate = tcx.crate_name(adt.did().krate);
+            let krate = krate.as_str();
             let name = tcx.item_name(adt.did());
-            (krate.as_str() == "core" && name.as_str() == "Infallible")
-                || matches!(
-                    name.as_str(),
-                    "StripPrefixError"
+            let name = name.as_str();
+            // `try_*` control flow: the operation would block or the value does not fit,
+            // and the caller falls back on purpose.
+            (STD.contains(&krate)
+                && matches!(
+                    name,
+                    "Infallible"
+                        | "StripPrefixError"
                         | "VarError"
                         | "TryFromIntError"
                         | "AccessError"
-                        | "SendError"
-                        | "TrySendError"
-                )
-                || (matches!(krate.as_str(), "core" | "std")
-                    && name.as_str() == "Error"
-                    && is_fmt_error(tcx, adt.did()))
+                        | "TryLockError"
+                        | "TryReserveError"
+                ))
+                || (CHANNELS.contains(&krate)
+                    && matches!(name, "SendError" | "TrySendError" | "TryRecvError"))
+                || (krate == "tokio" && matches!(name, "TryLockError" | "TryAcquireError"))
+                || (STD.contains(&krate) && name == "Error" && in_module(tcx, adt.did(), "fmt"))
         }
         _ => false,
     }
 }
 
-fn is_fmt_error(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-    let mut cursor = tcx.opt_parent(def_id);
-    while let Some(parent) = cursor {
-        if matches!(tcx.def_kind(parent), DefKind::Mod)
-            && !parent.is_crate_root()
-            && tcx.item_name(parent).as_str() == "fmt"
-        {
-            return true;
-        }
-        cursor = tcx.opt_parent(parent);
-    }
-    false
-}
-
-/// Checks statements for `let _ = result_expr;` and `result_expr.ok();`.
+/// Checks statements for `let _ = result_expr;`, `let _x = result_expr;` with `_x` never used,
+/// `drop(result_expr);` and `result_expr.ok();`.
 pub fn check_stmt<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
@@ -245,35 +265,13 @@ pub fn check_stmt<'tcx>(
     if stmt.span.from_expansion() {
         return None;
     }
-    match stmt.kind {
-        StmtKind::Let(local) => {
-            if matches!(local.pat.kind, PatKind::Wild)
-                && let Some(init) = local.init
-                && !init.span.from_expansion()
-                && let Some(err_ty) = result_err_ty(tcx, typeck.expr_ty_adjusted(init))
-                && !is_ignored_err_type(tcx, err_ty)
-                && !is_benign_discarded_expr(tcx, typeck, init)
-            {
-                return Some("let _ = <Result>");
-            }
-        }
-        StmtKind::Semi(expr) => {
-            if let ExprKind::MethodCall(seg, receiver, args, _) = expr.kind
-                && seg.ident.as_str() == "ok"
-                && args.is_empty()
-                && let Some(err_ty) = result_err_ty(tcx, typeck.expr_ty_adjusted(receiver))
-                && !is_ignored_err_type(tcx, err_ty)
-                && !is_benign_discarded_expr(tcx, typeck, receiver)
-            {
-                return Some("Result::ok() discarded");
-            }
-        }
-        _ => {}
-    }
-    None
+    let kind = detect_stmt(tcx, typeck, stmt)?;
+    (!is_deliberate(tcx, typeck, stmt.hir_id, stmt.span)).then_some(kind)
 }
 
-/// Checks expressions for `Result::unwrap_or[_default|_else(|_| ...)]` and silent `Err(_) => {}` arms.
+/// Checks expressions for `Result::unwrap_or[_default|_else(|_| ...)]`, silent `Err(_) => {}`
+/// arms, `Err(_) => return Ok(..)`-style success on failure, and `if let Ok(..) = fallible()`
+/// without an `else`.
 pub fn check_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
@@ -282,6 +280,67 @@ pub fn check_expr<'tcx>(
     if expr.span.from_expansion() {
         return None;
     }
+    let kind = detect_expr(tcx, typeck, expr)?;
+    (!is_deliberate(tcx, typeck, expr.hir_id, expr.span)).then_some(kind)
+}
+
+/// A fallible `Result` worth reporting when discarded: not an ignored error type, and not a
+/// call whose failure is benign.
+fn discarded_result<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    !expr.span.from_expansion()
+        && result_err_ty(tcx, typeck.expr_ty_adjusted(expr))
+            .is_some_and(|err_ty| !is_ignored_err_type(tcx, err_ty))
+        && !is_benign_discarded_expr(tcx, typeck, expr)
+}
+
+fn detect_stmt<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    stmt: &'tcx Stmt<'tcx>,
+) -> Option<&'static str> {
+    match stmt.kind {
+        StmtKind::Let(local) => {
+            let init = local.init?;
+            if !discarded_result(tcx, typeck, init) {
+                return None;
+            }
+            match local.pat.kind {
+                PatKind::Wild => Some("let _ = <Result>"),
+                PatKind::Binding(_, binding, ident, None)
+                    if ident.as_str().starts_with('_')
+                        && !is_used_after(tcx, stmt, binding, ident.as_str()) =>
+                {
+                    Some("let _x = <Result> (never used)")
+                }
+                _ => None,
+            }
+        }
+        StmtKind::Semi(expr) => match expr.kind {
+            ExprKind::MethodCall(seg, receiver, [], _)
+                if seg.ident.as_str() == "ok" && discarded_result(tcx, typeck, receiver) =>
+            {
+                Some("Result::ok() discarded")
+            }
+            ExprKind::Call(callee, [arg])
+                if is_mem_drop(tcx, typeck, callee) && discarded_result(tcx, typeck, arg) =>
+            {
+                Some("drop(<Result>)")
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn detect_expr<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<&'static str> {
     match expr.kind {
         ExprKind::MethodCall(seg, receiver, args, _) => {
             let name = seg.ident.as_str();
@@ -306,11 +365,7 @@ pub fn check_expr<'tcx>(
                 }
                 "unwrap_or_else" => {
                     let arg = args.first()?;
-                    if closure_ignores_param(tcx, arg) {
-                        Some("Result::unwrap_or_else(|_| ...)")
-                    } else {
-                        None
-                    }
+                    closure_ignores_param(tcx, arg).then_some("Result::unwrap_or_else(|_| ...)")
                 }
                 _ => None,
             }
@@ -320,13 +375,265 @@ pub fn check_expr<'tcx>(
             if is_ignored_err_type(tcx, err_ty) {
                 return None;
             }
-            if arms.iter().any(is_silent_err_arm) {
-                return Some("Err(_) => {}");
+            arms.iter().find_map(|arm| silent_err_arm(tcx, arm))
+        }
+        ExprKind::If(cond, _, None) => {
+            let ExprKind::Let(let_expr) = cond.kind else {
+                return None;
+            };
+            if !is_variant_pat(let_expr.pat, "Ok")
+                || !matches!(
+                    peel_await_and_drop(let_expr.init).kind,
+                    ExprKind::Call(..) | ExprKind::MethodCall(..)
+                )
+                || !discarded_result(tcx, typeck, let_expr.init)
+            {
+                return None;
             }
-            None
+            let err_ty = result_err_ty(tcx, typeck.expr_ty_adjusted(let_expr.init))?;
+            is_io_or_parse_error(tcx, err_ty).then_some("if let Ok(..) = <Result> without else")
         }
         _ => None,
     }
+}
+
+/// A discard the author chose visibly: explained by a comment on the same or the previous
+/// line, made while already returning another error, or inside a function that builds errors.
+fn is_deliberate(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, hir_id: HirId, span: Span) -> bool {
+    explained_by_comment(tcx, span)
+        || on_error_path(tcx, hir_id)
+        || builds_errors(tcx, typeck.hir_owner.def_id)
+}
+
+/// `let _ = self.print(); // Swallow broken pipe errors`, or the comment on the line above.
+fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
+    let source_map = tcx.sess.source_map();
+    let (Ok(first), Ok(last)) = (source_map.lookup_line(span.lo()), source_map.lookup_line(span.hi()))
+    else {
+        return false;
+    };
+    let after_end = last.sf.get_line(last.line).is_some_and(|text| {
+        let column = source_map.lookup_char_pos(span.hi()).col.0;
+        text.chars().skip(column).collect::<String>().contains("//")
+    });
+    let line_above = first
+        .line
+        .checked_sub(1)
+        .and_then(|line| first.sf.get_line(line))
+        .is_some_and(|text| {
+            let text = text.trim_start();
+            text.starts_with("//") && !text.starts_with("///") && !text.starts_with("//!")
+        });
+    after_end || line_above
+}
+
+/// Cleanup whose failure is dropped because the block is about to return another error
+/// (`let _ = self.resolve_pending(m); return Err(..)`), or inside an error handler closure
+/// (`.inspect_err(|_| { let _ = rollback(); })`).
+fn on_error_path(tcx: TyCtxt<'_>, hir_id: HirId) -> bool {
+    let mut child = hir_id;
+    let mut innermost_block = true;
+    for (parent, node) in tcx.hir_parent_iter(hir_id).take(16) {
+        match node {
+            Node::Block(block) if innermost_block => {
+                innermost_block = false;
+                if returns_err_after(block, child) {
+                    return true;
+                }
+            }
+            Node::Expr(expr) if matches!(expr.kind, ExprKind::Closure(_)) => {
+                return matches!(
+                    tcx.parent_hir_node(parent),
+                    Node::Expr(Expr { kind: ExprKind::MethodCall(seg, ..), .. })
+                        if matches!(
+                            seg.ident.as_str(),
+                            "inspect_err" | "map_err" | "or_else" | "unwrap_or_else"
+                        )
+                );
+            }
+            Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => return false,
+            _ => {}
+        }
+        child = parent;
+    }
+    false
+}
+
+fn returns_err_after(block: &Block<'_>, child: HirId) -> bool {
+    let Some(at) = block.stmts.iter().position(|stmt| {
+        stmt.hir_id == child
+            || matches!(stmt.kind, StmtKind::Semi(expr) | StmtKind::Expr(expr) if expr.hir_id == child)
+    }) else {
+        return false;
+    };
+    let later = block.stmts[at + 1..].iter().filter_map(|stmt| match stmt.kind {
+        StmtKind::Semi(expr) | StmtKind::Expr(expr) => Some(expr),
+        _ => None,
+    });
+    later.chain(block.expr).any(|expr| match expr.kind {
+        ExprKind::Ret(Some(value)) => is_variant_call(value, "Err"),
+        _ => is_variant_call(expr, "Err"),
+    })
+}
+
+/// `#[cold]` error paths and functions that return an error value are building the error the
+/// caller will see; a fallback inside them is part of that construction.
+fn builds_errors(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
+    if !matches!(tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn) {
+        return false;
+    }
+    let attrs = tcx.hir_attrs(tcx.local_def_id_to_hir_id(owner));
+    if attrs
+        .iter()
+        .any(|attr| matches!(attr, Attribute::Parsed(AttributeKind::Cold)))
+    {
+        return true;
+    }
+    let output = tcx
+        .fn_sig(owner)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder()
+        .output();
+    is_error_type(tcx, output)
+}
+
+/// A type implementing `std::error::Error` (or `anyhow::Error` / `eyre::Report`).
+fn is_error_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    let ty::Adt(adt, _) = ty.kind() else {
+        return false;
+    };
+    let krate = tcx.crate_name(adt.did().krate);
+    let name = tcx.item_name(adt.did());
+    if matches!(
+        (krate.as_str(), name.as_str()),
+        ("anyhow", "Error") | ("eyre", "Report")
+    ) {
+        return true;
+    }
+    tcx.get_diagnostic_item(Symbol::intern("Error"))
+        .is_some_and(|error| tcx.non_blanket_impls_for_ty(error, ty).next().is_some())
+}
+
+/// Third-party I/O, network, database and parse errors worth handling when ignored.
+const IO_OR_PARSE_ERRORS: [(&str, &str); 11] = [
+    ("serde_json", "Error"),
+    ("serde_yaml", "Error"),
+    ("toml", "Error"),
+    ("csv", "Error"),
+    ("url", "ParseError"),
+    ("reqwest", "Error"),
+    ("hyper", "Error"),
+    ("ureq", "Error"),
+    ("rusqlite", "Error"),
+    ("sqlx_core", "Error"),
+    ("tokio_postgres", "Error"),
+];
+
+/// `std::io::Error`, the standard parse errors, and well-known I/O, network, database and
+/// parse errors: the failures an `if let Ok(..)` without `else` hides from the user.
+fn is_io_or_parse_error<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    let ty::Adt(adt, _) = ty.kind() else {
+        return false;
+    };
+    let krate = tcx.crate_name(adt.did().krate);
+    let name = tcx.item_name(adt.did());
+    let (krate, name) = (krate.as_str(), name.as_str());
+    if STD.contains(&krate) {
+        return matches!(
+            name,
+            "ParseIntError"
+                | "ParseFloatError"
+                | "ParseBoolError"
+                | "ParseCharError"
+                | "AddrParseError"
+                | "Utf8Error"
+                | "FromUtf8Error"
+                | "FromUtf16Error"
+        ) || (name == "Error" && in_module(tcx, adt.did(), "io"));
+    }
+    IO_OR_PARSE_ERRORS.contains(&(krate, name))
+}
+
+fn in_module(tcx: TyCtxt<'_>, def_id: DefId, module: &str) -> bool {
+    let mut cursor = tcx.opt_parent(def_id);
+    while let Some(parent) = cursor {
+        if matches!(tcx.def_kind(parent), DefKind::Mod)
+            && !parent.is_crate_root()
+            && tcx.item_name(parent).as_str() == module
+        {
+            return true;
+        }
+        cursor = tcx.opt_parent(parent);
+    }
+    false
+}
+
+fn is_mem_drop(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> bool {
+    let ExprKind::Path(ref qpath) = callee.kind else {
+        return false;
+    };
+    typeck.hir_owner == callee.hir_id.owner
+        && matches!(
+            typeck.qpath_res(qpath, callee.hir_id),
+            Res::Def(DefKind::Fn, did) if tcx.is_diagnostic_item(sym::mem_drop, did)
+        )
+}
+
+/// Whether the `_`-prefixed local is read later in its block, in the compiled code or in the
+/// source (a logging macro may expand to nothing when its feature is off).
+fn is_used_after(tcx: TyCtxt<'_>, stmt: &Stmt<'_>, binding: HirId, name: &str) -> bool {
+    let Node::Block(block) = tcx.parent_hir_node(stmt.hir_id) else {
+        return true;
+    };
+    let mut finder = LocalUse {
+        binding,
+        found: false,
+    };
+    let mut after = false;
+    for later in block.stmts {
+        if after {
+            finder.visit_stmt(later);
+        }
+        after |= later.hir_id == stmt.hir_id;
+    }
+    if let Some(tail) = block.expr {
+        finder.visit_expr(tail);
+    }
+    finder.found
+        || tcx
+            .sess
+            .source_map()
+            .span_to_snippet(stmt.span.between(block.span.shrink_to_hi()))
+            .is_ok_and(|rest| mentions(&rest, name))
+}
+
+struct LocalUse {
+    binding: HirId,
+    found: bool,
+}
+
+impl<'tcx> Visitor<'tcx> for LocalUse {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind
+            && path.res == Res::Local(self.binding)
+        {
+            self.found = true;
+        }
+        if !self.found {
+            intravisit::walk_expr(self, expr);
+        }
+    }
+}
+
+/// `name` appears in `text` as a whole identifier.
+fn mentions(text: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
 }
 
 fn peel_await_and_drop<'tcx>(mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
@@ -354,7 +661,7 @@ fn is_benign_discarded_expr<'tcx>(
         ExprKind::MethodCall(seg, receiver, _, _) => {
             let method = seg.ident.as_str();
             if method == "flush" {
-                return true;
+                return is_known_flush(tcx, typeck, expr);
             }
             if matches!(method, "write_all" | "write" | "write_fmt") {
                 return is_stdio_ty(tcx, typeck.expr_ty_adjusted(receiver));
@@ -382,6 +689,18 @@ fn is_benign_discarded_expr<'tcx>(
     }
 }
 
+/// `flush()` of the standard, Tokio or futures writer traits: a best-effort flush.
+fn is_known_flush(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>) -> bool {
+    typeck.hir_owner == call.hir_id.owner
+        && typeck
+            .type_dependent_def_id(call.hir_id)
+            .is_some_and(|did| {
+                let krate = tcx.crate_name(did.krate);
+                STD.contains(&krate.as_str())
+                    || matches!(krate.as_str(), "tokio" | "futures_util" | "futures_io" | "async_std")
+            })
+}
+
 fn is_stdio_ty<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> bool {
     while let ty::Ref(_, inner, _) = ty.kind() {
         ty = inner;
@@ -403,10 +722,11 @@ fn is_channel_sender_ty<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> bool {
     let ty::Adt(adt, _) = ty.kind() else {
         return false;
     };
-    matches!(
-        tcx.item_name(adt.did()).as_str(),
-        "Sender" | "SyncSender" | "UnboundedSender"
-    )
+    CHANNELS.contains(&tcx.crate_name(adt.did().krate).as_str())
+        && matches!(
+            tcx.item_name(adt.did()).as_str(),
+            "Sender" | "SyncSender" | "UnboundedSender"
+        )
 }
 
 fn is_benign_fallback_receiver<'tcx>(
@@ -483,16 +803,20 @@ fn is_error_sentinel_expr(expr: &Expr<'_>) -> bool {
     let ExprKind::Path(ref qpath) = expr.kind else {
         return false;
     };
-    let seg = match qpath {
-        QPath::Resolved(_, path) => path.segments.last().map(|s| s.ident.as_str()),
-        QPath::TypeRelative(_, seg) => Some(seg.ident.as_str()),
-    };
-    seg.is_some_and(|name| {
+    last_segment(qpath).is_some_and(|name| {
         let lower = name.to_ascii_lowercase();
         lower.contains("error") || lower.contains("invalid") || lower.contains("unknown")
     })
 }
 
+fn last_segment<'a>(qpath: &'a QPath<'a>) -> Option<&'a str> {
+    match qpath {
+        QPath::Resolved(_, path) => path.segments.last().map(|s| s.ident.as_str()),
+        QPath::TypeRelative(_, seg) => Some(seg.ident.as_str()),
+    }
+}
+
+/// `|_| ..` or `|_e| ..` where `_e` is not mentioned in the closure's source.
 fn closure_ignores_param(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
     let ExprKind::Closure(closure) = expr.kind else {
         return false;
@@ -501,43 +825,99 @@ fn closure_ignores_param(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
     let Some(param) = body.params.first() else {
         return false;
     };
-    pat_is_ignored(param.pat)
+    pat_is_ignored(tcx, param.pat, body.value.span)
 }
 
-fn pat_is_ignored(pat: &Pat<'_>) -> bool {
+/// `_`, or a `_`-prefixed binding that the source of `scope` never mentions (a mention inside a
+/// macro that expands to nothing still counts as a use).
+fn pat_is_ignored(tcx: TyCtxt<'_>, pat: &Pat<'_>, scope: Span) -> bool {
     match pat.kind {
         PatKind::Wild => true,
-        PatKind::Binding(_, _, ident, None) => ident.as_str().starts_with('_'),
-        _ => false,
-    }
-}
-
-fn is_silent_err_arm(arm: &Arm<'_>) -> bool {
-    if arm.guard.is_some() {
-        return false;
-    }
-    let PatKind::TupleStruct(ref qpath, subpats, _) = arm.pat.kind else {
-        return false;
-    };
-    let is_err = match qpath {
-        QPath::Resolved(_, path) => path.segments.last().is_some_and(|s| s.ident.as_str() == "Err"),
-        QPath::TypeRelative(_, seg) => seg.ident.as_str() == "Err",
-    };
-    if !is_err || !matches!(subpats, [only] if pat_is_ignored(only)) {
-        return false;
-    }
-    is_empty_or_noop_expr(arm.body)
-}
-
-fn is_empty_or_noop_expr(expr: &Expr<'_>) -> bool {
-    match expr.kind {
-        ExprKind::Tup([]) | ExprKind::Continue(_) => true,
-        ExprKind::Block(block, _) => {
-            block.stmts.is_empty()
-                && block
-                    .expr
-                    .is_none_or(|tail| matches!(tail.kind, ExprKind::Tup([]) | ExprKind::Continue(_)))
+        PatKind::Binding(_, _, ident, None) => {
+            ident.as_str().starts_with('_')
+                && !tcx
+                    .sess
+                    .source_map()
+                    .span_to_snippet(scope)
+                    .is_ok_and(|text| mentions(&text, ident.as_str()))
         }
         _ => false,
     }
+}
+
+fn is_variant_pat(pat: &Pat<'_>, variant: &str) -> bool {
+    matches!(pat.kind, PatKind::TupleStruct(ref qpath, ..) if last_segment(qpath) == Some(variant))
+}
+
+fn is_variant_call(expr: &Expr<'_>, variant: &str) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Call(Expr { kind: ExprKind::Path(qpath), .. }, _) if last_segment(qpath) == Some(variant)
+    )
+}
+
+/// `Err(_) => {}` / `=> ()` / `=> continue`, and `Err(_) => return Ok(..)` /
+/// `return Default::default()`, which turn a failure into success. Judged on the source, so a
+/// logging macro that expands to nothing or an explaining comment makes the arm deliberate.
+/// (`Err(_) => return None` is left alone: in a function returning `Option`, `None` already
+/// is the failure.)
+fn silent_err_arm(tcx: TyCtxt<'_>, arm: &Arm<'_>) -> Option<&'static str> {
+    if arm.guard.is_some() || !is_variant_pat(arm.pat, "Err") {
+        return None;
+    }
+    let PatKind::TupleStruct(_, [only], _) = arm.pat.kind else {
+        return None;
+    };
+    if !pat_is_ignored(tcx, only, arm.body.span) || arm.body.span.from_expansion() {
+        return None;
+    }
+    let text = tcx.sess.source_map().span_to_snippet(arm.body.span).ok()?;
+    let text = text.trim();
+    let inner = text
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or(text)
+        .trim();
+    if matches!(inner, "" | "()" | "{}" | "continue" | "continue;") {
+        return Some("Err(_) => {}");
+    }
+    let only_return = inner.starts_with("return")
+        && !inner.trim_end_matches(';').contains([';', '!'])
+        && !inner.contains("//")
+        && !inner.contains("/*");
+    let value = returned_value(arm.body).filter(|_| only_return)?;
+    if is_variant_call(value, "Ok") {
+        Some("Err(_) => return Ok(..)")
+    } else if is_default_call(value) {
+        Some("Err(_) => return Default::default()")
+    } else {
+        None
+    }
+}
+
+/// The value of `return value` when it is the whole arm body.
+fn returned_value<'tcx>(body: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    let expr = match body.kind {
+        ExprKind::Block(block, _) => match (block.stmts, block.expr) {
+            ([], Some(tail)) => tail,
+            ([stmt], None) => match stmt.kind {
+                StmtKind::Semi(expr) | StmtKind::Expr(expr) => expr,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => body,
+    };
+    match expr.kind {
+        ExprKind::Ret(Some(value)) => Some(value),
+        _ => None,
+    }
+}
+
+fn is_default_call(expr: &Expr<'_>) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Call(Expr { kind: ExprKind::Path(qpath), .. }, [])
+            if last_segment(qpath) == Some("default")
+    )
 }
