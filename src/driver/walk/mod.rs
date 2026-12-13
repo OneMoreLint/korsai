@@ -745,7 +745,18 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             }
             let access =
                 access::method_call(self.tcx, Some(def_id), segment.ident.as_str(), args.len());
-            let result = access::result(self.tcx, Some(typeck), expr.hir_id);
+            let mut result = access::result(self.tcx, Some(typeck), expr.hir_id);
+            let returned = types::peel_refs(typeck.expr_ty(expr));
+            if matches!(result, WireAccess::SharedBorrow | WireAccess::MethodCall)
+                && access::reached_shared(self.tcx, typeck, receiver)
+                && !access::has_interior_mutability(
+                    self.tcx,
+                    typeck.hir_owner.def_id.to_def_id(),
+                    returned,
+                )
+            {
+                result = WireAccess::CopyOrRead;
+            }
             let res = Res::Def(self.tcx.def_kind(def_id), def_id);
             self.reference(span, res, true, access, Some(result));
         }
@@ -887,8 +898,22 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
                         .fields
                         .get(typeck.field_index(expr.hir_id))
                 {
-                    let access = access::place(self.tcx, Some(typeck), expr.hir_id)
+                    let mut access = access::place(self.tcx, Some(typeck), expr.hir_id)
                         .unwrap_or(WireAccess::CopyOrRead);
+                    let owner = typeck.hir_owner.def_id.to_def_id();
+                    if matches!(access, WireAccess::SharedBorrow | WireAccess::MethodCall)
+                        && access::reached_shared(self.tcx, typeck, base)
+                        && !access::has_interior_mutability(
+                            self.tcx,
+                            owner,
+                            self.tcx
+                                .type_of(field.did)
+                                .instantiate_identity()
+                                .skip_normalization(),
+                        )
+                    {
+                        access = WireAccess::CopyOrRead;
+                    }
                     self.field_reference(ident.span, field.did, access);
                 }
                 self.visit_expr(base);

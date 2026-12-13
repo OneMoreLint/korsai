@@ -66,10 +66,18 @@ struct Op {
     write: bool,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Lending {
+    #[default]
+    No,
+    Overwrite,
+    Parameter,
+}
+
 #[derive(Default)]
 struct Effects {
     ops: BTreeMap<String, Op>,
-    lends_to_write: bool,
+    lending: Lending,
     computes: bool,
     disqualified: bool,
 }
@@ -252,7 +260,9 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
                 let parameter = self.func.is_param(callee);
                 let name = last_name(callee);
                 self.effects.computes |= !parameter && !PASSES.contains(&name);
-                self.effects.lends_to_write |= parameter;
+                if parameter {
+                    self.effects.lending = Lending::Parameter;
+                }
             }
             ExprKind::MethodCall(segment, receiver, args, _) if !from_vec => {
                 self.func
@@ -301,7 +311,7 @@ impl<'tcx> Function<'_, 'tcx> {
             return;
         };
         if args.is_empty() || args.iter().any(|arg| self.stores_param(arg)) {
-            effects.lends_to_write = true;
+            effects.lending = effects.lending.max(Lending::Overwrite);
             let op = self.op(effects, field_expr);
             op.write = true;
         } else {
@@ -519,25 +529,27 @@ impl<'tcx> Function<'_, 'tcx> {
         let ret_ty = sig.output();
         let ret = (!ret_ty.is_unit()).then_some(ret_ty);
         let ret_parts = ret.map_or_default(types::parts);
+        let held = ret.map_or_default(types::held_parts);
         let mut written = ret_parts.clone();
         for &param_ty in sig.inputs().iter().skip(1) {
             written.extend(types::parts(param_ty));
         }
         self.bound_parts(&mut written);
 
-        let lends_to_write = effects.lends_to_write
-            || ret_parts.iter().any(|&part| {
+        let lends_to_write = effects.lending != Lending::No
+            || held.iter().any(|&part| {
                 matches!(part.kind(), ty::Ref(_, _, m) if m.is_mut())
                     || matches!(part.kind(), ty::RawPtr(_, m) if m.is_mut())
                     || types::lends(self.tcx, part) == Some(hir::Mutability::Mut)
             });
         let writes = effects.ops.values().any(|op| op.write);
         let to_read = passing == Passing::Shared && !writes && !lends_to_write;
-        let copies_out = to_read
-            && ret.is_some()
-            && !ret_parts.iter().any(|&part| {
+        let returns_owned = ret.is_some()
+            && !held.iter().any(|&part| {
                 part.is_ref() || part.is_raw_ptr() || types::lends(self.tcx, part).is_some()
             });
+        let moves_out = passing == Passing::Exclusive && effects.lending != Lending::Parameter;
+        let copies_out = (to_read || moves_out) && returns_owned;
         let whole = passing == Passing::Owned;
 
         let mut lent = Vec::new();

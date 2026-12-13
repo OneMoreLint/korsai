@@ -181,6 +181,21 @@ pub fn parts(ty: Ty<'_>) -> Vec<Ty<'_>> {
     collected
 }
 
+/// The types a value of `ty` holds. A function pointer holds no type of its signature.
+pub fn held_parts(ty: Ty<'_>) -> Vec<Ty<'_>> {
+    let mut collected = Vec::new();
+    let mut walk = ty.walk();
+    while let Some(arg) = walk.next() {
+        if let GenericArgKind::Type(part) = arg.kind() {
+            collected.push(part);
+            if matches!(part.kind(), ty::FnPtr(..)) {
+                walk.skip_current_subtree();
+            }
+        }
+    }
+    collected
+}
+
 /// A type as an error message names it: a struct or enum by its full path without generic
 /// arguments (`std::io::Error`), anything else as rustc prints it.
 pub fn path_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {

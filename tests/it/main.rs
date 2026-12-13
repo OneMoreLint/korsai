@@ -156,6 +156,15 @@ fn field_leak_shapes() {
 }
 
 #[test]
+fn field_leak_reads() {
+    check(&[case(
+        "field_leak_reads",
+        None,
+        &["field-leak reads::volume::Volume::pool"],
+    )]);
+}
+
+#[test]
 fn included_files() {
     check(&[
         case(

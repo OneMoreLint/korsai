@@ -4,7 +4,9 @@ use rustc_hir::{
     self as hir, BindingMode, ByRef, Expr, ExprKind, HirId, MatchSource, Mutability, Node, Pat,
     PatKind, UnOp,
 };
-use rustc_middle::ty::{self, TyCtxt, TypeckResults};
+use rustc_infer::infer::TyCtxtInferExt;
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
+use rustc_trait_selection::infer::InferCtxtExt;
 
 use korsai::wire::WireAccess;
 
@@ -269,4 +271,53 @@ pub fn result<'tcx>(
             WireAccess::SharedBorrow
         }
     })
+}
+
+/// Whether the place that `base` names is reached only through shared access: a `&T`, or a
+/// smart pointer with `Deref` and no `DerefMut`. Anything unproven is not shared.
+pub fn reached_shared<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    base: &'tcx Expr<'tcx>,
+) -> bool {
+    let owner = typeck.hir_owner.def_id;
+    let mut at = base;
+    loop {
+        let ty = typeck.expr_ty(at);
+        match ty.kind() {
+            ty::Ref(_, _, mutbl) => return !mutbl.is_mut(),
+            ty::Adt(..) if derefs(tcx, owner.to_def_id(), ty) => {
+                return !derefs_mut(tcx, owner.to_def_id(), ty);
+            }
+            _ => {}
+        }
+        match at.kind {
+            ExprKind::Field(inner, _)
+            | ExprKind::Index(inner, _, _)
+            | ExprKind::Unary(UnOp::Deref, inner)
+            | ExprKind::DropTemps(inner) => at = inner,
+            _ => return false,
+        }
+    }
+}
+
+fn derefs<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
+    implements(tcx, owner, ty, tcx.lang_items().deref_trait())
+}
+
+fn derefs_mut<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
+    implements(tcx, owner, ty, tcx.lang_items().deref_mut_trait())
+}
+
+fn implements<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>, tr: Option<DefId>) -> bool {
+    let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
+    tr.is_some_and(|tr| {
+        infcx
+            .type_implements_trait(tr, [ty], tcx.param_env(owner))
+            .must_apply_modulo_regions()
+    })
+}
+
+pub fn has_interior_mutability<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
+    !ty.is_freeze(tcx, ty::TypingEnv::non_body_analysis(tcx, owner))
 }
