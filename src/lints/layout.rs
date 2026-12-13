@@ -8,6 +8,8 @@ const MOST_MEMBERS: usize = 15;
 
 const MOST_LINES: usize = 2_000;
 
+const ROOT_FILES: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
+
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics: Vec<Diagnostic> = program
         .files
@@ -18,6 +20,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut directories: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for file in program.files.iter().filter(|file| !file.test) {
         for (directory, member) in holders(&file.path) {
+            if ROOT_FILES.contains(&member) {
+                continue;
+            }
             directories.entry(directory).or_default().insert(member);
         }
     }
@@ -83,8 +88,8 @@ fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) 
     let beside = format!("{directory}.rs");
     let declaring = DECLARING
         .into_iter()
-        .filter(|name| members.contains(name))
         .map(|name| format!("{inside}{name}"))
+        .filter(|path| program.files.iter().any(|file| file.path == *path))
         .chain((!directory.is_empty() && program.files.iter().any(|file| file.path == beside)).then_some(beside))
         .next();
     Diagnostic {

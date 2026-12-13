@@ -44,7 +44,8 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         }
     }
     let known = types_known(program, graph);
-    let mut diagnostics = Vec::new();
+    let mut shallow_mods: BTreeSet<NodeId> = BTreeSet::new();
+    let mut candidates: Vec<(NodeId, usize, &BTreeSet<ItemId>, Vec<String>)> = Vec::new();
     for module in judged {
         let total = total.get(&module).copied().unwrap_or(0);
         let Some(shown) = shown.get(&module) else {
@@ -54,19 +55,36 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         let notes = too_long(&lists(program, graph, &known, module, shown));
         let shallow = shown.len() > HELD_IN_MIND && !notes.is_empty() && hidden <= shown.len() * BREAK_EVEN;
         if shallow {
-            let name = tree.display(module);
-            diagnostics.push(Diagnostic {
-                lint: Lint::ShallowModule,
-                key: name.clone(),
-                message: format!(
-                    "`{name}` is shallow: it shows {} of its {}",
-                    shown.len(),
-                    counted(total, "function")
-                ),
-                location: module_location(program, module),
-                notes,
-            });
+            shallow_mods.insert(module);
+            candidates.push((module, total, shown, notes));
         }
+    }
+    let mut diagnostics = Vec::new();
+    for (module, total, shown, notes) in candidates {
+        let shadowed_by_child = shallow_mods.iter().any(|&child| {
+            child != module
+                && within(tree, child, module)
+                && shown
+                    .iter()
+                    .filter(|&&item| home(item).is_none_or(|h| !within(tree, h, child)))
+                    .count()
+                    <= HELD_IN_MIND
+        });
+        if shadowed_by_child {
+            continue;
+        }
+        let name = tree.display(module);
+        diagnostics.push(Diagnostic {
+            lint: Lint::ShallowModule,
+            key: name.clone(),
+            message: format!(
+                "`{name}` is shallow: it shows {} of its {}",
+                shown.len(),
+                counted(total, "function")
+            ),
+            location: module_location(program, module),
+            notes,
+        });
     }
     diagnostics
 }

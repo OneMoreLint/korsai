@@ -11,7 +11,7 @@ use rustc_hir::{
     TraitRef, TyKind, VariantData,
 };
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
-use rustc_span::{ExpnKind, FileName, MacroKind, Span};
+use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::{
     CanonicalKey, CrateFacts, RawAccessor, RawBlockingCall, RawClock, RawFile, RawForwarder,
@@ -24,6 +24,7 @@ use super::blocking;
 use super::body;
 use super::clock::{self, Clock};
 use super::errors;
+use super::files::{file_name_to_path, file_stats, relative_path, span_line_count};
 use super::keys::KeyBuilder;
 use super::types;
 
@@ -85,6 +86,7 @@ pub fn extract(
         timed: Vec::new(),
         paused_holders: Vec::new(),
         elapsed_holders: HashSet::new(),
+        unix_epoch_holders: HashSet::new(),
         context: WalkContext {
             module: Vec::new(),
             holder: None,
@@ -1052,6 +1054,7 @@ struct CrateWalker<'a, 'tcx> {
     timed: Vec<Timed>,
     paused_holders: Vec<Option<CanonicalKey>>,
     elapsed_holders: HashSet<Option<CanonicalKey>>,
+    unix_epoch_holders: HashSet<Option<CanonicalKey>>,
     context: WalkContext,
     current_typeck: Option<&'tcx TypeckResults<'tcx>>,
 }
@@ -1435,6 +1438,10 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
             self.elapsed_holders.insert(self.context.holder.clone());
             return;
         }
+        if clock::is_unix_epoch_duration_since(self.tcx, def_id, args) {
+            self.unix_epoch_holders.insert(self.context.holder.clone());
+            return;
+        }
         if self.written_by_another_package(span) {
             return;
         }
@@ -1652,8 +1659,10 @@ impl<'tcx> CrateWalker<'_, 'tcx> {
             // A single `Instant::now()` with no `sleep`, no second timestamp, and no `.elapsed()`
             // is a deterministic time anchor (`let base = Instant::now(); base + Duration`), not flakiness.
             let is_synthetic_anchor = calls.len() == 1
-                && calls[0].call.ends_with("::Instant::now")
-                && !self.elapsed_holders.contains(&holder);
+                && !self.elapsed_holders.contains(&holder)
+                && (calls[0].call.ends_with("::Instant::now")
+                    || (calls[0].call == "std::time::SystemTime::now"
+                        && self.unix_epoch_holders.contains(&holder)));
             if is_synthetic_anchor {
                 continue;
             }
@@ -1920,57 +1929,4 @@ fn span_file_path(
 ) -> Option<std::path::PathBuf> {
     let file = source_map.lookup_source_file(span.lo());
     file_name_to_path(&file.name)
-}
-
-fn file_name_to_path(name: &FileName) -> Option<std::path::PathBuf> {
-    match name {
-        FileName::Real(real) => {
-            let path = real.local_path()?;
-            std::fs::canonicalize(path)
-                .ok()
-                .or_else(|| Some(path.to_path_buf()))
-        }
-        _ => None,
-    }
-}
-
-fn relative_path(root: &Path, path: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    Some(rel.to_string_lossy().replace('\\', "/"))
-}
-
-fn span_line_count(source_map: &rustc_span::source_map::SourceMap, span: Span) -> usize {
-    if let Ok(snippet) = source_map.span_to_snippet(span) {
-        return snippet.lines().filter(|line| !is_doc_comment(line)).count();
-    }
-    let lo = source_map.lookup_char_pos(span.lo());
-    let hi = source_map.lookup_char_pos(span.hi());
-    hi.line.saturating_sub(lo.line) + 1
-}
-
-fn is_doc_comment(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    trimmed.starts_with("///") || trimmed.starts_with("//!")
-}
-
-fn file_stats(path: &Path) -> (usize, bool) {
-    let Ok(bytes) = std::fs::read(path) else {
-        return (0, false);
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let lines = text.lines().filter(|line| !is_doc_comment(line)).count();
-    let generated = text.lines().take(10).any(|line| {
-        let trimmed = line.trim();
-        let is_comment = trimmed.starts_with("//") || trimmed.starts_with("/*");
-        if !is_comment {
-            return false;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        lower.contains("@generated")
-            || lower.contains("do not edit")
-            || lower.contains("automatically generated")
-            || lower.contains("auto-generated")
-            || lower.contains("this is a generated file")
-    });
-    (lines, generated)
 }

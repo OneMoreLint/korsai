@@ -50,12 +50,14 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
             continue;
         }
         for &field in &fields {
+            let field_private = !program.field(field).may_escape;
+            let owner_home = graph.thing(thing).home;
             let uses: Vec<&Use> = outside
                 .get(&field)
                 .into_iter()
                 .flatten()
                 .copied()
-                .filter(|usage| !usage.copies && !is_wrapper_adapter(program, usage))
+                .filter(|usage| !is_benign_access(program, usage, field_private, owner_home))
                 .collect();
             if uses.is_empty() {
                 continue;
@@ -67,9 +69,30 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     diagnostics
 }
 
+fn is_benign_access(program: &Program, usage: &Use, field_private: bool, owner_home: NodeId) -> bool {
+    if usage.copies || is_wrapper_adapter(program, usage) || is_read_only_accessor(program, usage) {
+        return true;
+    }
+    field_private
+        && usage.through.is_none()
+        && program
+            .references
+            .get(usage.reference)
+            .is_some_and(|r| r.from == owner_home)
+}
+
 fn is_wrapper_adapter(program: &Program, usage: &Use) -> bool {
     usage.through.is_some_and(|wrapper| {
         matches!(bare_name(program, wrapper).as_str(), "get_mut" | "into_inner")
+    })
+}
+
+fn is_read_only_accessor(program: &Program, usage: &Use) -> bool {
+    usage.through.is_some_and(|wrapper| {
+        matches!(
+            program.wrappers.get(&wrapper),
+            Some(crate::facts::Wrapper::Accessor { to_read: true, .. })
+        )
     })
 }
 

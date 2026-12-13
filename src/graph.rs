@@ -35,6 +35,9 @@ impl Graph {
         let uses = uses(program, &thing_of);
         let mut knows: Vec<Vec<usize>> = vec![Vec::new(); things.len()];
         for usage in &uses {
+            if program.item(usage.item).kind == ItemKind::Type {
+                continue;
+            }
             if let (Some(user), Some(used)) = (usage.user, thing_of[usage.item.index()])
                 && user != used
             {

@@ -8,7 +8,23 @@ use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 
 use korsai::wire::WireAccess;
 
-const COPIES: [&str; 5] = ["clone", "cloned", "copied", "to_owned", "load"];
+const COPIES: [&str; 15] = [
+    "capacity",
+    "clone",
+    "cloned",
+    "contains",
+    "contains_key",
+    "copied",
+    "count",
+    "is_empty",
+    "is_err",
+    "is_none",
+    "is_ok",
+    "is_some",
+    "len",
+    "load",
+    "to_owned",
+];
 
 const BORROWS: [&str; 8] = [
     "as_bytes",

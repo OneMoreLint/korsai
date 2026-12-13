@@ -11,6 +11,7 @@ pub struct Program {
     pub wrappers: HashMap<ItemId, Wrapper>,
     pub clock_uses: Vec<ClockUse>,
     pub publishable_packages: HashSet<NodeId>,
+    pub dev_only_packages: HashSet<NodeId>,
     pub swallowed_errors: Vec<SwallowedError>,
     pub blocking_calls: Vec<BlockingCall>,
     pub traits: Vec<TraitInfo>,

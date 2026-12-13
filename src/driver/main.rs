@@ -17,6 +17,7 @@ mod body;
 mod clock;
 mod errors;
 mod extract;
+mod files;
 mod keys;
 mod types;
 

@@ -13,8 +13,12 @@ pub use program::{
 pub use tree::{NodeId, NodeKind, Tree};
 
 pub fn analyze(configuration: &Configuration) -> Result<Program, Error> {
-    let (crates, publishable) = load::load(configuration)?;
-    Ok(merge::merge(crates, &publishable))
+    let loaded = load::load(configuration)?;
+    Ok(merge::merge(
+        loaded.crates,
+        &loaded.publishable_packages,
+        &loaded.dev_only_packages,
+    ))
 }
 
 pub fn setup() -> Result<(), Error> {

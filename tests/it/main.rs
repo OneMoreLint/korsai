@@ -132,11 +132,7 @@ fn field_leak_shapes() {
             &["field-leak a::q::Q::len", "field-leak a::q::Q::tag"],
         ),
         case("setter", None, &["field-leak setter::guard::MoveGuard::ticks"]),
-        case(
-            "two_crates",
-            Some("getter_across"),
-            &["field-leak lib::versioned::Versioned::value"],
-        ),
+        case("two_crates", Some("getter_across"), &[]),
         case(
             "macros",
             None,
@@ -215,15 +211,7 @@ fn tangle() {
         case("tangle", Some("lifted_untied"), &[]),
         case("tangle", Some("merged"), &[]),
         case("tangle", Some("real"), &[]),
-        case(
-            "tangle",
-            Some("ring"),
-            &[
-                KERNEL_CYCLE,
-                TASKS_AND_TIMERS,
-                "tangle boot::ring::A,boot::ring::B,boot::ring::C,boot::ring::D,boot::ring::E,boot::ring::F,boot::ring::G,boot::ring::H",
-            ],
-        ),
+        case("tangle", Some("ring"), &[KERNEL_CYCLE, TASKS_AND_TIMERS]),
     ]);
 }
 
@@ -298,9 +286,9 @@ fn layout(modules: usize, lines: usize) -> BTreeSet<String> {
 
 #[test]
 fn wide_directory_and_long_file_limits() {
-    assert_eq!(layout(14, 2_000), BTreeSet::new());
+    assert_eq!(layout(15, 2_000), BTreeSet::new());
     assert_eq!(
-        layout(15, 2_001),
+        layout(16, 2_001),
         BTreeSet::from(["long-file src/m00.rs".to_owned(), "wide-directory src/".to_owned()])
     );
 }
@@ -742,5 +730,160 @@ mod tests {
             "unwired-code clean::only_tested".to_owned(),
             "unwired-code clean::suppressed_slop".to_owned(),
         ])
+    );
+}
+
+#[test]
+fn legacy_cycles_tangles_and_field_leak_refinements() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        r"pub mod error;
+pub mod fmt;
+pub mod peer;
+pub mod parser;
+pub mod source;
+pub mod registry;
+
+pub fn entry() -> usize {
+    let mut e = error::ErrBox::new(1);
+    let _ = e.render();
+    let _ = peer::inspect_peer();
+    let _ = parser::f0(1);
+    let mut reg = registry::Registry::new();
+    let mut s = registry::Dummy;
+    reg.register(&mut s);
+    1
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        src.join("error.rs"),
+        r"pub struct ErrBox {
+    code: u32,
+}
+
+impl ErrBox {
+    pub fn new(code: u32) -> Self { Self { code } }
+    pub(crate) fn code(&self) -> u32 { self.code }
+    pub fn render(&mut self) -> String { self.format_inner() }
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        src.join("fmt.rs"),
+        r#"use crate::error::ErrBox;
+impl ErrBox {
+    pub(crate) fn format_inner(&self) -> String { format!("err-{}", self.code()) }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("peer.rs"),
+        r"pub struct Finder { needle: Vec<u8>, pos: usize }
+impl Finder {
+    pub fn new(needle: Vec<u8>) -> Self { Self { needle, pos: 0 } }
+    pub fn step(&mut self) -> usize { self.pos += 1; self.pos }
+}
+pub fn inspect_peer() -> usize {
+    let mut f = Finder::new(vec![1, 2, 3]);
+    f.step() + f.needle.len()
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        src.join("parser.rs"),
+        r"pub fn f0(n: u32) -> u32 { if n == 0 { 0 } else { f1(n - 1) } }
+pub fn f1(n: u32) -> u32 { if n == 0 { 1 } else { f2(n - 1) } }
+pub fn f2(n: u32) -> u32 { if n == 0 { 2 } else { f3(n - 1) } }
+pub fn f3(n: u32) -> u32 { if n == 0 { 3 } else { f4(n - 1) } }
+pub fn f4(n: u32) -> u32 { if n == 0 { 4 } else { f5(n - 1) } }
+pub fn f5(n: u32) -> u32 { if n == 0 { 5 } else { f6(n - 1) } }
+pub fn f6(n: u32) -> u32 { if n == 0 { 6 } else { f7(n - 1) } }
+pub fn f7(n: u32) -> u32 { if n == 0 { 7 } else { f0(n - 1) } }
+",
+    )
+    .unwrap();
+    fs::write(
+        src.join("source.rs"),
+        "use crate::registry::Registry;\npub trait Source { fn register(&mut self, registry: &mut Registry); }\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("registry.rs"),
+        r"use crate::source::Source;
+pub struct Registry { count: usize }
+impl Registry {
+    pub fn new() -> Self { Self { count: 0 } }
+    pub fn register<S: Source>(&mut self, src: &mut S) { self.count += 1; src.register(self); }
+}
+pub struct Dummy;
+impl Source for Dummy { fn register(&mut self, _registry: &mut Registry) {} }
+",
+    )
+    .unwrap();
+    assert_eq!(keys(root), BTreeSet::new());
+}
+
+#[test]
+fn generated_header_block_doc_and_unix_epoch_nonce_refinements() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        r"pub mod generated;
+pub mod doc_heavy;
+
+pub fn entry() -> usize {
+    let _ = generated::VALUE;
+    doc_heavy::work()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn unique_temp_dir_nonce_is_allowed() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        assert!(nanos > 0);
+    }
+
+    #[test]
+    fn sleep_with_system_time_still_reports() {
+        let _ = SystemTime::now().duration_since(UNIX_EPOCH);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        src.join("generated.rs"),
+        format!(
+            "// Generated by test-codegen.\npub const VALUE: u32 = 1;\n{}",
+            "// line\n".repeat(2_050)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        src.join("doc_heavy.rs"),
+        format!(
+            "/*!\n{}*/\npub fn work() -> usize {{ 1 }}\n",
+            "doc line\n".repeat(2_050)
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        keys(root),
+        BTreeSet::from(["time-in-test clean::tests::sleep_with_system_time_still_reports".to_owned()])
     );
 }

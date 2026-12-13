@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::report::{Tie, circle_report, counted, listed};
 use super::{Diagnostic, Lint};
-use crate::facts::{NodeId, NodeKind, Program, Tree};
+use crate::facts::{ItemId, ItemKind, NodeId, NodeKind, Program, Tree};
 use crate::graph::circles;
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -10,10 +10,13 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut ties: BTreeMap<NodeId, BTreeMap<(NodeId, NodeId), Tie>> = BTreeMap::new();
     for reference in program.references.iter().filter(|r| !r.test) {
         let item = program.item(reference.item);
-        if item.in_test_scope() {
+        if item.in_test_scope() || item.kind == ItemKind::Type {
             continue;
         }
         if let Some((parent, user, used)) = siblings(tree, reference.from, item.owner) {
+            if is_split_inherent_method(program, reference.item, user) {
+                continue;
+            }
             ties.entry(parent)
                 .or_default()
                 .entry((user, used))
@@ -37,6 +40,20 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         }
     }
     diagnostics
+}
+
+fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) -> bool {
+    let item = program.item(item_id);
+    if item.kind != ItemKind::Function || item.trait_impl {
+        return false;
+    }
+    let Some(parent_id) = item.parent else {
+        return false;
+    };
+    let parent = program.item(parent_id);
+    parent.kind == ItemKind::Type
+        && program.tree.is_within(parent.owner, user)
+        && program.tree.package_of(parent.owner) == program.tree.package_of(user)
 }
 
 fn siblings(tree: &Tree, a: NodeId, b: NodeId) -> Option<(NodeId, NodeId, NodeId)> {

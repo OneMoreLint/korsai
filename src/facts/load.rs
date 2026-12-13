@@ -1,4 +1,4 @@
-use std::collections::{HashSet, hash_map::DefaultHasher};
+use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,22 @@ struct MetaPackage {
     manifest_path: String,
     #[serde(default)]
     publish: Option<Vec<String>>,
+    #[serde(default)]
+    dependencies: Vec<MetaDep>,
     targets: Vec<MetaTarget>,
+}
+
+#[derive(Deserialize)]
+struct MetaDep {
+    name: String,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+pub struct LoadedWorkspace {
+    pub crates: Vec<CrateFacts>,
+    pub publishable_packages: HashSet<String>,
+    pub dev_only_packages: HashSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +81,7 @@ pub fn setup() -> Result<(), Error> {
     Ok(())
 }
 
-pub fn load(configuration: &Configuration) -> Result<(Vec<CrateFacts>, HashSet<String>), Error> {
+pub fn load(configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
     let root = canonical(&configuration.root)?;
     let sysroot = resolve_sysroot()?;
     let cargo_bin = cargo_path(&sysroot);
@@ -77,6 +92,7 @@ pub fn load(configuration: &Configuration) -> Result<(Vec<CrateFacts>, HashSet<S
     let workspace_root = canonical(Path::new(&metadata.workspace_root))?;
     let (packages, publishable_packages, cargo_pkg_names, targets) =
         collect_workspace_targets(&metadata, &workspace_root)?;
+    let dev_only_packages = collect_dev_only_packages(&metadata);
 
     let target_dir = workspace_root.join("target").join("korsai");
     let config_hash = fingerprint(configuration);
@@ -129,7 +145,69 @@ pub fn load(configuration: &Configuration) -> Result<(Vec<CrateFacts>, HashSet<S
             "korsai-driver produced no crate facts; try removing target/korsai and re-running",
         ));
     }
-    Ok((crates, publishable_packages))
+    Ok(LoadedWorkspace {
+        crates,
+        publishable_packages,
+        dev_only_packages,
+    })
+}
+
+fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
+    let mut pkg_name_to_crate: HashMap<&str, String> = HashMap::new();
+    let mut has_bin: HashSet<String> = HashSet::new();
+    let mut ws_members: Vec<&MetaPackage> = Vec::new();
+    for pkg in &metadata.packages {
+        if !metadata.workspace_members.contains(&pkg.id) {
+            continue;
+        }
+        ws_members.push(pkg);
+        let crate_name = pkg
+            .targets
+            .iter()
+            .find(|t| is_lib(&t.kind))
+            .map_or_else(|| pkg.name.replace('-', "_"), |t| t.name.replace('-', "_"));
+        if pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "bin")) {
+            has_bin.insert(crate_name.clone());
+        }
+        pkg_name_to_crate.insert(pkg.name.as_str(), crate_name);
+    }
+
+    let mut dependents: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+    for pkg in &ws_members {
+        let Some(parent) = pkg_name_to_crate.get(pkg.name.as_str()) else {
+            continue;
+        };
+        for dep in &pkg.dependencies {
+            if let Some(child) = pkg_name_to_crate.get(dep.name.as_str()) {
+                let is_dev = dep.kind.as_deref() == Some("dev");
+                dependents
+                    .entry(child.clone())
+                    .or_default()
+                    .push((parent.clone(), is_dev));
+            }
+        }
+    }
+
+    let mut dev_only: HashSet<String> = HashSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for crate_name in pkg_name_to_crate.values() {
+            if dev_only.contains(crate_name) || has_bin.contains(crate_name) {
+                continue;
+            }
+            if let Some(deps) = dependents.get(crate_name)
+                && !deps.is_empty()
+                && deps
+                    .iter()
+                    .all(|(parent, is_dev)| *is_dev || dev_only.contains(parent))
+            {
+                dev_only.insert(crate_name.clone());
+                changed = true;
+            }
+        }
+    }
+    dev_only
 }
 
 type CollectedWorkspace = (
@@ -344,6 +422,9 @@ fn run_cargo_check(
         .env("KORSAI_PLAN", plan_path)
         .env("KORSAI_RUNTIME_SYSROOT", sysroot)
         .env("CARGO_TERM_COLOR", "never");
+    if workspace_uses_codegen_backend(workspace_root) {
+        cmd.env("CARGO_PROFILE_DEV_CODEGEN_BACKEND", "llvm");
+    }
 
     apply_library_path(&mut cmd, sysroot);
 
@@ -355,6 +436,21 @@ fn run_cargo_check(
         return Err(format!("cargo check failed:\n{}", stderr.trim()));
     }
     Ok(())
+}
+
+fn workspace_uses_codegen_backend(workspace_root: &Path) -> bool {
+    for rel in [".cargo/config.toml", ".cargo/config"] {
+        let Ok(text) = fs::read_to_string(workspace_root.join(rel)) else {
+            continue;
+        };
+        if text.lines().any(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with('#') && trimmed.contains("codegen-backend") && trimmed.contains("true")
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 fn read_facts(facts_dir: &Path, plan: &WorkspacePlan) -> Result<Vec<CrateFacts>, String> {

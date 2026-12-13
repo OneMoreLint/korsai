@@ -20,7 +20,11 @@ type RefDedupKey = (
     Option<WireAccess>,
 );
 
-pub fn merge(mut crates: Vec<CrateFacts>, publishable: &HashSet<String>) -> Program {
+pub fn merge(
+    mut crates: Vec<CrateFacts>,
+    publishable: &HashSet<String>,
+    dev_only: &HashSet<String>,
+) -> Program {
     crates.sort_by(|a, b| {
         (a.rank, a.is_test_harness, &a.package, &a.target_src)
             .cmp(&(b.rank, b.is_test_harness, &b.package, &b.target_src))
@@ -31,6 +35,10 @@ pub fn merge(mut crates: Vec<CrateFacts>, publishable: &HashSet<String>) -> Prog
     for pkg in publishable {
         let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
         program.publishable_packages.insert(node);
+    }
+    for pkg in dev_only {
+        let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
+        program.dev_only_packages.insert(node);
     }
     let key_to_id = merge_items(&crates, &file_ids, &mut program);
     let (accesses, raw_forwarders, raw_accessors) =

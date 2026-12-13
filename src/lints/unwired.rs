@@ -43,11 +43,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         {
             continue;
         }
-        let is_pub_lib = program
-            .tree
-            .package_of(item.owner)
-            .is_some_and(|pkg| program.publishable_packages.contains(&pkg));
-        if item.exported && is_pub_lib && !item.allow_dead_code {
+        let pkg_node = program.tree.package_of(item.owner);
+        let is_pub_lib = pkg_node.is_some_and(|pkg| program.publishable_packages.contains(&pkg));
+        let is_dev_only = pkg_node.is_some_and(|pkg| program.dev_only_packages.contains(&pkg));
+        if ((item.exported && is_pub_lib) || is_dev_only) && !item.allow_dead_code {
             continue;
         }
         if prod_refs[index] > 0 {

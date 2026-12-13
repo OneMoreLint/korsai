@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, listed};
 use super::{Diagnostic, Lint};
-use crate::facts::{NodeId, Program};
+use crate::facts::{ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId};
 
 #[derive(Default)]
@@ -21,6 +21,9 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         })
         .collect();
     for usage in &graph.uses {
+        if program.item(usage.item).kind == ItemKind::Type {
+            continue;
+        }
         let Some(from) = usage.user else { continue };
         let Some(to) = graph.thing_of(usage.item) else {
             continue;
@@ -56,7 +59,34 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
                     });
                 has_file && all_gen
             });
-        if !all_generated && (written.modules.len() > 1 || members.len() > HELD_IN_MIND) {
+        let single_module_recursive_logic = written.modules.len() == 1
+            && members.iter().all(|&member| {
+                let item_id = graph.thing(member).item;
+                let kind = program.item(item_id).kind;
+                matches!(kind, ItemKind::Function | ItemKind::Constant)
+                    || (kind == ItemKind::Type
+                        && program.traits.iter().any(|t| t.item == item_id))
+            });
+        let static_lookup_table = {
+            let mut types = 0usize;
+            let mut non_const_or_type = false;
+            for &member in members {
+                match program.item(graph.thing(member).item).kind {
+                    ItemKind::Type => types += 1,
+                    ItemKind::Constant => {}
+                    _ => {
+                        non_const_or_type = true;
+                        break;
+                    }
+                }
+            }
+            !non_const_or_type && types <= 1
+        };
+        if !all_generated
+            && !single_module_recursive_logic
+            && !static_lookup_table
+            && (written.modules.len() > 1 || members.len() > HELD_IN_MIND)
+        {
             diagnostics.push(diagnostic(program, graph, members, &written));
         }
     }

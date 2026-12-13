@@ -93,6 +93,23 @@ pub fn is_elapsed_call(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     matches!(tcx.crate_name(def_id.krate).as_str(), "std" | "tokio")
 }
 
+pub fn is_unix_epoch_duration_since(tcx: TyCtxt<'_>, def_id: DefId, args: &[Expr<'_>]) -> bool {
+    if tcx.crate_name(def_id.krate).as_str() != "std"
+        || tcx.item_name(def_id).as_str() != "duration_since"
+    {
+        return false;
+    }
+    args.first().is_some_and(references_unix_epoch)
+}
+
+fn references_unix_epoch(expr: &Expr<'_>) -> bool {
+    match &expr.kind {
+        ExprKind::Path(qpath) => last_segment_name(qpath) == Some("UNIX_EPOCH"),
+        ExprKind::AddrOf(_, _, inner) | ExprKind::DropTemps(inner) => references_unix_epoch(inner),
+        _ => false,
+    }
+}
+
 pub fn waits_zero(args: &[Expr<'_>]) -> bool {
     args.last().is_some_and(written_zero)
 }
