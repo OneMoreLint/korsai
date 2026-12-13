@@ -11,10 +11,11 @@ use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{self as hir, Expr, ExprKind, LocalSource, PatKind, QPath, StmtKind};
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
-use rustc_span::{ExpnKind, MacroKind, Span, sym};
+use rustc_span::{Span, sym};
 
 use korsai::wire::RawStubFn;
 
+use crate::errors;
 use crate::files::span_location;
 use crate::keys::KeyBuilder;
 
@@ -50,12 +51,6 @@ const NOOP_WORDS: [&str; 9] = [
     "noop", "nop", "null", "dummy", "mock", "fake", "stub", "disabled", "void",
 ];
 
-/// Macros whose statements a placeholder body may keep: printing and logging.
-const LOG_MACROS: [&str; 12] = [
-    "print", "println", "eprint", "eprintln", "dbg", "trace", "debug", "info", "warn", "error",
-    "event", "log",
-];
-
 /// `cfg` names that select a platform: a function under one is a platform variant.
 const TARGET_CFGS: [&str; 6] = [
     "unix",
@@ -65,7 +60,6 @@ const TARGET_CFGS: [&str; 6] = [
     "target_family",
     "target_env",
 ];
-const LOG_CRATES: [&str; 6] = ["std", "core", "alloc", "log", "tracing", "tracing_core"];
 
 pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Vec<RawStubFn> {
     let mut found = Vec::new();
@@ -206,7 +200,7 @@ fn constant_body<'tcx>(
 
 fn is_ignorable(tcx: TyCtxt<'_>, stmt: &hir::Stmt<'_>) -> bool {
     // Everything a printing or logging macro expands to, its own `let`s and items included.
-    if is_log_macro(tcx, stmt.span) {
+    if errors::logging_macro(tcx, stmt.span, false).is_some() {
         return true;
     }
     match stmt.kind {
@@ -217,7 +211,7 @@ fn is_ignorable(tcx: TyCtxt<'_>, stmt: &hir::Stmt<'_>) -> bool {
         }
         StmtKind::Item(_) => true,
         StmtKind::Semi(expr) | StmtKind::Expr(expr) => {
-            is_log_macro(tcx, expr.span)
+            errors::logging_macro(tcx, expr.span, false).is_some()
                 || matches!(expr.kind, ExprKind::Block(block, None)
                     if block.expr.is_none() && block.stmts.iter().all(|stmt| is_ignorable(tcx, stmt)))
         }
@@ -232,18 +226,6 @@ fn is_local_path(expr: &Expr<'_>) -> bool {
         ExprKind::Tup(parts) => parts.iter().all(is_local_path),
         _ => false,
     }
-}
-
-/// A span expanded from a printing or logging macro of `std`, `log` or `tracing`, however the
-/// call names it (`info!`, `tracing::info!`, `$crate::event!` inside `tracing`).
-fn is_log_macro(tcx: TyCtxt<'_>, span: Span) -> bool {
-    span.macro_backtrace().any(|expn| {
-        matches!(expn.kind, ExpnKind::Macro(MacroKind::Bang, name)
-            if name.as_str().rsplit("::").next().is_some_and(|last| LOG_MACROS.contains(&last)))
-            && expn
-                .macro_def_id
-                .is_some_and(|did| LOG_CRATES.contains(&tcx.crate_name(did.krate).as_str()))
-    })
 }
 
 /// `Ok(())`, `Ok(x)` and bare `x` for `x` one of `Default::default()` (or `T::default()`),

@@ -18,6 +18,12 @@ impl Feed {
         Ok(())
     }
 
+    pub fn archive(&self, id: u64) -> Result<(), String> {
+        // TODO: move it to cold storage
+        tracing::info_span!("archive");
+        Ok(())
+    }
+
     pub fn price(&self, symbol: &str) -> Result<f64, String> {
         // placeholder until the price feed is wired
         Ok(0.0)
@@ -105,7 +111,7 @@ impl Feed {
 fn main() {
     let feed = Feed;
     println!(
-        "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
         feed.notify("up"),
         feed.price("ETH"),
         feed.names(&[1]),
@@ -115,6 +121,7 @@ fn main() {
         feed.details(1),
         feed.is_banned(1),
         feed.settle(1),
+        feed.archive(1),
     );
     println!(
         "{:?} {:?} {} {} {}",

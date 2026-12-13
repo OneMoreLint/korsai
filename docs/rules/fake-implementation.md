@@ -16,13 +16,13 @@ pub fn charge(&self, amount_cents: u64, card: &Card) -> Result<Receipt, PayError
 ```
 
 The body, after ignoring comments, `let _ = param;`, `_ = param;` and printing or logging
-statements (`println!`, `eprintln!`, `dbg!`, `log` and `tracing` macros), must be one of
+statements (`println!`, `eprintln!`, `dbg!`, any `log` or `tracing` macro, spans included), must be one of
 `Ok(())`, or one of these, bare or in `Ok(..)`: `Default::default()` (also `T::default()`),
 `Vec::new()`, `vec![]`, `String::new()`, `HashMap::new()`, `BTreeMap::new()`,
 `HashSet::new()`, `BTreeSet::new()`, `Some(T::default())`, `None`, `true`, `false`, `0`,
 `0.0`, `json!({})` or `serde_json::Value::Null`; or a bare `""`. Printing and logging
 statements are recognized by the macro that expanded them, however the call names it
-(`info!`, `tracing::info!`, `log::warn!`), and everything they expand to is ignored.
+(`info!`, `tracing::info!`, `log::warn!`, `info_span!`), and everything they expand to is ignored.
 
 The function must take at least one parameter besides `self`, and a comment in the function
 or right above it (doc comments included) must call it a placeholder in whole words (case

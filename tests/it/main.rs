@@ -2107,6 +2107,7 @@ fn fake_implementation_matches_marker_words_log_macros_empty_values_and_platform
     assert_eq!(
         returns,
         std::collections::BTreeMap::from([
+            ("stub_shapes::Feed::archive", "`Ok(())`"),
             ("stub_shapes::Feed::details", "`Value::Null`"),
             ("stub_shapes::Feed::is_banned", "`Ok(false)`"),
             ("stub_shapes::Feed::names", "`Ok(HashMap::new())`"),
