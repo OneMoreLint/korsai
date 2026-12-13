@@ -250,6 +250,8 @@ pub struct SourceErasure {
     pub target: String,
     pub via: String,
     pub holds: String,
+    /// Where the conversion is written: "`map_err`", "the `Err` arm", "the `if let Err` branch".
+    pub shape: String,
 }
 
 /// A spawned task or thread with a fallible output whose handle is dropped.

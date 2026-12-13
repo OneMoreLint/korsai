@@ -422,6 +422,9 @@ pub struct RawSourceErasure {
     pub via: String,
     /// Evidence that `target` could have kept the error as its source.
     pub holds: String,
+    /// Where the conversion is written: "`map_err`", "the `Err` arm", "the `if let Err` branch".
+    #[serde(default)]
+    pub shape: String,
     pub in_test: bool,
 }
 

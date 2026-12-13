@@ -1552,17 +1552,18 @@ fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
         "swallow_log::handlers::handle_upload std::fs::write",
         "swallow_log::if_let_ok_else std::fs::read_to_string",
         "swallow_log::load_config std::fs::read_to_string",
+        "swallow_log::ok_statement std::fs::remove_file",
         "swallow_log::or_else_default std::fs::read_to_string",
         "swallow_log::read_settings std::fs::read_to_string",
         "swallow_log::retries std::fs::read_to_string",
         "swallow_log::save_state std::fs::write",
+        "swallow_log::silent_error_territory std::fs::read_to_string",
         "swallow_log::sync_state std::fs::read_to_string",
-        "swallow_log::token std::fs::read_to_string",
     ]);
-    // Not reported: logs then propagates, `()` functions, `Drop`, callbacks, loops, retries,
-    // exits, `return None`, extra handling, intent comments, channel sends, local macros,
-    // debug-level logs, `&str` reasons, `Option` fallbacks, fallbacks after an early
-    // success return, failures returned as data, tests, and `silent-error`'s sites.
+    // Not reported: logs then propagates, `()` and `Option` functions, `Drop`, callbacks,
+    // loops, retries, exits, extra handling, intent comments, channel sends, local macros,
+    // debug-level logs, `&str` reasons, fallbacks after an early success return, failures
+    // returned as data, and tests.
     assert_eq!(keys, expected);
 
     let load = report(&found, "swallow_log::load_config std::fs::read_to_string");
@@ -1590,10 +1591,8 @@ fn log_and_swallow_and_silent_error_report_disjoint_sites() {
         .filter(|d| d.lint.name() == "silent-error")
         .map(|d| d.key.as_str())
         .collect();
-    assert_eq!(
-        silent,
-        BTreeSet::from(["swallow_log::ok_statement", "swallow_log::silent_error_territory"])
-    );
+    // The fixture's discards all log: none is `silent-error`'s.
+    assert_eq!(silent, BTreeSet::new());
     let mut places = BTreeSet::new();
     for diagnostic in found
         .iter()
@@ -1727,5 +1726,93 @@ fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters()
             .notes
             .iter()
             .any(|note| note.contains("TODO: persist to postgres"))
+    );
+}
+
+#[test]
+fn log_and_swallow_reports_the_main_effect_of_result_functions_only() {
+    let found = diagnostics(workspace("swallow_main", None));
+    let keys = |lint: &str| -> BTreeSet<String> {
+        found
+            .iter()
+            .filter(|d| d.lint.name() == lint)
+            .map(|d| d.key.clone())
+            .collect()
+    };
+    assert_eq!(
+        keys("log-and-swallow"),
+        BTreeSet::from(
+            [
+                "swallow_main::Feeds::sync std::fs::write",
+                "swallow_main::errors_section std::fs::write",
+                "swallow_main::logged_default std::fs::read_to_string",
+                "swallow_main::logged_fallback std::fs::read_to_string",
+                "swallow_main::logged_ok_statement std::fs::remove_file",
+                "swallow_main::nested_arm std::fs::read_to_string",
+                "swallow_main::or_else_then_question std::fs::read_to_string",
+            ]
+            .map(str::to_owned)
+        )
+    );
+    // Not reported: a nested arm that re-raises, an `Option` function, a comment in the
+    // branch or above the statement, a doc comment saying what a failure does, a step
+    // followed by more fallible work, a conditional step, a `Result` made beside one that is
+    // propagated later, and a debug-level log (by either rule).
+    assert_eq!(
+        keys("silent-error"),
+        BTreeSet::from(["swallow_main::silent_default".to_owned(), "swallow_main::silent_discard".to_owned()])
+    );
+
+    let nested = report(&found, "swallow_main::nested_arm std::fs::read_to_string");
+    assert_eq!(
+        nested.message,
+        "`swallow_main::nested_arm` logs the `std::io::Error` from `std::fs::read_to_string` and returns `Ok(0)`"
+    );
+    let logged = report(&found, "swallow_main::logged_default std::fs::read_to_string");
+    assert_eq!(
+        logged.notes,
+        [
+            "the `map_err` closure before `.unwrap_or_default()` only calls `log::warn!`, then continues with `Default::default()`",
+            "it returns `Result`, so `?` could have passed the error on",
+        ]
+    );
+}
+
+#[test]
+fn error_source_erasure_reports_err_branches_methods_and_foreign_constructors() {
+    let found = reports(workspace("erasure_arms", None), "error-source-erasure");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    let expected = BTreeSet::from([
+        "erasure_arms::arm_anyhow std::fs::read_to_string",
+        "erasure_arms::arm_bail std::fs::read_to_string",
+        "erasure_arms::arm_prints std::fs::read_to_string",
+        "erasure_arms::arm_return std::fs::read_to_string",
+        "erasure_arms::foreign_custom std::fs::read_to_string",
+        "erasure_arms::foreign_into std::fs::read_to_string",
+        "erasure_arms::if_let_err std::fs::remove_file",
+        "erasure_arms::method_result read_at",
+    ]);
+    // Not reported: an arm that keeps the error, one that builds no `Err(..)` from the text,
+    // a `String` target, an explaining comment, `{e:#}` of an `anyhow::Error`, data read off
+    // the error by a method, text worked on by a function first, and a foreign type with no
+    // constructor taking an error.
+    assert_eq!(keys, expected);
+
+    let arm = report(&found, "erasure_arms::arm_bail std::fs::read_to_string");
+    assert_eq!(
+        arm.notes,
+        [
+            "the `Err` arm only uses the error through `anyhow::bail!` to build the `anyhow::Error`",
+            "`anyhow::Error` keeps the cause chain with `.context(..)` / `.with_context(..)`",
+        ]
+    );
+    let custom = report(&found, "erasure_arms::foreign_custom std::fs::read_to_string");
+    assert_eq!(custom.notes[1], "`foreign::Kind::custom` builds it from the error itself");
+    let into = report(&found, "erasure_arms::foreign_into std::fs::read_to_string");
+    assert_eq!(into.notes[1], "`foreign::Wrapped::new` builds it from the error itself");
+    let method = report(&found, "erasure_arms::method_result read_at");
+    assert_eq!(
+        method.message,
+        "`erasure_arms::method_result` turns the `AtPath` from `read_at` into text with `anyhow::anyhow!`, dropping its `source()` chain"
     );
 }

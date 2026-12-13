@@ -272,7 +272,7 @@ pub fn local_macro(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `Err(_) => {}` and `.unwrap_or_else(|_| ..)` are `silent-error`'s.
+/// A logged `.unwrap_or_else(|_| ..)`: this rule's, not the one for silent discards.
 pub fn silent_error_territory(path: &Path) -> Result<String> {
     let text = fs::read_to_string(path).unwrap_or_else(|_| {
         warn!("unreadable");
