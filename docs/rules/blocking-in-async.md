@@ -63,6 +63,10 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
 - Offloading through `spawn_blocking`, `Handle::spawn_blocking`,
   `async_std::task::spawn_blocking`, `std::thread::spawn` and `rayon::spawn` is
   recognized; other offloading helpers are not.
+- A task spawned with `IoTaskPool::get().spawn(..)` of `bevy_tasks` may block: that pool exists
+  for blocking I/O. The receiver must have the type `IoTaskPool`; `ComputeTaskPool` and
+  `AsyncComputeTaskPool` are still checked. A blocking `async fn` that such a task awaits is
+  still reported on its own.
 - `tokio::task::block_in_place` is not recognized as offloading.
 - Calls through trait objects, function pointers and closures stored for later
   are not followed, so blocking work behind them is missed.

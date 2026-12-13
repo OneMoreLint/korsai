@@ -4,7 +4,7 @@
 use rustc_abi::ExternAbi;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{self as hir, Impl, ImplItemKind, ItemKind, TraitItemKind, VariantData};
-use rustc_middle::ty::{self, TyCtxt};
+use rustc_middle::ty::{self, GenericArgKind, TyCtxt};
 use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::{
@@ -83,8 +83,10 @@ impl Definitions<'_> {
         self.trait_impls.push(RawTraitImpl {
             impl_key,
             trait_key,
-            self_is_local_adt: matches!(self_ty.kind(), ty::Adt(adt, _) if cx.keys.is_workspace_def(adt.did())),
-            is_blanket: matches!(self_ty.kind(), ty::Param(_)),
+            self_in_trait_crate: matches!(self_ty.kind(), ty::Adt(adt, _) if adt.did().krate == trait_did.krate),
+            is_blanket: self_ty.walk().any(|arg| {
+                matches!(arg.kind(), GenericArgKind::Type(ty) if matches!(ty.kind(), ty::Param(_)))
+            }),
             test: self.test_target,
         });
     }

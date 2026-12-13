@@ -171,7 +171,7 @@ pub struct TraitImpl {
     pub trait_item: ItemId,
     /// The `impl` item itself, when its block was recorded.
     pub impl_item: Option<ItemId>,
-    pub self_is_local_adt: bool,
+    pub self_in_trait_crate: bool,
     pub is_blanket: bool,
     pub test: bool,
 }

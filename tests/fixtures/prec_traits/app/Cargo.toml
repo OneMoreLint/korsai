@@ -1,0 +1,9 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+base = { path = "../base" }
+bevy_tasks = { path = "../bevy_tasks" }

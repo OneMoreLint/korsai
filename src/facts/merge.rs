@@ -799,7 +799,7 @@ fn merge_traits(
             program.trait_impls.push(TraitImpl {
                 trait_item,
                 impl_item: key_to_id.get(&raw.impl_key).copied(),
-                self_is_local_adt: raw.self_is_local_adt,
+                self_in_trait_crate: raw.self_in_trait_crate,
                 is_blanket: raw.is_blanket,
                 test,
             });

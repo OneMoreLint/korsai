@@ -39,6 +39,19 @@ code to read, dynamic dispatch or generics for nothing. Agents add
 - If the trait is an intentional extension point, suppress the finding and say
   so.
 
+## Not reported
+
+- A trait with an implementation for a type of another crate. The orphan rule forbids an
+  inherent `impl` there, so an extension trait is the only way.
+- A trait with an implementation that is generic over a type parameter
+  (`impl<V: Bound> Trait for Wrapper<V>`); one such impl covers many types.
+
+## Known limitations
+
+- korsai sees one feature and target configuration. An implementation behind a `#[cfg]` that is
+  off in that configuration (a `wasm32`-only impl, for example) does not count, so a trait can
+  look like it has one implementation. Suppress the finding with a reason.
+
 ## Options
 
 ```toml

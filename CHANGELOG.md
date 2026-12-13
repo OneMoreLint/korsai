@@ -12,6 +12,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Fixed
 
+- `single-impl-trait` no longer reports a trait whose implementation is for a type of another crate (an extension trait, where the orphan rule forbids an inherent `impl`), or whose implementation is generic over a type parameter (`impl<V: Bound> Trait for Wrapper<V>`). The facts format changed (`WIRE_VERSION` 5). An implementation behind a `#[cfg]` that is off is still not seen; the rule page says so.
+- `blocking-in-async` no longer reports blocking calls in a task spawned with `IoTaskPool::get().spawn(..)` of `bevy_tasks`: that pool exists for blocking I/O. `ComputeTaskPool` is still checked.
 - `accessor-beside-pub-field` reports only pure getters: a method that takes `&self`, writes nothing and hands out exactly one field. Builders, setters and methods that read several fields are no longer reported.
 
 ## [0.5.0] - 2026-12-13

@@ -19,7 +19,7 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
         let entry = stats.entry(imp.trait_item).or_default();
         if imp.is_blanket {
             entry.has_blanket = true;
-        } else if !imp.self_is_local_adt {
+        } else if !imp.self_in_trait_crate {
             entry.has_foreign = true;
         }
         if imp.test {

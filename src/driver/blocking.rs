@@ -97,6 +97,11 @@ const OFFLOAD_TABLE: &[&str] = &[
     "rayon::spawn",
 ];
 
+const IO_POOL_SPAWN_TABLE: &[&str] = &[
+    "bevy_tasks::TaskPool::spawn",
+    "bevy_tasks::TaskPool::spawn_local",
+];
+
 /// `std::io` traits whose methods block when the receiver is a `std::fs::File`.
 const FILE_IO_TRAITS: [&str; 4] = ["Read", "Write", "BufRead", "Seek"];
 
@@ -161,6 +166,17 @@ fn is_std_family(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
 
 pub fn is_blocking_offload(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     paths::lookup(tcx, def_id, OFFLOAD_TABLE, |path| path).is_some()
+}
+
+/// `IoTaskPool::get().spawn(..)`: the pool exists to run blocking I/O, so its tasks may block.
+/// `receiver` is the type of the receiver before auto-deref, which tells `IoTaskPool` from
+/// `ComputeTaskPool`, both of which deref to the same `TaskPool`.
+pub fn is_io_pool_spawn<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, receiver: Ty<'tcx>) -> bool {
+    matches!(
+        receiver.peel_refs().kind(),
+        ty::Adt(adt, _) if tcx.crate_name(adt.did().krate).as_str() == "bevy_tasks"
+            && tcx.item_name(adt.did()).as_str() == "IoTaskPool"
+    ) && paths::lookup(tcx, def_id, IO_POOL_SPAWN_TABLE, |path| path).is_some()
 }
 
 /// A non-`async` function whose result is a future built from an `async` block in its body

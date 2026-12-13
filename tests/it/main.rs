@@ -1267,6 +1267,20 @@ fn ident_impls_keep_generic_arguments_apart() {
 }
 
 #[test]
+fn single_impl_trait_skips_extension_traits_and_generic_impls() {
+    let found = reports(workspace("prec_traits", None), "single-impl-trait");
+    let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(keys, ["app::Lonely"]);
+}
+
+#[test]
+fn blocking_in_async_lets_io_task_pool_tasks_block() {
+    let found = reports(workspace("prec_traits", None), "blocking-in-async");
+    let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(keys, ["app::compute_pool"]);
+}
+
+#[test]
 fn ident_dead_code_suppression_follows_lint_levels() {
     let found: BTreeSet<(String, bool)> = diagnostics(workspace("ident_dead_code", None))
         .into_iter()

@@ -46,6 +46,9 @@ pub struct Scope<'tcx> {
     pub in_drop: bool,
     /// An argument of a call that moves work off the async executor (`spawn_blocking(..)`).
     pub in_offload: bool,
+    /// Inside a task spawned on a pool made for blocking I/O; an `async` block there stays off
+    /// the executor.
+    pub in_io_pool: bool,
     /// A `saturating_*` function, which clamps on purpose.
     pub in_saturating: bool,
     /// Written by a derive or another package's item macro (see [`scan::is_generated`]).
@@ -184,6 +187,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             in_async: false,
             in_drop: false,
             in_offload: false,
+            in_io_pool: false,
             in_saturating: false,
             generated: false,
             typeck: None,
@@ -257,6 +261,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             in_async: false,
             in_drop: false,
             in_offload: false,
+            in_io_pool: false,
             in_saturating: false,
             generated: self.scope().generated,
             typeck: None,
@@ -302,6 +307,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             in_async: false,
             in_drop: false,
             in_offload: false,
+            in_io_pool: false,
             in_saturating: false,
             typeck: None,
             ..self.scope().clone()
@@ -662,10 +668,15 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
     }
 
     /// Arguments of a call; those of a call that offloads blocking work run off the executor.
-    fn call_args(&mut self, args: &'tcx [Expr<'tcx>], offloads: bool) {
-        if offloads {
+    fn call_args(&mut self, args: &'tcx [Expr<'tcx>], offload: Offload) {
+        if offload == Offload::None {
+            for arg in args {
+                self.visit_expr(arg);
+            }
+        } else {
             let scope = Scope {
                 in_offload: true,
+                in_io_pool: offload == Offload::IoPool,
                 ..self.scope().clone()
             };
             self.within(scope, |walker| {
@@ -673,10 +684,6 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     walker.visit_expr(arg);
                 }
             });
-        } else {
-            for arg in args {
-                self.visit_expr(arg);
-            }
         }
     }
 
@@ -686,7 +693,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         callee: &'tcx Expr<'tcx>,
         args: &'tcx [Expr<'tcx>],
     ) {
-        let mut offloads = false;
+        let mut offload = Offload::None;
         if let ExprKind::Path(qpath) = &callee.kind {
             let res = self.resolve_qpath(qpath, callee.hir_id);
             if let Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) = res {
@@ -698,7 +705,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     receiver: None,
                 };
                 self.each(|collector, cx| collector.call(cx, &call));
-                offloads = blocking::is_blocking_offload(self.tcx, def_id);
+                if blocking::is_blocking_offload(self.tcx, def_id) {
+                    offload = Offload::Thread;
+                }
             }
             let result = access::result(self.tcx, self.scope().typeck_of(expr.hir_id), expr.hir_id);
             self.reference(callee.span, res, true, WireAccess::Work, Some(result));
@@ -706,7 +715,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         } else {
             self.visit_expr(callee);
         }
-        self.call_args(args, offloads);
+        self.call_args(args, offload);
     }
 
     fn method_call_expr(
@@ -717,7 +726,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         args: &'tcx [Expr<'tcx>],
         span: Span,
     ) {
-        let mut offloads = false;
+        let mut offload = Offload::None;
         if let Some(typeck) = self.scope().typeck_of(expr.hir_id)
             && let Some(def_id) = typeck.type_dependent_def_id(expr.hir_id)
         {
@@ -729,7 +738,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 receiver: Some(typeck.expr_ty_adjusted(receiver)),
             };
             self.each(|collector, cx| collector.call(cx, &call));
-            offloads = blocking::is_blocking_offload(self.tcx, def_id);
+            if blocking::is_blocking_offload(self.tcx, def_id) {
+                offload = Offload::Thread;
+            } else if blocking::is_io_pool_spawn(self.tcx, def_id, typeck.expr_ty(receiver)) {
+                offload = Offload::IoPool;
+            }
             let access =
                 access::method_call(self.tcx, Some(def_id), segment.ident.as_str(), args.len());
             let result = access::result(self.tcx, Some(typeck), expr.hir_id);
@@ -740,8 +753,16 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             self.walk_args(args);
         }
         self.visit_expr(receiver);
-        self.call_args(args, offloads);
+        self.call_args(args, offload);
     }
+}
+
+/// Where the arguments of a call run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Offload {
+    None,
+    Thread,
+    IoPool,
 }
 
 impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
@@ -841,8 +862,9 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
         match &expr.kind {
             ExprKind::Closure(closure) if blocking::is_async_closure(closure.kind) => {
                 let scope = Scope {
-                    in_async: true,
-                    in_offload: false,
+                    in_async: !self.scope().in_io_pool,
+                    in_offload: self.scope().in_io_pool,
+                    in_io_pool: false,
                     ..self.scope().clone()
                 };
                 self.within(scope, |walker| intravisit::walk_expr(walker, expr));

@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 4;
+pub const WIRE_VERSION: u32 = 5;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -423,7 +423,7 @@ pub struct RawTraitInfo {
 pub struct RawTraitImpl {
     pub impl_key: CanonicalKey,
     pub trait_key: CanonicalKey,
-    pub self_is_local_adt: bool,
+    pub self_in_trait_crate: bool,
     pub is_blanket: bool,
     pub test: bool,
 }
