@@ -5,7 +5,7 @@
 //! repository layers this rule looks for are mostly written that way, so this module reads
 //! bodies itself.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 use rustc_attr_ir::LangItem;
@@ -15,7 +15,7 @@ use rustc_hir::{
     self as hir, Body, ClosureKind, CoroutineDesugaring, CoroutineKind, Expr, ExprKind, ItemKind,
     PatKind, StmtKind, UnOp,
 };
-use rustc_middle::ty::{self, TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, GenericArgKind, TyCtxt, TypeckResults};
 use rustc_span::Span;
 
 use korsai::wire::{CanonicalKey, CrateFacts, RawLayerFn, RawLayerType, WireLayer};
@@ -87,9 +87,50 @@ pub fn extract<'tcx>(
             file,
             line,
             column,
+            sig_types: sig_types(tcx, keys, owner),
         });
     }
     facts.layer_types = types.into_values().collect();
+}
+
+/// The workspace ADTs that the parameters and the return type name, through generic arguments
+/// and the `Output` of an `async fn`'s future.
+fn sig_types(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, owner: LocalDefId) -> Vec<CanonicalKey> {
+    let sig = tcx
+        .fn_sig(owner)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder();
+    let mut found = BTreeSet::new();
+    let mut pending: Vec<ty::Ty<'_>> = sig.inputs_and_output.iter().collect();
+    while let Some(ty) = pending.pop() {
+        for arg in ty.walk() {
+            let GenericArgKind::Type(part) = arg.kind() else {
+                continue;
+            };
+            match part.kind() {
+                ty::Adt(adt, _) => found.extend(keys.key_for_def(adt.did())),
+                ty::Alias(_, alias) => {
+                    if let ty::Opaque { def_id } = alias.kind {
+                        pending.extend(opaque_outputs(tcx, def_id));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+fn opaque_outputs(tcx: TyCtxt<'_>, opaque: DefId) -> Vec<ty::Ty<'_>> {
+    tcx.explicit_item_bounds(opaque)
+        .skip_binder()
+        .iter()
+        .filter_map(|(clause, _)| match clause.kind().skip_binder() {
+            ty::ClauseKind::Projection(projection) => projection.term.as_type(),
+            _ => None,
+        })
+        .collect()
 }
 
 fn layer_type(

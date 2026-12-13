@@ -1,14 +1,23 @@
 //! Facts about the definitions of a crate: items, fields, variants, associated items, traits
 //! and trait impls.
 
+use std::collections::BTreeSet;
+
 use rustc_abi::ExternAbi;
+use rustc_ast::attr::data_structures::CfgEntry;
+use rustc_attr_ir::{Attribute, AttributeKind};
+use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
-use rustc_hir::{self as hir, Impl, ImplItemKind, ItemKind, TraitItemKind, VariantData};
+use rustc_hir::{
+    self as hir, Impl, ImplItemKind, ItemKind, PathSegment, TraitItemKind, UseKind, UseTree,
+    VariantData,
+};
 use rustc_middle::ty::{self, GenericArgKind, TyCtxt};
-use rustc_span::{ExpnKind, MacroKind, Span};
+use rustc_span::{ExpnKind, Ident, MacroKind, Span, kw, sym};
 
 use korsai::wire::{
-    CanonicalKey, CrateFacts, RawCrateAllow, RawItem, RawTraitImpl, RawTraitInfo, WireFieldFacts,
+    CanonicalKey, CrateFacts, RawCrateAllow, RawImportPath, RawItem, RawReexport, RawTraitImpl,
+    RawTraitInfo, ReexportKind, WireFieldFacts, WireItemKind, WireVis,
 };
 
 use crate::blocking;
@@ -25,6 +34,8 @@ pub struct Definitions<'a> {
     items: Vec<RawItem>,
     traits: Vec<RawTraitInfo>,
     trait_impls: Vec<RawTraitImpl>,
+    reexports: Vec<RawReexport>,
+    import_paths: Vec<RawImportPath>,
 }
 
 impl<'a> Definitions<'a> {
@@ -35,6 +46,8 @@ impl<'a> Definitions<'a> {
             items: Vec::new(),
             traits: Vec::new(),
             trait_impls: Vec::new(),
+            reexports: Vec::new(),
+            import_paths: Vec::new(),
         }
     }
 }
@@ -46,6 +59,11 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
             && imp.of_trait.is_some()
         {
             self.trait_impl(cx, item.owner_id.def_id);
+        }
+        if let ItemKind::Use(tree) = &item.kind
+            && !generated
+        {
+            self.use_tree(cx, item.owner_id.def_id, tree, &[]);
         }
         if !generated {
             let mut item_cx = ItemCx {
@@ -63,6 +81,12 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
         facts.items = self.items;
         facts.traits = self.traits;
         facts.trait_impls = self.trait_impls;
+        facts.reexports = self.reexports;
+        facts.reexports.sort();
+        facts.reexports.dedup();
+        facts.import_paths = self.import_paths;
+        facts.import_paths.sort();
+        facts.import_paths.dedup();
     }
 }
 
@@ -88,7 +112,133 @@ impl Definitions<'_> {
                 matches!(arg.kind(), GenericArgKind::Type(ty) if matches!(ty.kind(), ty::Param(_)))
             }),
             test: self.test_target,
+            self_key: match self_ty.kind() {
+                ty::Adt(adt, _) if cx.keys.is_workspace_def(adt.did()) => {
+                    cx.keys.key_for_def(adt.did())
+                }
+                _ => None,
+            },
         });
+    }
+
+    /// Records a `pub` name for another package's definition, and each import through the
+    /// crate of a workspace package. `outer` holds the segments of the enclosing `{..}` lists.
+    fn use_tree<'tcx>(
+        &mut self,
+        cx: &Cx<'_, 'tcx>,
+        def_id: LocalDefId,
+        tree: &'tcx UseTree<'tcx>,
+        outer: &[&'tcx PathSegment<'tcx>],
+    ) {
+        let mut segments = outer.to_vec();
+        segments.extend(tree.prefix.segments.iter());
+        let (res, name) = match tree.kind {
+            UseKind::Nested { items } => {
+                for (inner, _, inner_did) in items {
+                    self.use_tree(cx, *inner_did, inner, &segments);
+                }
+                return;
+            }
+            UseKind::Single(ident) => (
+                tree.prefix.res.type_ns.or(tree.prefix.res.value_ns),
+                Some(ident),
+            ),
+            UseKind::Glob => (tree.prefix.res.type_ns, None),
+        };
+        let Some(Res::Def(def_kind, target_did)) = res else {
+            return;
+        };
+        let target = match (name, def_kind) {
+            (Some(_), DefKind::Mod) | (None, _) => None,
+            (Some(_), _) => match cx.keys.key_for_def(target_did) {
+                Some(key) => Some(key),
+                None => return,
+            },
+        };
+        let span = name.map_or(tree.prefix.span, |ident| ident.span);
+        let (file, line, column) = cx.sites.definition(span);
+        if let Some(target) = &target {
+            self.import_path(cx, def_id, target, &segments, (file.clone(), line, column));
+        }
+        let Some(current) = cx.keys.package_for_def(def_id.to_def_id()) else {
+            return;
+        };
+        let Some(target_package) = cx.keys.package_for_def(target_did) else {
+            return;
+        };
+        if target_package == current || !cx.tcx.visibility(def_id).is_public() {
+            return;
+        }
+        let alias = match (name, &target) {
+            (Some(ident), Some(target)) => Some(alias_key(cx, def_id, current, target, ident)),
+            _ => None,
+        };
+        self.reexports.push(RawReexport {
+            module: cx.keys.module_path(def_id.to_def_id()),
+            kind: if target.is_some() {
+                ReexportKind::Use
+            } else {
+                ReexportKind::Glob
+            },
+            alias,
+            target,
+            target_package: target_package.to_owned(),
+            file,
+            line,
+            column,
+        });
+    }
+
+    fn import_path(
+        &mut self,
+        cx: &Cx<'_, '_>,
+        def_id: LocalDefId,
+        target: &CanonicalKey,
+        segments: &[&PathSegment<'_>],
+        (file, line, column): (Option<String>, u32, u32),
+    ) {
+        let mut written = segments
+            .iter()
+            .filter(|segment| segment.ident.name != kw::PathRoot)
+            .peekable();
+        let Some(first) = written.peek() else {
+            return;
+        };
+        let Res::Def(DefKind::Mod, crate_did) = first.res else {
+            return;
+        };
+        if crate_did.is_local() || !crate_did.is_crate_root() {
+            return;
+        }
+        let Some(via) = cx.keys.package_for_def(crate_did) else {
+            return;
+        };
+        self.import_paths.push(RawImportPath {
+            module: cx.keys.module_path(def_id.to_def_id()),
+            target: target.clone(),
+            via: via.to_owned(),
+            written: written
+                .map(|segment| segment.ident.as_str().to_owned())
+                .collect(),
+            file,
+            line,
+            column,
+        });
+    }
+}
+
+fn alias_key(
+    cx: &Cx<'_, '_>,
+    def_id: LocalDefId,
+    package: &str,
+    target: &CanonicalKey,
+    ident: Ident,
+) -> CanonicalKey {
+    CanonicalKey {
+        package: package.to_owned(),
+        module: cx.keys.module_path(def_id.to_def_id()),
+        kind: target.kind,
+        name: ident.as_str().to_owned(),
     }
 }
 
@@ -141,7 +291,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                             name: variant.ident.span,
                             ..written.clone()
                         };
-                        let raw = self.raw(variant_key.clone(), Some(key.clone()), &at);
+                        let raw =
+                            self.raw(variant.def_id, variant_key.clone(), Some(key.clone()), &at);
                         self.out.items.push(raw);
                         self.fields(&variant.data, &written.owner, &variant_key);
                     }
@@ -149,13 +300,14 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             }
             ItemKind::Trait { items, .. } => self.trait_items(local_did, &key, &written, items),
             ItemKind::TyAlias(..) => {
-                let mut raw = self.raw(key, None, &written);
+                self.alias_reexport(local_did, &key, &written);
+                let mut raw = self.raw(local_did, key, None, &written);
                 self.set_dead_code(&mut raw, local_did);
                 self.out.items.push(raw);
             }
             ItemKind::Const(..) | ItemKind::Static(..) => {
                 let ffi = errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, item.span);
-                let mut raw = self.raw(key, None, &written);
+                let mut raw = self.raw(local_did, key, None, &written);
                 self.set_dead_code(&mut raw, local_did);
                 raw.is_entry_or_ffi = ffi;
                 self.out.items.push(raw);
@@ -165,6 +317,34 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         }
     }
 
+    fn alias_reexport(&mut self, local_did: LocalDefId, key: &CanonicalKey, written: &Written) {
+        let ty = self
+            .tcx
+            .type_of(local_did)
+            .instantiate_identity()
+            .skip_normalization();
+        let ty::Adt(adt, _) = ty.kind() else {
+            return;
+        };
+        let Some(target_package) = self.keys.package_for_def(adt.did()) else {
+            return;
+        };
+        if target_package == key.package || !self.tcx.visibility(local_did).is_public() {
+            return;
+        }
+        let (file, line, column) = self.sites.definition(written.name);
+        self.out.reexports.push(RawReexport {
+            module: written.owner.clone(),
+            alias: Some(key.clone()),
+            target: self.keys.key_for_def(adt.did()),
+            target_package: target_package.to_owned(),
+            kind: ReexportKind::TypeAlias,
+            file,
+            line,
+            column,
+        });
+    }
+
     fn push_adt(
         &mut self,
         local_did: LocalDefId,
@@ -172,7 +352,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         written: &Written,
         span: Span,
     ) {
-        let mut raw = self.raw(key.clone(), None, written);
+        let mut raw = self.raw(local_did, key.clone(), None, written);
         self.set_dead_code(&mut raw, local_did);
         raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, false, &key.name, span);
         raw.is_cli_dto = self.scan.cli_dto_types.contains(&local_did.to_def_id());
@@ -196,7 +376,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             has_members: !items.is_empty(),
             is_supertrait: self.scan.supertraits.contains(key),
         });
-        let mut raw = self.raw(key.clone(), None, written);
+        let mut raw = self.raw(local_did, key.clone(), None, written);
         self.set_dead_code(&mut raw, local_did);
         self.out.items.push(raw);
         for &trait_item in items {
@@ -206,7 +386,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     name: trait_item.ident.span,
                     ..written.clone()
                 };
-                let mut raw = self.raw(item_key, Some(key.clone()), &at);
+                let mut raw =
+                    self.raw(trait_item.owner_id.def_id, item_key, Some(key.clone()), &at);
                 raw.takes_self = matches!(&trait_item.kind, TraitItemKind::Fn(sig, _) if sig.decl.implicit_self().has_implicit_self());
                 self.out.items.push(raw);
             }
@@ -227,7 +408,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         let is_extern = !matches!(sig.header.abi, ExternAbi::Rust);
         let ffi = errors::is_entry_or_ffi(self.tcx, local_did, is_extern, &key.name, item.span)
             || is_wasm_bindgen_export(&self.scan.wasm_exports, &key.name);
-        let mut raw = self.raw(key, None, written);
+        let mut raw = self.raw(local_did, key, None, written);
         raw.takes_self = sig.decl.implicit_self().has_implicit_self();
         raw.own_test = own_test;
         self.set_dead_code(&mut raw, local_did);
@@ -266,7 +447,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     .is_reachable(field.def_id),
                 from_macro: is_non_include_macro(field.span),
             };
-            let mut raw = self.raw(key, Some(parent.clone()), &written);
+            let mut raw = self.raw(field.def_id, key, Some(parent.clone()), &written);
             raw.field = Some(WireFieldFacts {
                 shape: types::shape(self.tcx, ty),
                 may_escape: !field.vis_span.is_empty(),
@@ -290,7 +471,12 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             exported: true,
             from_macro: impl_from_macro,
         };
-        let mut raw = self.raw(impl_key.clone(), local_target.clone(), &header);
+        let mut raw = self.raw(
+            impl_local_did,
+            impl_key.clone(),
+            local_target.clone(),
+            &header,
+        );
         raw.trait_impl = trait_impl;
         self.out.items.push(raw);
         let parent = local_target.unwrap_or(impl_key);
@@ -317,7 +503,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             let name = impl_item.ident.as_str();
             let ffi = errors::is_entry_or_ffi(self.tcx, local_did, is_extern, name, impl_item.span)
                 || is_wasm_bindgen_export(&self.scan.wasm_exports, name);
-            let mut raw = self.raw(key, Some(parent.clone()), &written);
+            let mut raw = self.raw(local_did, key, Some(parent.clone()), &written);
             raw.trait_impl = trait_impl;
             self.set_dead_code(&mut raw, local_did);
             raw.is_entry_or_ffi = ffi;
@@ -334,9 +520,22 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         }
     }
 
-    fn raw(&self, key: CanonicalKey, parent: Option<CanonicalKey>, written: &Written) -> RawItem {
+    fn raw(
+        &self,
+        local_did: LocalDefId,
+        key: CanonicalKey,
+        parent: Option<CanonicalKey>,
+        written: &Written,
+    ) -> RawItem {
         let (file, line, column) = self.sites.definition(written.name);
+        let visibility = if key.kind == WireItemKind::Impl {
+            WireVis::Private
+        } else {
+            visibility(self.tcx, local_did)
+        };
         RawItem {
+            visibility,
+            cfg_features: cfg_features(self.tcx, local_did),
             name: key.name.clone(),
             owner: written.owner.clone(),
             kind: key.kind,
@@ -381,6 +580,66 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             }
             _ => None,
         };
+    }
+}
+
+fn visibility(tcx: TyCtxt<'_>, local_did: LocalDefId) -> WireVis {
+    match tcx.visibility(local_did) {
+        ty::Visibility::Public => WireVis::Public,
+        ty::Visibility::Restricted(module) => {
+            let module = module.to_def_id();
+            if module == tcx.parent_module_from_def_id(local_did).to_def_id() {
+                WireVis::Private
+            } else if module.is_crate_root() {
+                WireVis::Crate
+            } else {
+                WireVis::Restricted
+            }
+        }
+    }
+}
+
+/// The features named by the `cfg`s on the definition and on every item and module around it
+/// that a build without `cfg(test)` needs on.
+fn cfg_features(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Vec<String> {
+    let mut features = BTreeSet::new();
+    for local in std::iter::successors(Some(local_did), |&local| tcx.opt_local_parent(local)) {
+        for attr in tcx.hir_attrs(tcx.local_def_id_to_hir_id(local)) {
+            if let Attribute::Parsed(AttributeKind::CfgTrace(entries)) = attr {
+                for (entry, _) in entries {
+                    features.extend(required_features(entry).unwrap_or_default());
+                }
+            }
+        }
+    }
+    features.into_iter().collect()
+}
+
+/// The features that make `entry` true in a build without `cfg(test)`; `None` when nothing
+/// does.
+fn required_features(entry: &CfgEntry) -> Option<BTreeSet<String>> {
+    match entry {
+        CfgEntry::NameValue {
+            name,
+            value: Some(value),
+            ..
+        } if *name == sym::feature => Some(BTreeSet::from([value.as_str().to_owned()])),
+        CfgEntry::NameValue {
+            name, value: None, ..
+        } if *name == sym::test => None,
+        CfgEntry::Bool(false, _) => None,
+        CfgEntry::All(entries, _) => entries.iter().try_fold(BTreeSet::new(), |mut all, entry| {
+            all.extend(required_features(entry)?);
+            Some(all)
+        }),
+        CfgEntry::Any(entries, _) => entries
+            .iter()
+            .filter_map(required_features)
+            .reduce(|common, next| common.intersection(&next).cloned().collect()),
+        CfgEntry::NameValue { .. }
+        | CfgEntry::Not(..)
+        | CfgEntry::Bool(true, _)
+        | CfgEntry::Version(..) => Some(BTreeSet::new()),
     }
 }
 

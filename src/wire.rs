@@ -259,6 +259,10 @@ pub struct CrateFacts {
     pub layer_fns: Vec<RawLayerFn>,
     #[serde(default)]
     pub layer_types: Vec<RawLayerType>,
+    #[serde(default)]
+    pub reexports: Vec<RawReexport>,
+    #[serde(default)]
+    pub import_paths: Vec<RawImportPath>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -313,6 +317,28 @@ pub struct RawItem {
     /// The bare crate-root `#![allow(dead_code)]` that silences this item, if any.
     #[serde(default)]
     pub crate_allow: Option<RawCrateAllow>,
+    #[serde(default)]
+    pub visibility: WireVis,
+    /// The features that a production build needs to compile the item: those of each
+    /// `cfg(feature = "..")` on it and on the items and modules around it, sorted.
+    #[serde(default)]
+    pub cfg_features: Vec<String>,
+}
+
+/// How far a definition's own visibility reaches. A trait impl member has the trait's.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum WireVis {
+    /// `pub`.
+    Public,
+    /// `pub(crate)`, or `pub(in ..)` up to the crate root.
+    Crate,
+    /// `pub(super)` or `pub(in ..)` short of the crate root.
+    Restricted,
+    /// No `pub`; also an impl block, which has no visibility of its own.
+    #[default]
+    Private,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -426,6 +452,51 @@ pub struct RawTraitImpl {
     pub self_in_trait_crate: bool,
     pub is_blanket: bool,
     pub test: bool,
+    /// The self type, references peeled, when it is a workspace struct, enum or union.
+    #[serde(default)]
+    pub self_key: Option<CanonicalKey>,
+}
+
+/// A `pub` name in one package for a definition of another workspace package.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RawReexport {
+    /// The module of the `pub use` or `pub type`.
+    pub module: Vec<String>,
+    /// The name the re-export adds; `None` for a glob, a module or a crate.
+    pub alias: Option<CanonicalKey>,
+    /// The definition it names; `None` for a glob, a module or a crate.
+    pub target: Option<CanonicalKey>,
+    /// The package of the definition.
+    pub target_package: String,
+    pub kind: ReexportKind,
+    pub file: Option<String>,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ReexportKind {
+    /// `pub use other::Item;`
+    Use,
+    /// `pub type Alias = other::Item;`
+    TypeAlias,
+    /// `pub use other::*;`, `pub use other::module;` or `pub use other;`.
+    Glob,
+}
+
+/// A `use` of a workspace definition through the crate of another workspace package.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RawImportPath {
+    /// The module of the `use`.
+    pub module: Vec<String>,
+    pub target: CanonicalKey,
+    /// The package whose crate the path starts at.
+    pub via: String,
+    /// The path as written, the crate name first.
+    pub written: Vec<String>,
+    pub file: Option<String>,
+    pub line: u32,
+    pub column: u32,
 }
 
 /// An error handled only by logging it, after which the code goes on as if the call had
@@ -619,6 +690,10 @@ pub struct RawLayerFn {
     pub file: Option<String>,
     pub line: u32,
     pub column: u32,
+    /// The workspace structs, enums, unions and aliases that its parameters and its return
+    /// type name, generic arguments included.
+    #[serde(default)]
+    pub sig_types: Vec<CanonicalKey>,
 }
 
 /// A workspace struct or enum that holds inherent functions, as a `pass-through-layer` candidate.

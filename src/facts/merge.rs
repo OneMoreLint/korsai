@@ -216,6 +216,16 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
     for raw in &mut krate.trait_impls {
         key(&mut raw.impl_key);
         key(&mut raw.trait_key);
+        raw.self_key.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.reexports {
+        path(&mut raw.module);
+        raw.alias.iter_mut().for_each(key);
+        raw.target.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.import_paths {
+        path(&mut raw.module);
+        key(&mut raw.target);
     }
     keys(&mut krate.derive_used);
     for raw in &mut krate.log_swallows {
@@ -252,6 +262,7 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
             key(target);
             unsegment_layer(layer, &package, segment);
         }
+        keys(&mut raw.sig_types);
     }
     for raw in &mut krate.layer_types {
         key(&mut raw.key);
