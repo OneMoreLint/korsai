@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::facts::Program;
-use crate::lints::report::{counted, key_path, listed, module_location};
+use crate::lints::report::{counted, key_path, legit, listed, module_location};
 use crate::lints::{Diagnostic, Lint, Location};
 use crate::wire::{CanonicalKey, RawLayerFn, WireLayer};
 
@@ -82,7 +82,16 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             key: name.clone(),
             message: format!("`{name}` is a pass-through layer over `{target_name}`"),
             location: location(program, layer, functions),
-            notes: vec![
+            fix: format!(
+                "have callers use `{target_name}` directly and delete the forwarding functions of `{name}`, or give `{name}` real work such as validation, caching or error mapping"
+            ),
+            legit_if: legit(
+                Lint::PassThroughLayer,
+                &format!(
+                    "`{name}` is a boundary callers must go through, such as the stable API over an internal `{target_name}`"
+                ),
+            ),
+            evidence: vec![
                 format!(
                     "{} of its {} only forward to `{target_name}`, passing their arguments unchanged",
                     forwarders.len(),

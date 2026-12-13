@@ -81,7 +81,18 @@ fn long_file(file: &File) -> Diagnostic {
             file.path, file.prod_lines
         ),
         location: Some(Location::file_start(file.path.clone())),
-        notes: Vec::new(),
+        evidence: vec![format!(
+            "{} lines, not counting doc comments and `#[cfg(test)]` modules",
+            file.prod_lines
+        )],
+        fix: format!(
+            "split `{}` along its responsibilities into submodules",
+            file.path
+        ),
+        legit_if: format!(
+            "the file is one cohesive unit, such as a table or a state machine that reads best in one place; then add `{}` at its top",
+            Lint::LongFile.rule().file_suppression()
+        ),
     }
 }
 
@@ -101,7 +112,7 @@ fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) 
         .iter()
         .map(|&member| member.to_owned())
         .partition(|member| member.ends_with('/'));
-    let notes = [
+    let evidence = [
         (files, "file", "files"),
         (directories, "directory", "directories"),
     ]
@@ -130,6 +141,13 @@ fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) 
             members.len()
         ),
         location: declaring.map(Location::file_start),
-        notes,
+        evidence,
+        fix: format!(
+            "group related files in `{shown}` into submodules, or split it by responsibility"
+        ),
+        legit_if: format!(
+            "the entries are parallel and independent, such as one file per command or per format; then add `{}` at the top of the file that declares them",
+            Lint::WideDirectory.rule().file_suppression()
+        ),
     }
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::report::{Site, item_display, item_location, subject, summarize_sites};
+use super::report::{Site, item_display, item_location, legit, subject, summarize_sites};
 use super::{Diagnostic, Lint};
 use crate::facts::{FileId, ItemId, Program, SwallowedError};
 
@@ -55,9 +55,17 @@ fn report_silent(
     Diagnostic {
         lint: Lint::SilentError,
         message: format!("`{subject}` silently discards errors: {}", summary.labels),
-        key: subject,
         location: summary.location,
-        notes: summary.notes,
+        evidence: summary.notes,
+        fix: format!(
+            "in `{subject}`, replace {} with `?` or real handling; where dropping an error is right, say why in a comment on that line",
+            summary.labels
+        ),
+        legit_if: legit(
+            Lint::SilentError,
+            "every error dropped here cannot happen or does not matter, such as best-effort cleanup",
+        ),
+        key: subject,
     }
 }
 
@@ -80,11 +88,18 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
             message: format!(
                 "`{name}` returns a stringly-typed error (`Result<_, String>` or `&str`)"
             ),
-            key: name,
             location: item_location(program, id),
-            notes: vec![
-                "prefer a structured error enum or `anyhow::Error` over bare strings".to_owned(),
-            ],
+            evidence: vec![format!(
+                "`{name}` is public, so callers outside its module get the failure only as text"
+            )],
+            fix: format!(
+                "give `{name}` an error enum with a variant per failure that implements `std::error::Error`, or return `anyhow::Error` when callers only report it"
+            ),
+            legit_if: legit(
+                Lint::StringlyError,
+                "every caller only shows the message to a person and never tells failures apart",
+            ),
+            key: name,
         });
     }
     diagnostics

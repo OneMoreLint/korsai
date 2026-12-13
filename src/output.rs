@@ -34,10 +34,11 @@ pub fn text(report: &Report) -> String {
                 location.file, location.line, location.column
             );
         }
-        for note in &diagnostic.notes {
-            let _ = writeln!(out, "  = note: {note}");
+        for evidence in &diagnostic.evidence {
+            let _ = writeln!(out, "  = evidence: {evidence}");
         }
-        let _ = writeln!(out, "  = help: {}", rule.help);
+        let _ = writeln!(out, "  = fix: {}", diagnostic.fix);
+        let _ = writeln!(out, "  = legit if: {}", diagnostic.legit_if);
         if diagnostic.location.is_some() {
             let _ = writeln!(out, "  = allow: {}", allow(rule));
         }
@@ -98,8 +99,9 @@ pub fn json(report: &Report) -> String {
                     "line": location.line,
                     "column": location.column,
                 })),
-                "notes": diagnostic.notes,
-                "help": rule.help,
+                "evidence": diagnostic.evidence,
+                "fix": diagnostic.fix,
+                "legit_if": diagnostic.legit_if,
                 "suppress": allow(rule),
                 "docs": rule.docs(),
             })
@@ -146,9 +148,14 @@ pub fn sarif(report: &Report) -> String {
                     (location.file.as_str(), location.line, location.column)
                 });
             let mut text = diagnostic.message.clone();
-            for note in &diagnostic.notes {
-                let _ = write!(text, "\nnote: {note}");
+            for evidence in &diagnostic.evidence {
+                let _ = write!(text, "\nevidence: {evidence}");
             }
+            let _ = write!(
+                text,
+                "\nfix: {}\nlegit if: {}",
+                diagnostic.fix, diagnostic.legit_if
+            );
             json!({
                 "ruleId": rule.name,
                 "ruleIndex": diagnostic.lint as usize,

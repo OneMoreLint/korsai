@@ -83,10 +83,8 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
         .find(|diagnostic| diagnostic.key == "mixed::missing_reason")
         .unwrap();
     assert_eq!(
-        missing.notes,
-        [
-            "`korsai: allow(unwired-code)` at src/main.rs:28 is ignored because it gives no reason; write `// korsai: allow(unwired-code) — <reason>`"
-        ]
+        missing.evidence.last().unwrap(),
+        "`korsai: allow(unwired-code)` at src/main.rs:28 is ignored because it gives no reason; write `// korsai: allow(unwired-code) — <reason>`"
     );
     assert_eq!(
         report.notes,
@@ -144,7 +142,7 @@ fn text_output_is_grouped_by_file_and_counts_grammatically() {
         ]
     );
     assert!(text.contains(
-        "error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`\n  --> src/main.rs:13:4\n  = help: wire the item"
+        "error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`\n  --> src/main.rs:13:4\n  = evidence: the `#[allow(dead_code)]` gives no `reason`"
     ));
     assert!(text.contains("  = allow: // korsai: allow(unwired-code) — <reason>\n"));
     assert!(text.contains(
@@ -307,8 +305,9 @@ fn json_and_sarif_carry_rule_metadata() {
         "fingerprint",
         "message",
         "location",
-        "notes",
-        "help",
+        "evidence",
+        "fix",
+        "legit_if",
         "suppress",
         "docs",
     ] {

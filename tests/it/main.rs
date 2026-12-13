@@ -299,7 +299,7 @@ fn pass_through_layer() {
     );
     // Constructors stay out of the count.
     assert_eq!(
-        report(&found, "shop::locked::BuiltService").notes[0],
+        report(&found, "shop::locked::BuiltService").evidence[0],
         "3 of its 4 public functions only forward to `shop::repo::UserRepository`, passing their arguments unchanged"
     );
     check(&[case("shallow", None, &[]), case("generic_bound", None, &[])]);
@@ -340,7 +340,7 @@ fn inert_config_field() {
     let notes: Vec<String> = found
         .into_iter()
         .filter(|diagnostic| diagnostic.key.ends_with("verbose_logging"))
-        .flat_map(|diagnostic| diagnostic.notes)
+        .flat_map(|diagnostic| diagnostic.evidence)
         .collect();
     assert!(
         notes
@@ -376,6 +376,14 @@ fn time_in_test() {
 }
 
 fn layout(modules: usize, lines: usize) -> BTreeSet<String> {
+    keys(layout_workspace(modules, lines))
+        .into_iter()
+        .filter(|key| key.starts_with("wide-directory") || key.starts_with("long-file"))
+        .collect()
+}
+
+/// The `clean` fixture rewritten to `modules` sibling files, the first `lines` long.
+fn layout_workspace(modules: usize, lines: usize) -> PathBuf {
     let root = workspace("clean", None);
     let src = root.join("src");
     for entry in fs::read_dir(&src).unwrap() {
@@ -399,10 +407,7 @@ fn layout(modules: usize, lines: usize) -> BTreeSet<String> {
         "// pad\n".repeat(lines.saturating_sub(1))
     );
     fs::write(src.join("m00.rs"), long_file).unwrap();
-    keys(root)
-        .into_iter()
-        .filter(|key| key.starts_with("wide-directory") || key.starts_with("long-file"))
-        .collect()
+    root
 }
 
 #[test]
@@ -1049,10 +1054,10 @@ fn unwired_code_follows_reachability_and_reports_dead_groups() {
         engine.message,
         "4 items around `prec_unwired::Engine` are unreachable from production code"
     );
-    assert_eq!(engine.notes.len(), 4);
+    assert_eq!(engine.evidence.len(), 4);
     let ping = report(&found, "prec_unwired::ping");
     assert!(
-        ping.notes
+        ping.evidence
             .iter()
             .any(|note| note.ends_with("`prec_unwired::pong`"))
     );
@@ -1103,7 +1108,7 @@ fn blocking_in_async_tables_offloads_and_future_returning_roots() {
     );
     assert!(
         report(&found, "prec_async::main")
-            .notes
+            .evidence
             .iter()
             .any(|note| note.starts_with("startup code in `main`"))
     );
@@ -1344,19 +1349,24 @@ fn ident_crate_root_allow_is_reported_once_at_the_attribute() {
         ("bare/src/lib.rs", 1)
     );
     let hidden: Vec<&String> = bare
-        .notes
+        .evidence
         .iter()
         .filter(|note| note.starts_with("hidden: "))
         .collect();
     assert_eq!(hidden.len(), 10);
     assert_eq!(hidden[0], "hidden: `bare::dead_00`");
-    assert!(bare.notes.contains(&"and 2 more".to_owned()));
-    assert!(!bare.notes.iter().any(|note| note.contains("module_level")));
+    assert!(bare.evidence.contains(&"and 2 more".to_owned()));
+    assert!(
+        !bare
+            .evidence
+            .iter()
+            .any(|note| note.contains("module_level"))
+    );
     let tool = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.key.starts_with("tool/"))
         .unwrap();
-    assert_eq!(tool.notes[0], "hidden: `tool::leftover`");
+    assert_eq!(tool.evidence[0], "hidden: `tool::leftover`");
 }
 
 fn configured_keys(configuration: &Configuration) -> BTreeSet<String> {
@@ -1762,7 +1772,7 @@ fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
     );
     assert_eq!(load.location.as_ref().map(|l| l.line), Some(45));
     assert_eq!(
-        load.notes,
+        load.evidence,
         [
             "the `Err` arm only calls `log::warn!`, then returns `Ok(Config::default())`",
             "it returns `Result`, so `?` could have passed the error on",
@@ -1770,7 +1780,7 @@ fn log_and_swallow_reports_logged_errors_that_continue_as_success() {
     );
     let refresh = report(&found, "swallow_log::async_refresh std::fs::remove_file");
     assert_eq!(
-        refresh.notes[1],
+        refresh.evidence[1],
         "it returns `Result`, so `?` could have passed the error on"
     );
 }
@@ -1805,7 +1815,7 @@ fn error_source_erasure_reports_conversions_to_text() {
         "`erasure_map_err::read_anyhow` turns the `std::io::Error` from `std::fs::read_to_string` into text with `anyhow::anyhow!`, dropping its `source()` chain"
     );
     assert_eq!(
-        anyhow.notes[1],
+        anyhow.evidence[1],
         "`anyhow::Error` keeps the cause chain with `.context(..)` / `.with_context(..)`"
     );
     let lossy = report(
@@ -1813,7 +1823,7 @@ fn error_source_erasure_reports_conversions_to_text() {
         "erasure_map_err::read_to_string_lossy std::fs::read_to_string",
     );
     assert_eq!(
-        lossy.notes,
+        lossy.evidence,
         [
             "`map_err` only uses the error through `to_string()` to build the `AppError`",
             "`AppError::Io` holds a `std::io::Error`, so `AppError` can carry a source",
@@ -1871,13 +1881,13 @@ fn detached_fallible_task_reports_dropped_handles_of_fallible_tasks() {
     assert!(message("task_detached::detached_task").contains("detached by `.detach()`"));
     assert!(
         report(&found, "task_detached::let_underscore")
-            .notes
+            .evidence
             .iter()
             .any(|note| note.starts_with("the task runs `Worker::run`"))
     );
     assert!(
         report(&found, "task_detached::option_as_failure")
-            .notes
+            .evidence
             .iter()
             .any(|note| note
                 .starts_with("src/main.rs:78: the task gives up with `?` on an `Option`"))
@@ -1910,7 +1920,7 @@ fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters()
     );
     assert_eq!(send.location.as_ref().unwrap().line, 55);
     assert_eq!(
-        send.notes,
+        send.evidence,
         [
             "its comment calls it a placeholder: \"In a real implementation, this would talk to the SMTP relay.\""
         ]
@@ -1924,7 +1934,7 @@ fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters()
             &found,
             "stub_fake::store::<PostgresRepository as Repository>::save"
         )
-        .notes
+        .evidence
         .iter()
         .any(|note| note.contains("TODO: persist to postgres"))
     );
@@ -1977,7 +1987,7 @@ fn log_and_swallow_reports_the_main_effect_of_result_functions_only() {
         "swallow_main::logged_default std::fs::read_to_string",
     );
     assert_eq!(
-        logged.notes,
+        logged.evidence,
         [
             "the `map_err` closure before `.unwrap_or_default()` only calls `log::warn!`, then continues with `Default::default()`",
             "it returns `Result`, so `?` could have passed the error on",
@@ -2007,7 +2017,7 @@ fn error_source_erasure_reports_err_branches_methods_and_foreign_constructors() 
 
     let arm = report(&found, "erasure_arms::arm_bail std::fs::read_to_string");
     assert_eq!(
-        arm.notes,
+        arm.evidence,
         [
             "the `Err` arm only uses the error through `anyhow::bail!` to build the `anyhow::Error`",
             "`anyhow::Error` keeps the cause chain with `.context(..)` / `.with_context(..)`",
@@ -2018,12 +2028,12 @@ fn error_source_erasure_reports_err_branches_methods_and_foreign_constructors() 
         "erasure_arms::foreign_custom std::fs::read_to_string",
     );
     assert_eq!(
-        custom.notes[1],
+        custom.evidence[1],
         "`foreign::Kind::custom` builds it from the error itself"
     );
     let into = report(&found, "erasure_arms::foreign_into std::fs::read_to_string");
     assert_eq!(
-        into.notes[1],
+        into.evidence[1],
         "`foreign::Wrapped::new` builds it from the error itself"
     );
     let method = report(&found, "erasure_arms::method_result read_at");
@@ -2120,11 +2130,11 @@ fn fake_implementation_matches_marker_words_log_macros_empty_values_and_platform
         ])
     );
     assert_eq!(
-        report(&found, "stub_shapes::Feed::names").notes,
+        report(&found, "stub_shapes::Feed::names").evidence,
         ["its comment calls it a placeholder: \"todo: batch lookup\""]
     );
     assert_eq!(
-        report(&found, "stub_shapes::Feed::details").notes,
+        report(&found, "stub_shapes::Feed::details").evidence,
         ["its comment calls it a placeholder: \"In production this would call the explorer API.\""]
     );
 }
@@ -2166,5 +2176,72 @@ fn inert_config_field_output_handlers_and_registries() {
     assert_eq!(
         only("inert_library", Some("registry"), rule),
         BTreeSet::new()
+    );
+}
+
+#[test]
+fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
+    let roots = [
+        "col_locations",
+        "module_cycle",
+        "tangle",
+        "field_leak",
+        "pass_layer",
+        "swallow_log",
+        "erasure_map_err",
+        "task_detached",
+        "stub_fake",
+        "inert_config",
+        "ident_crate_allow",
+        "ux_mixed",
+    ]
+    .map(|fixture| workspace(fixture, None))
+    .into_iter()
+    .chain([layout_workspace(16, 2_001)]);
+    let mut rules = BTreeSet::new();
+    for root in roots {
+        for diagnostic in diagnostics(root) {
+            let name = diagnostic.lint.name();
+            rules.insert(name);
+            assert!(
+                !diagnostic.evidence.is_empty(),
+                "{name} {}: no evidence",
+                diagnostic.key
+            );
+            // The fix names the code involved, and the legit-if says how to keep it.
+            assert!(diagnostic.fix.contains('`'), "{name}: {}", diagnostic.fix);
+            assert!(
+                diagnostic.legit_if.contains("; then "),
+                "{name}: {}",
+                diagnostic.legit_if
+            );
+        }
+    }
+    assert_eq!(rules.len(), 17, "{rules:?}");
+
+    let found = diagnostics(workspace("prec_async", None));
+    let direct = found
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.lint == korsai::Lint::BlockingInAsync
+                && diagnostic.key == "prec_async::boxed_direct"
+        })
+        .unwrap();
+    assert_eq!(
+        direct.fix,
+        "in `prec_async::boxed_direct`, use the async versions (`std::fs::read_to_string` → `tokio::fs::read_to_string`) or move the blocking calls into `tokio::task::spawn_blocking`"
+    );
+    let found = diagnostics(workspace("module_cycle", None));
+    assert!(
+        found[0]
+            .fix
+            .starts_with("cut the circle where it is thinnest: `"),
+        "{}",
+        found[0].fix
+    );
+    let found = diagnostics(workspace("stub_fake", None));
+    assert_eq!(
+        report(&found, "stub_fake::send_email").fix,
+        "implement `stub_fake::send_email` so that it uses `to`, `subject` and `body`; until then, make the placeholder fail loudly with `todo!()` or an error"
     );
 }

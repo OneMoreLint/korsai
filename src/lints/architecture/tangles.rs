@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::facts::{ItemId, ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId};
-use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, listed};
+use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, legit, listed};
 use crate::lints::{Diagnostic, Lint};
 
 #[derive(Default)]
@@ -126,8 +126,8 @@ fn diagnostic(
             (names, tie)
         })
         .collect();
-    let (location, tie_notes) = circle_report(program, "knows", ties);
-    let mut notes = vec![format!("members: {}", listed(&names))];
+    let circle = circle_report(program, "knows", ties);
+    let mut evidence = vec![format!("members: {}", listed(&names))];
     if written.modules.len() > 1 {
         let mut modules: Vec<String> = written
             .modules
@@ -135,9 +135,15 @@ fn diagnostic(
             .map(|&module| program.tree.display(module))
             .collect();
         modules.sort();
-        notes.push(format!("written in: {}", listed(&modules)));
+        evidence.push(format!("written in: {}", listed(&modules)));
     }
-    notes.extend(tie_notes);
+    evidence.extend(circle.evidence);
+    let fix = match circle.thinnest {
+        Some(thinnest) => format!(
+            "cut the circle where it is thinnest: {thinnest}, so move that, or invert the dependency behind a trait or a callback"
+        ),
+        None => "break the circle: pull the shared core into its own module, or invert one dependency behind a trait or a callback".to_owned(),
+    };
     let count = names.len();
     let message = match (written.modules.len(), written.modules.first()) {
         (1, Some(&only)) => format!(
@@ -153,7 +159,12 @@ fn diagnostic(
         lint: Lint::Tangle,
         key: names.join(","),
         message,
-        location,
-        notes,
+        location: circle.location,
+        evidence,
+        fix,
+        legit_if: legit(
+            Lint::Tangle,
+            "the circle is one concept, such as a recursive data structure and the functions that walk it",
+        ),
     }
 }

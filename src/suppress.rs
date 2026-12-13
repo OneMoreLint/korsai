@@ -165,7 +165,7 @@ pub fn apply(
             if has_reason {
                 allowed = true;
             } else {
-                diagnostic.notes.push(format!(
+                diagnostic.evidence.push(format!(
                     "`korsai: allow({name})` at {}:{directive_line} is ignored because it gives no reason; write `// korsai: allow({name}) — <reason>`",
                     location.file
                 ));

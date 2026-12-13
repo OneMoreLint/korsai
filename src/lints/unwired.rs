@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::report::{HELD_IN_MIND, counted, item_display, item_location};
-use super::{Diagnostic, Lint};
+use super::{Diagnostic, Lint, Location};
 use crate::facts::{ItemId, ItemKind, Program};
 
 const MAX_ANCESTOR_DEPTH: usize = 8;
@@ -347,10 +347,22 @@ fn report_suppressed(program: &Program, id: ItemId) -> Diagnostic {
         message: format!(
             "`{name}` is unused in production and suppressed with `#[allow(dead_code)]`"
         ),
-        key: name,
         location: item_location(program, id),
-        notes: Vec::new(),
+        evidence: vec![
+            "the `#[allow(dead_code)]` gives no `reason`, so it reads as hiding dead code"
+                .to_owned(),
+        ],
+        fix: format!("delete `{name}`, or call it from production code and drop the allow"),
+        legit_if: kept_on_purpose(&format!("`{name}`")),
+        key: name,
     }
+}
+
+/// When unused items are fine: korsai cannot see every use.
+fn kept_on_purpose(what: &str) -> String {
+    format!(
+        "{what} is used where korsai cannot see, such as by symbol name, through FFI, or by a build configuration not checked here; then add `#[allow(dead_code, reason = \"<reason>\")]`"
+    )
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -399,23 +411,7 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
     let test_count: usize = group.iter().map(|id| refs.test[id.index()]).sum();
 
     if let [(only, _)] = members.as_slice() {
-        let message = if test_count > 0 {
-            format!(
-                "`{name}` is only referenced from tests ({})",
-                counted(test_count, "test reference")
-            )
-        } else if refs.prod[only.index()] > 0 {
-            format!("`{name}` is only referenced from code production never reaches")
-        } else {
-            format!("`{name}` is never referenced in production code")
-        };
-        return Some(Diagnostic {
-            lint: Lint::UnwiredCode,
-            key: name,
-            message,
-            location,
-            notes: Vec::new(),
-        });
+        return Some(report_single(refs, *only, name, location, test_count));
     }
 
     let size = counted(members.len(), "item");
@@ -427,7 +423,7 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
     } else {
         format!("{size} around `{name}` are unreachable from production code")
     };
-    let mut notes: Vec<String> = members
+    let mut evidence: Vec<String> = members
         .iter()
         .take(HELD_IN_MIND)
         .map(|(id, place)| {
@@ -444,18 +440,80 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
         })
         .collect();
     if members.len() > HELD_IN_MIND {
-        notes.push(format!(
+        evidence.push(format!(
             "and {}",
             counted(members.len() - HELD_IN_MIND, "more item")
         ));
     }
     Some(Diagnostic {
         lint: Lint::UnwiredCode,
-        key: name,
         message,
         location,
-        notes,
+        evidence,
+        fix: if test_count > 0 {
+            format!(
+                "delete these {size} and the tests that only exercise them, starting with `{name}`, which nothing else in the group uses; or call `{name}` from production code"
+            )
+        } else {
+            format!(
+                "delete these {size}, starting with `{name}`, which nothing else in the group uses; or call `{name}` from production code"
+            )
+        },
+        legit_if: kept_on_purpose("the group"),
+        key: name,
     })
+}
+
+/// A dead item alone: no other unused item references it or is referenced by it.
+fn report_single(
+    refs: &Refs,
+    only: ItemId,
+    name: String,
+    location: Option<Location>,
+    test_count: usize,
+) -> Diagnostic {
+    let fix = if test_count > 0 {
+        format!(
+            "delete `{name}` and the tests that only exercise it, or call it from production code"
+        )
+    } else {
+        format!("delete `{name}`, or call it from production code")
+    };
+    let unreachable = refs.prod[only.index()];
+    let (message, evidence) = if test_count > 0 {
+        (
+            format!(
+                "`{name}` is only referenced from tests ({})",
+                counted(test_count, "test reference")
+            ),
+            format!(
+                "{} and no production reference",
+                counted(test_count, "test reference")
+            ),
+        )
+    } else if unreachable > 0 {
+        (
+            format!("`{name}` is only referenced from code production never reaches"),
+            format!(
+                "{} from code that no binary `main`, entry point or public library API reaches",
+                counted(unreachable, "reference")
+            ),
+        )
+    } else {
+        (
+            format!("`{name}` is never referenced in production code"),
+            "nothing references it outside its own definition".to_owned(),
+        )
+    };
+    Diagnostic {
+        lint: Lint::UnwiredCode,
+        message,
+        location,
+        evidence: vec![evidence],
+        fix,
+        legit_if: kept_on_purpose(&format!("`{name}`")),
+        key: name,
+    }
 }
 
 fn mark_with_parents(program: &Program, bucket: &mut [usize], start: ItemId) {

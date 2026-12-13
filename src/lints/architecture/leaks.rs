@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::facts::{ItemId, ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId, Use};
-use crate::lints::report::{HELD_IN_MIND, clickable, counted, item_display, listed};
+use crate::lints::report::{HELD_IN_MIND, clickable, counted, item_display, legit, listed};
 use crate::lints::{Diagnostic, Lint, Location};
 
 pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
@@ -196,7 +196,7 @@ fn diagnostic(
     let home = tree.display(graph.thing(thing).home);
     let type_name = &program.item(owner_type).name;
     let field_name = &program.item(field).name;
-    let mut notes: Vec<String> = sites
+    let mut evidence: Vec<String> = sites
         .iter()
         .take(HELD_IN_MIND)
         .map(|((file, line), (column, user))| {
@@ -209,12 +209,19 @@ fn diagnostic(
         })
         .collect();
     if sites.len() > HELD_IN_MIND {
-        notes.push(format!(
+        evidence.push(format!(
             "and {}",
             counted(sites.len() - HELD_IN_MIND, "more place")
         ));
     }
-    notes.extend(others.iter().cloned());
+    evidence.extend(others.iter().cloned());
+    let mut outsiders: Vec<String> = sites
+        .values()
+        .filter_map(|(_, user)| user.split(", through").next())
+        .map(str::to_owned)
+        .collect();
+    outsiders.sort_unstable();
+    outsiders.dedup();
     Diagnostic {
         lint: Lint::FieldLeak,
         key: format!("{home}::{field_name}"),
@@ -230,6 +237,16 @@ fn diagnostic(
                 line: *line,
                 column: *column,
             }),
-        notes,
+        evidence,
+        fix: format!(
+            "make `{field_name}` private and move the code in {} that uses it into methods of `{type_name}`",
+            listed(&outsiders)
+        ),
+        legit_if: legit(
+            Lint::FieldLeak,
+            &format!(
+                "`{type_name}` is plain data with no invariant tying `{field_name}` to its other fields"
+            ),
+        ),
     }
 }

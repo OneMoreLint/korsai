@@ -20,6 +20,15 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// "`a`", "`a` and `b`", "`a`, `b` and `c`".
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 fn report(program: &Program, stub: &StubFn) -> Diagnostic {
     let name = item_display(program, stub.item);
     let unused: Vec<String> = stub
@@ -27,12 +36,12 @@ fn report(program: &Program, stub: &StubFn) -> Diagnostic {
         .iter()
         .map(|param| format!("`{param}`"))
         .collect();
-    let mut notes = vec![format!(
+    let mut evidence = vec![format!(
         "its comment calls it a placeholder: \"{}\"",
         stub.marker
     )];
     if stub.trait_impl {
-        notes.push("it implements a trait method that has no default body".to_owned());
+        evidence.push("it implements a trait method that has no default body".to_owned());
     }
     Diagnostic {
         lint: Lint::FakeImplementation,
@@ -47,6 +56,14 @@ fn report(program: &Program, stub: &StubFn) -> Diagnostic {
             line: stub.line,
             column: stub.column,
         }),
-        notes,
+        evidence,
+        fix: format!(
+            "implement `{name}` so that it uses {}; until then, make the placeholder fail loudly with `todo!()` or an error",
+            and_list(&unused)
+        ),
+        legit_if: format!(
+            "returning `{}` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder",
+            stub.returns
+        ),
     }
 }

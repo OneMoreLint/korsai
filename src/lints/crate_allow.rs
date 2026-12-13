@@ -36,18 +36,14 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         names.sort();
         names.dedup();
         let file = attr.file.clone().unwrap_or_default();
-        let mut notes: Vec<String> = names
+        let mut evidence: Vec<String> = names
             .iter()
             .take(SHOWN)
             .map(|name| format!("hidden: `{name}`"))
             .collect();
         if let Some(more) = names.len().checked_sub(SHOWN).filter(|&more| more > 0) {
-            notes.push(format!("and {more} more"));
+            evidence.push(format!("and {more} more"));
         }
-        notes.push(
-            "give the allow a `reason = \"..\"`, narrow it to the items that need it, or remove the unused code"
-                .to_owned(),
-        );
         diagnostics.push(Diagnostic {
             lint: Lint::UnwiredCode,
             key: format!("{file}#![allow({})]", attr.lint),
@@ -61,7 +57,15 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
                 line: attr.line,
                 column: attr.column,
             }),
-            notes,
+            evidence,
+            fix: format!(
+                "delete the unused items that `#![allow({0})]` hides, or move the allow onto the items that need it",
+                attr.lint
+            ),
+            legit_if: format!(
+                "the items are used where korsai cannot see, such as by symbol name or through FFI; then add `reason = \"<reason>\"` to the `#![allow({0})]`",
+                attr.lint
+            ),
         });
     }
     diagnostics

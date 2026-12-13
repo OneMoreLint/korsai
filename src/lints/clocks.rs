@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::report::{Site, subject, summarize_sites};
+use super::report::{Site, legit, subject, summarize_sites};
 use super::{Diagnostic, Lint};
 use crate::facts::{ClockUse, FileId, ItemId, Program};
 
@@ -26,6 +26,9 @@ fn report(
 ) -> Diagnostic {
     let path = &program.file(file).path;
     let test = subject(program, file, holder);
+    let waits = uses.iter().any(|clock| !clock.call.ends_with("::now"));
+    let reads = uses.iter().any(|clock| clock.call.ends_with("::now"));
+    let fix = fix(&test, waits, reads);
     let sites = uses
         .into_iter()
         .map(|clock| Site {
@@ -40,6 +43,22 @@ fn report(
         message: format!("`{test}` uses the real clock: {}", summary.labels),
         key: test,
         location: summary.location,
-        notes: summary.notes,
+        evidence: summary.notes,
+        fix,
+        legit_if: legit(
+            Lint::TimeInTest,
+            "the test measures real time on purpose, such as a timeout guard, and its margin is wide enough that a slow machine cannot fail it",
+        ),
+    }
+}
+
+fn fix(test: &str, waits: bool, reads: bool) -> String {
+    let wait = "wait for the event the test needs (a channel, `tokio::sync::Notify`) instead of sleeping, or pause Tokio's clock with `#[tokio::test(start_paused = true)]`";
+    let read =
+        "give the code under test a clock the test controls instead of reading the system clock";
+    match (waits, reads) {
+        (true, true) => format!("in `{test}`, {wait}; {read}"),
+        (true, false) => format!("in `{test}`, {wait}"),
+        _ => format!("in `{test}`, {read}"),
     }
 }

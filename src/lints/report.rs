@@ -1,7 +1,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::Location;
+use super::{Lint, Location};
 use crate::facts::{FileId, ItemId, NodeId, Program, Reference};
 use crate::graph::{Graph, ThingId};
 use crate::wire::CanonicalKey;
@@ -83,11 +83,20 @@ fn names(program: &Program, items: &BTreeSet<ItemId>) -> Vec<String> {
         .collect()
 }
 
+pub struct Circle {
+    /// Where the thinnest tie is written.
+    pub location: Option<Location>,
+    pub evidence: Vec<String>,
+    /// The tie with the fewest items, where the circle is cheapest to cut: "`a` uses `b` only
+    /// through `X`".
+    pub thinnest: Option<String>,
+}
+
 pub fn circle_report(
     program: &Program,
     verb: &str,
     mut ties: Vec<((String, String), &Tie)>,
-) -> (Option<Location>, Vec<String>) {
+) -> Circle {
     ties.sort_by(|(a, tie_a), (b, tie_b)| (tie_a.cost(), a).cmp(&(tie_b.cost(), b)));
     let mut notes: Vec<String> = ties
         .iter()
@@ -109,7 +118,18 @@ pub fn circle_report(
     if !steps.is_empty() {
         notes.push(format!("circle: {}", steps.join(", ")));
     }
-    (ties.first().and_then(|(_, tie)| tie.site()), notes)
+    let thinnest = ties.first().map(|((from, to), tie)| {
+        let items: Vec<String> = names(program, &tie.items)
+            .into_iter()
+            .map(|name| format!("`{name}`"))
+            .collect();
+        format!("`{from}` {verb} `{to}` only through {}", listed(&items))
+    });
+    Circle {
+        location: ties.first().and_then(|(_, tie)| tie.site()),
+        evidence: notes,
+        thinnest,
+    }
 }
 
 fn shortest_circle<T>(ties: &[((String, String), T)]) -> Vec<usize> {
@@ -138,6 +158,11 @@ fn shortest_circle<T>(ties: &[((String, String), T)]) -> Vec<usize> {
     circle.push(0);
     circle.reverse();
     circle
+}
+
+/// A `legit_if` text: when the code is fine as it is, then the suppression comment that says so.
+pub fn legit(lint: Lint, condition: &str) -> String {
+    format!("{condition}; then add `{}`", lint.rule().suppression())
 }
 
 /// `module::name` of an item.

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::facts::{ItemId, ItemKind, NodeId, NodeKind, Program, Tree};
 use crate::graph::circles;
-use crate::lints::report::{Tie, circle_report, counted, listed};
+use crate::lints::report::{Tie, circle_report, counted, legit, listed};
 use crate::lints::{Diagnostic, Lint};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -92,9 +92,17 @@ fn diagnostic(
         .filter(|((user, used), _)| members.contains(user) && members.contains(used))
         .map(|(&(user, used), tie)| ((name(user), name(used)), tie))
         .collect();
-    let (location, tie_notes) = circle_report(program, "uses", inside);
-    let mut notes = vec![format!("members: {}", listed(&names))];
-    notes.extend(tie_notes);
+    let circle = circle_report(program, "uses", inside);
+    let mut evidence = vec![format!("members: {}", listed(&names))];
+    evidence.extend(circle.evidence);
+    let fix = match circle.thinnest {
+        Some(thinnest) => format!(
+            "cut the circle where it is thinnest: {thinnest}, so move that into a module both can use, or merge the modules"
+        ),
+        None => {
+            "move the items the modules share into a lower module, or merge the modules".to_owned()
+        }
+    };
     Diagnostic {
         lint: Lint::ModuleCycle,
         key: keys.join(","),
@@ -103,7 +111,12 @@ fn diagnostic(
             counted(members.len(), "module"),
             tree.display(parent)
         ),
-        location,
-        notes,
+        location: circle.location,
+        evidence,
+        fix,
+        legit_if: legit(
+            Lint::ModuleCycle,
+            "the modules are one unit split into files for size, and neither is used on its own",
+        ),
     }
 }

@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Every finding says what to do about it: `evidence` (the facts behind it, formerly `notes`), a `fix` that names the items involved, and `legit_if`, when the code is fine as it is and how to say so. They replace the rule-wide `help` line, which only SARIF rule metadata keeps. Findings, keys and fingerprints do not change.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

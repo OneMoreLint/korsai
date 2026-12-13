@@ -54,6 +54,18 @@ impl Rule {
     pub fn docs(&self) -> String {
         format!("{DOCS_BASE}/{}.md", self.name)
     }
+
+    /// The comment that suppresses a finding of this rule, with the reason left to fill in.
+    #[must_use]
+    pub fn suppression(&self) -> String {
+        format!("// korsai: allow({}) — <reason>", self.name)
+    }
+
+    /// The comment that suppresses this rule's findings in a whole file.
+    #[must_use]
+    pub fn file_suppression(&self) -> String {
+        format!("//! korsai: allow({}) — <reason>", self.name)
+    }
 }
 
 macro_rules! rules {

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::report::key_path;
+use super::report::{key_path, legit};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::Program;
 use crate::wire::{CanonicalKey, ConfigSource};
@@ -30,21 +30,31 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let Some(file) = raw.file.clone() else {
             continue;
         };
-        let (source, verb, derived) = match raw.source {
-            ConfigSource::Deserialize => ("`Deserialize`", "deserializes", "Deserialize"),
-            ConfigSource::Clap => ("clap", "parses", "Parser"),
+        let (source, verb, derived, inputs) = match raw.source {
+            ConfigSource::Deserialize => (
+                "`Deserialize`",
+                "deserializes",
+                "Deserialize",
+                "older config files keep loading",
+            ),
+            ConfigSource::Clap => (
+                "clap",
+                "parses",
+                "Parser",
+                "older command lines keep working",
+            ),
         };
         let field = format!(
             "{}::{}",
             raw.owner_name,
             raw.field.name.rsplit("::").next().unwrap_or_default()
         );
-        let mut notes = vec![format!(
+        let mut evidence = vec![format!(
             "production code {verb} `{}`, but nothing outside derived impls (`{derived}`, `Debug`, `Clone`, ...) reads `{field}`",
             raw.owner_name,
         )];
         if let Some((file, line, column)) = reads.and_then(|reads| reads.test.as_ref()) {
-            notes.push(format!("read only by tests, at {file}:{line}:{column}"));
+            evidence.push(format!("read only by tests, at {file}:{line}:{column}"));
         }
         diagnostics.push(Diagnostic {
             lint: Lint::InertConfigField,
@@ -57,7 +67,14 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
                 line: raw.line,
                 column: raw.column,
             }),
-            notes,
+            evidence,
+            fix: format!(
+                "read `{field}` where the setting should take effect, or delete the field and its documentation"
+            ),
+            legit_if: legit(
+                Lint::InertConfigField,
+                &format!("`{field}` is accepted only so that {inputs}"),
+            ),
         });
     }
     diagnostics

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use super::report::{
-    HELD_IN_MIND, Site, clickable, item_display, item_location, listed, subject, summarize_sites,
+    HELD_IN_MIND, Site, clickable, item_display, item_location, legit, listed, subject,
+    summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{BlockingCall, FileId, ItemId, ItemKind, Program};
@@ -150,6 +151,11 @@ fn report_direct(
         || format!("async code in `{subject}`"),
         |id| runs_async(program, id),
     );
+    let fix = format!(
+        "in `{subject}`, {}",
+        offload(calls.iter().map(|call| call.call.as_str()))
+    );
+    let legit_if = legit_if(program, holder);
     let sites = calls
         .into_iter()
         .map(|entry| Site {
@@ -171,7 +177,9 @@ fn report_direct(
             summary.labels
         ),
         location: summary.location,
-        notes: summary.notes,
+        evidence: summary.notes,
+        fix,
+        legit_if,
     }
 }
 
@@ -190,14 +198,14 @@ fn report_transitive(
         .map(|&id| item_display(program, id))
         .collect::<Vec<_>>()
         .join(" -> ");
-    let mut notes = vec![format!("call chain: {chain_str}")];
+    let mut evidence = vec![format!("call chain: {chain_str}")];
     for entry in sorted_calls.iter().take(HELD_IN_MIND) {
         let loc = Location {
             file: program.file(entry.file).path.clone(),
             line: entry.line,
             column: entry.column,
         };
-        notes.push(format!("{}: `{}`", clickable(&loc), entry.call));
+        evidence.push(format!("{}: `{}`", clickable(&loc), entry.call));
     }
     let mut unique_calls: Vec<String> = sorted_calls
         .iter()
@@ -205,7 +213,14 @@ fn report_transitive(
         .collect();
     unique_calls.sort();
     unique_calls.dedup();
-    notes.extend(startup_note(program, async_fn));
+    evidence.extend(startup_note(program, async_fn));
+    let blocking_fn = chain
+        .last()
+        .map_or_else(|| subject.clone(), |&id| item_display(program, id));
+    let fix = format!(
+        "call `{blocking_fn}` through `tokio::task::spawn_blocking` from `{subject}`; or make `{blocking_fn}` async and, in it, {}",
+        offload(sorted_calls.iter().map(|call| call.call.as_str()))
+    );
 
     Diagnostic {
         lint: Lint::BlockingInAsync,
@@ -216,8 +231,57 @@ fn report_transitive(
             listed(&unique_calls)
         ),
         location,
-        notes,
+        evidence,
+        fix,
+        legit_if: legit_if(program, Some(async_fn)),
     }
+}
+
+/// How to take `calls` off the executor: their async versions where korsai knows them, else
+/// `spawn_blocking`.
+fn offload<'a>(calls: impl Iterator<Item = &'a str>) -> String {
+    let mut swaps: Vec<String> = calls
+        .filter_map(|call| {
+            async_version(call).map(|replacement| format!("`{call}` → `{replacement}`"))
+        })
+        .collect();
+    swaps.sort();
+    swaps.dedup();
+    if swaps.is_empty() {
+        "move the blocking calls into `tokio::task::spawn_blocking`, or use async equivalents"
+            .to_owned()
+    } else {
+        format!(
+            "use the async versions ({}) or move the blocking calls into `tokio::task::spawn_blocking`",
+            listed(&swaps)
+        )
+    }
+}
+
+/// The Tokio counterpart of a blocking std call.
+fn async_version(call: &str) -> Option<String> {
+    if call == "std::thread::sleep" {
+        return Some("tokio::time::sleep".to_owned());
+    }
+    ["fs", "process", "net", "sync::mpsc"]
+        .into_iter()
+        .find_map(|module| {
+            call.strip_prefix(&format!("std::{module}::"))
+                .map(|rest| format!("tokio::{module}::{rest}"))
+        })
+}
+
+fn legit_if(program: &Program, holder: Option<ItemId>) -> String {
+    let in_main = holder.is_some_and(|id| {
+        let item = program.item(id);
+        item.is_entry_or_ffi && item.name == "main"
+    });
+    let condition = if in_main {
+        "this is one-off setup in `main` that finishes before the runtime does other work"
+    } else {
+        "the calls cannot block for long, such as reading a small local file, or this code runs on a thread set aside for blocking work"
+    };
+    legit(Lint::BlockingInAsync, condition)
 }
 
 /// How the subject runs on the executor: an `async fn`, a function returning a future

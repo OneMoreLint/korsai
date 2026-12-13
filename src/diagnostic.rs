@@ -26,7 +26,12 @@ pub struct Diagnostic {
     pub key: String,
     pub message: String,
     pub location: Option<Location>,
-    pub notes: Vec<String>,
+    /// The facts behind the finding.
+    pub evidence: Vec<String>,
+    /// The change this finding asks for, naming the code involved.
+    pub fix: String,
+    /// When the code is fine as it is, and how to say so.
+    pub legit_if: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

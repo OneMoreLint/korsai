@@ -1,6 +1,6 @@
 //! `log-and-swallow` and `error-source-erasure`: one finding per site.
 
-use super::report::subject;
+use super::report::{legit, subject};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{FileId, LogSwallow, Program, SourceErasure};
 
@@ -51,13 +51,21 @@ fn report_swallow(program: &Program, site: &LogSwallow) -> Diagnostic {
             origin(&site.error, site.call.as_deref()),
             site.outcome
         ),
-        notes: vec![
+        evidence: vec![
             format!(
                 "the {} only calls `{}`, then {}",
                 site.shape, site.logger, site.outcome
             ),
             format!("{}, so `?` could have passed the error on", site.returns),
         ],
+        fix: format!(
+            "in `{subject}`, return {} with `?` (add context with `.context(..)` or a variant of your error type) instead of logging it, or handle it",
+            origin(&site.error, site.call.as_deref())
+        ),
+        legit_if: format!(
+            "going on after the failure is the intended behavior and callers do not need to know; then say why in a comment in the {}",
+            site.shape
+        ),
         location: Some(location),
     }
 }
@@ -95,7 +103,15 @@ fn report_erasure(program: &Program, site: &SourceErasure) -> Diagnostic {
         lint: Lint::ErrorSourceErasure,
         key: format!("{subject} {}", what.trim_matches('`')),
         message,
-        notes: vec![how, site.holds.clone()],
+        evidence: vec![how, site.holds.clone()],
+        fix: format!(
+            "in {}, keep {origin} as the source of the `{}`: {}",
+            site.shape, site.target, site.holds
+        ),
+        legit_if: legit(
+            Lint::ErrorSourceErasure,
+            "the error crosses a boundary where its cause must not leak, such as a message sent to a client",
+        ),
         location: Some(location),
     }
 }
