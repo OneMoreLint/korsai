@@ -6,6 +6,15 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `inert-config-field` (`slop`): fields of a struct or enum with a derived `serde::Deserialize` or clap parser (`Parser`, `Args`, `Subcommand`) that production code loads (a call bounded by `Deserialize`/`DeserializeOwned` or a clap trait, such as `serde_json::from_str`, `Figment::extract` or `Cli::parse`, and the config types nested in them), but that nothing outside derived impls reads. Reads are field projections and struct patterns resolved by typeck; assignments, derive-generated code and tests do not count, and a test-only read is named in a note. Silent for types exported by publishable libraries, `#[serde(skip)]`/`#[arg(skip)]` and `flatten` fields, `#[allow(dead_code, reason = "...")]`, and types that production code also serializes.
+- `pass-through-layer` (`architecture`): types and modules with at least 3 public functions of which at least 70% only forward, with their arguments unchanged, to one other type, trait or module, including `async fn` bodies with `.await`, `?`, `Ok(..)` and `let x = call?; Ok(x)`. Silent for trait impls, `Deref` adapters, one-field tuple newtypes that expose a subset of a larger API, and a publishable library's public facade over internal functions.
+
+### Removed
+
+- `shallow-module`, replaced by `pass-through-layer` in the `architecture` profile. Naming `shallow-module` in `--only`, `--ignore` or `korsai.toml` (`only`, `ignore`, `[rules.shallow-module]`) is now an error that points to `pass-through-layer`; korsai does not map it to the new rule because the two judge different things. A `// korsai: allow(shallow-module)` comment is reported as a note naming an unknown rule; delete or rewrite it.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
