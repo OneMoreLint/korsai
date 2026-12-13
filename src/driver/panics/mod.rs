@@ -1,3 +1,6 @@
+pub mod bounds;
+mod places;
+
 use rustc_ast::LitKind;
 use rustc_ast::attr::data_structures::CfgEntry;
 use rustc_attr_ir::{Attribute, AttributeKind, LangItem};
@@ -14,7 +17,9 @@ use rustc_span::{BytePos, ExpnKind, MacroKind, Span, Symbol, sym};
 
 use korsai::wire::WirePanicKind;
 
-use super::paths;
+use crate::paths;
+use bounds::Bounds;
+use places::immutable_let_init;
 
 /// Library functions that panic on some input, by the path users import them by, and the
 /// arguments with which they cannot panic.
@@ -255,14 +260,15 @@ pub fn panicking_call<'tcx>(
             .and_then(type_of)
             .is_some_and(|ty| is_full_range(tcx, ty)),
         Spared::NonZeroConstant => first.is_some_and(|arg| is_non_zero_constant(typeck, arg)),
-        Spared::SameLengthArray => {
-            let length = |expr: Option<&Expr<'_>>| match expr.and_then(type_of)?.peel_refs().kind()
-            {
-                ty::Array(_, len) => len.try_to_target_usize(tcx),
-                _ => None,
-            };
-            length(receiver).is_some_and(|len| length(first) == Some(len))
-        }
+        Spared::SameLengthArray => match (typeck, receiver, first) {
+            (Some(typeck), Some(receiver), Some(source)) => {
+                let bounds = Bounds { tcx, typeck };
+                bounds
+                    .fixed_len(receiver)
+                    .is_some_and(|len| bounds.fixed_len(source) == Some(len))
+            }
+            _ => false,
+        },
         Spared::SearchedBelow | Spared::SearchedUpTo => {
             let needed = if spared == Spared::SearchedBelow {
                 Bound::Below
@@ -835,20 +841,6 @@ fn is_some_pattern(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &rustc_hir:
         typeck.qpath_res(&qpath, pat.hir_id),
         Res::Def(DefKind::Ctor(..), ctor) if tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionSome)
     )
-}
-
-/// The initializer of an immutable local that a `let` statement binds by name.
-fn immutable_let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
-    let Node::Pat(binding) = tcx.hir_node(local) else {
-        return None;
-    };
-    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind else {
-        return None;
-    };
-    match tcx.parent_hir_node(binding.hir_id) {
-        Node::LetStmt(statement) => statement.init,
-        _ => None,
-    }
 }
 
 /// The search that `expr` evaluates to, following at most one more local.

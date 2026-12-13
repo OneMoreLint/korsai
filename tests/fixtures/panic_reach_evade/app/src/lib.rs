@@ -98,3 +98,44 @@ pub fn either_tail(values: &[u8], flag: bool) -> &[u8] {
 pub fn reversed_cut(values: &[u8]) -> &[u8] {
     if !values.is_empty() { &values[1..0] } else { values }
 }
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum Wide {
+    Near,
+    Far = 4,
+}
+
+pub fn wide(values: [u8; 4], wide: Wide) -> u8 {
+    values[wide as usize]
+}
+
+pub fn past_end(block: &[u8; 8]) -> &[u8] {
+    &block[4..12]
+}
+
+pub fn backwards(block: &[u8; 8]) -> &[u8] {
+    &block[6..2]
+}
+
+pub fn wide_byte(table: &[u8; 255], byte: u8) -> u8 {
+    table[usize::from(byte)]
+}
+
+pub fn loop_past(out: &mut [u8; 4]) {
+    for index in 0..=4 {
+        out[index] = 0;
+    }
+}
+
+pub fn enumerate_longer(out: &mut [u8; 2]) {
+    for (index, value) in [1u8, 2, 3].into_iter().enumerate() {
+        out[index] = value;
+    }
+}
+
+pub fn short_copy(lo: u64) -> [u8; 16] {
+    let mut array = [0u8; 16];
+    array[..4].copy_from_slice(&lo.to_le_bytes());
+    array
+}

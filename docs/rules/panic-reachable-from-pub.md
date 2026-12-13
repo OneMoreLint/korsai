@@ -66,6 +66,32 @@ that is `Some` (`is_some`, `is_some_and`,
 rules as for a search apply between the check and the read. A `str` is not
 covered: a cut after its first byte can fall inside a character.
 
+An index into a fixed-size array (`[T; N]`, behind any references) is not a
+panic when its value is known to be below `N`, and a range into one is not a
+panic when its end is at most `N` and its start is not after its end. The
+rule knows the value of:
+
+- a literal, a named constant (evaluated by the compiler), and `+`, `-`, `*`
+  and `/` of them;
+- `x as usize` and `usize::from(x)` of a fieldless enum (its largest
+  discriminant), of `bool`, `u8` and `u16` (the largest value of the type), or
+  of a narrower unsigned value that the rule knows;
+- the item of `for i in a..b` or `a..=b` (below `b`, or up to it), and the
+  index of `for (i, _) in array.iter().enumerate()` (`iter_mut` and
+  `into_iter` too) over a fixed-size array;
+- an immutable local bound by `let` to one of these.
+
+```rust
+values[axis as usize]          // values: [f64; 3], Axis has three variants
+&block[..HEADER]               // block: &[u8; 36], HEADER = 16
+table[usize::from(byte)]       // table: [u16; 256], byte: u8
+for face in 0..6 { out[face] = from[face]; }   // out, from: [bool; 6]
+array[..8].copy_from_slice(&lo.to_le_bytes()) // both have 8 elements
+```
+
+A constant range of a fixed-size array (`array[..8]`) has a fixed length too,
+so `copy_from_slice` between it and an array of that length is not a panic.
+
 The roots are the exported functions of library targets. Crates that only
 `[dev-dependencies]` name are not roots. The calls run from a root to the
 function with the panic. A trait method call counts when the type checker
@@ -129,6 +155,10 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
   it is missed.
 - Operators, `Deref` and `Drop` are not calls here. Arithmetic overflow and
   division by zero are not panics here.
+- A fixed length comes only from an array type. An index into a type that
+  implements `Index` (a `Vec3`, an `Rgba` pixel) is reported even when the
+  type has as many fields as the index can reach, because the rule does not
+  read the `Index` implementation.
 - The rule proves a bound only for the searches above. An index from a
   function that wraps a search, from arithmetic on the result (`at + 1`) or
   from a check such as `if at < v.len()` is reported. A non-empty check

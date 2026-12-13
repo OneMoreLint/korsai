@@ -130,3 +130,60 @@ pub fn without_receiver<'a>(params: &'a [(u32, Option<&'a str>)]) -> &'a [(u32, 
     let has_receiver = params.first().and_then(|param| param.1).is_some_and(|name| name == "self");
     if has_receiver { &params[1..] } else { params }
 }
+
+#[derive(Clone, Copy)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum Face {
+    Down = 1,
+    Up = 5,
+}
+
+pub fn along(values: [f64; 3], axis: Axis) -> f64 {
+    let at = axis as usize;
+    values[axis as usize] + values[at]
+}
+
+pub fn face(sides: &[u8; 6], face: Face) -> u8 {
+    sides[face as usize]
+}
+
+const HEADER: usize = 16;
+const CORNERS: [u8; 4] = [0, 1, 2, 3];
+const LAST: usize = CORNERS.len() - 1;
+
+pub fn source(block: &[u8; 36]) -> &[u8] {
+    let rest = &block[HEADER..];
+    let _ = &block[..=LAST];
+    if rest.is_empty() { &block[..HEADER] } else { &block[4..HEADER * 2] }
+}
+
+pub fn corner() -> u8 {
+    CORNERS[LAST] + CORNERS[1..][0]
+}
+
+pub fn by_byte(table: &[u16; 256], byte: u8, flag: bool) -> u16 {
+    table[usize::from(byte)] + table[byte as usize] + table[usize::from(flag)]
+}
+
+pub fn faces(out: &mut [bool; 6], from: [bool; 6]) {
+    for face in 0..6 {
+        out[face] = from[face];
+    }
+    for (index, value) in CORNERS.into_iter().enumerate() {
+        out[index] = value > 0;
+    }
+}
+
+pub fn seed(lo: u64, hi: u64) -> [u8; 16] {
+    let mut array = [0u8; 16];
+    array[..8].copy_from_slice(&lo.to_le_bytes());
+    array[8..16].copy_from_slice(&hi.to_le_bytes());
+    array
+}

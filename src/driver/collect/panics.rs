@@ -4,6 +4,7 @@ use rustc_span::Span;
 
 use korsai::wire::{CrateFacts, RawDispatch, RawPanicSite, WirePanicKind};
 
+use crate::panics::bounds::Bounds;
 use crate::panics::{self, Bound};
 use crate::walk::{Call, Collector, Cx};
 
@@ -107,6 +108,11 @@ impl<'tcx> Collector<'tcx> for Panics {
         if panics::in_const_context(cx.tcx, expr.hir_id)
             || panics::searched_index(cx.tcx, typeck, base, index, Bound::Below)
             || panics::guarded_first(cx.tcx, typeck, base, index)
+            || (Bounds {
+                tcx: cx.tcx,
+                typeck,
+            })
+            .index_fits(base, index)
         {
             return;
         }
