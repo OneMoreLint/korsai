@@ -38,3 +38,17 @@ impl fmt::Display for Engine {
         write!(f, "{}", self.ticks)
     }
 }
+
+mod steps {
+    pub struct Step {
+        pub size: u32,
+    }
+
+    pub fn doubled(step: &Step) -> u32 {
+        step.size * 2
+    }
+}
+
+pub fn stride(size: u32) -> u32 {
+    steps::doubled(&steps::Step { size })
+}

@@ -5,7 +5,7 @@ use crate::facts::{ItemId, ItemKind, Program, TargetKind, Visibility};
 use crate::lints::report::{clickable, handwritten, item_display, item_location, legit};
 use crate::lints::{Diagnostic, Lint};
 
-/// `pub` items of an unpublished library that only the library itself uses.
+/// `pub` items that an unpublished library exports and that only the library itself uses.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let uses = Uses::collect(program);
     let traits: HashSet<ItemId> = program.traits.iter().map(|info| info.item).collect();
@@ -14,6 +14,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             return false;
         };
         item.visibility == Visibility::Public
+            && item.exported
             && item.in_lib
             && !item.trait_impl
             && !item.is_entry_or_ffi
