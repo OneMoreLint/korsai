@@ -41,9 +41,25 @@ korsai: 3 errors
 
 ## Install & Usage
 
-### 1. Install with Cargo
+### 1. Standalone install (recommended — no nightly toolchain needed)
 
-`korsai-driver` hooks directly into `rustc` (`#![feature(rustc_private)]`). Building requires a nightly toolchain with `rustc-dev` and `llvm-tools-preview` — [`rust-toolchain.toml`](rust-toolchain.toml) configures `rustup` automatically:
+Prebuilt bundles include the pinned `rustc` runtime inside `korsai`'s private install prefix — you do **not** need nightly Rust or `rustup` configured:
+
+```bash
+# macOS (Apple Silicon) & Linux (x86_64 / arm64)
+curl -LsSf https://github.com/OneMoreLint/korsai/releases/latest/download/install.sh | sh
+```
+
+Or with Homebrew:
+
+```bash
+brew install onemorelint/tap/korsai
+```
+
+<details>
+<summary>Build from source with Cargo</summary>
+
+`korsai-driver` links against `rustc_driver` (`#![feature(rustc_private)]`). [`rust-toolchain.toml`](rust-toolchain.toml) pins the exact nightly toolchain and `rustc-dev` component automatically via `rustup`:
 
 ```bash
 git clone https://github.com/OneMoreLint/korsai.git
@@ -51,7 +67,11 @@ cd korsai
 cargo install --path .
 ```
 
-> Your **target workspaces** do **not** need nightly or any `Cargo.toml` changes — `korsai` analyzes any stable Rust workspace in its own isolated cache directory (`target/korsai`).
+If you move the binary or run on a machine without the build-time sysroot, run `korsai setup` once to install the matching pinned nightly toolchain via `rustup`.
+
+</details>
+
+> Your **target workspaces** never need nightly or any `Cargo.toml` changes — `korsai` analyzes any stable Rust workspace in its own isolated cache directory (`target/korsai`).
 
 ### 2. Common commands
 
@@ -179,4 +199,7 @@ Validated across **12 real-world Rust repositories** — 7 hand-written referenc
 cargo clippy --all-targets -- -D warnings -W clippy::pedantic
 cargo test
 cargo run --release --bin korsai -- check .
+
+# Build a standalone relocatable release tarball locally
+scripts/package-bundle.sh dist
 ```

@@ -54,11 +54,20 @@ impl Callbacks for ExtractCallbacks {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    let rustc_args: Vec<String> = if args.len() > 1 {
+    let mut rustc_args: Vec<String> = if args.len() > 1 {
         args[1..].to_vec()
     } else {
         args
     };
+
+    if !is_probe(&rustc_args)
+        && !has_sysroot_arg(&rustc_args)
+        && let Ok(sysroot) = std::env::var("KORSAI_RUNTIME_SYSROOT")
+        && !sysroot.is_empty()
+    {
+        rustc_args.push("--sysroot".to_owned());
+        rustc_args.push(sysroot);
+    }
 
     let plan_and_target = load_context(&rustc_args);
 
@@ -104,6 +113,11 @@ fn load_context(args: &[String]) -> Option<(WorkspacePlan, TargetInfo, bool)> {
         .clone();
 
     Some((plan, target, is_test_harness))
+}
+
+fn has_sysroot_arg(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg == "--sysroot" || arg.starts_with("--sysroot="))
 }
 
 fn is_probe(args: &[String]) -> bool {

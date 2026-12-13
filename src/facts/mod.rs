@@ -16,3 +16,7 @@ pub fn analyze(configuration: &Configuration) -> Result<Program, Error> {
     let (crates, publishable) = load::load(configuration)?;
     Ok(merge::merge(crates, &publishable))
 }
+
+pub fn setup() -> Result<(), Error> {
+    load::setup()
+}

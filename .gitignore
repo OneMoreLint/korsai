@@ -1,4 +1,5 @@
 /target
+/dist
 tests/fixtures/**/target
 tests/fixtures/**/Cargo.lock
 !tests/fixtures/clock/Cargo.lock

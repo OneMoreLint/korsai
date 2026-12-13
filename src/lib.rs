@@ -22,6 +22,16 @@ pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
     Ok(diagnostics)
 }
 
+/// Ensures the pinned nightly `rustc-dev` toolchain is installed via `rustup`
+/// when running outside a standalone bundle.
+///
+/// # Errors
+///
+/// Returns an error if `rustup` is unavailable or fails to install the toolchain.
+pub fn setup() -> Result<(), Error> {
+    facts::setup()
+}
+
 #[must_use]
 pub fn render(configuration: &Configuration, diagnostics: &[Diagnostic]) -> String {
     if configuration.json {

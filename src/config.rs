@@ -4,6 +4,7 @@ use crate::diagnostic::{Error, Lint};
 
 pub const USAGE: &str = "usage: korsai [check] [<workspace>] [--target <triple>] [-F, --features <features>]
        [--all-features] [--no-default-features] [--ignore <lint>] [--json]
+       korsai setup
 
 Runs the architecture and anti-slop lints (module-cycle, tangle, field-leak,
 shallow-module, wide-directory, long-file, time-in-test, silent-error,
@@ -26,6 +27,7 @@ pub struct Configuration {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
     Run,
+    Setup,
     Help,
     Version,
 }
@@ -57,6 +59,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
         match flag.as_str() {
             "-h" | "--help" => return Ok((Request::Help, configuration)),
             "-V" | "--version" => return Ok((Request::Version, configuration)),
+            "setup" if root.is_none() => return Ok((Request::Setup, configuration)),
             "--json" => configuration.json = true,
             "--all-features" => configuration.all_features = true,
             "--no-default-features" => configuration.no_default_features = true,

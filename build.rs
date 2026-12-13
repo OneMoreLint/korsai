@@ -1,7 +1,14 @@
+use std::fs;
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
     println!("cargo:rerun-if-env-changed=RUSTC");
+    println!("cargo:rerun-if-env-changed=KORSAI_PORTABLE_RPATH");
+    println!("cargo:rerun-if-changed=rust-toolchain.toml");
+
+    let toolchain = read_pinned_toolchain().unwrap_or_else(|| "nightly".to_owned());
+    println!("cargo:rustc-env=KORSAI_TOOLCHAIN={toolchain}");
+
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
     let Ok(sysroot_out) = Command::new(&rustc).args(["--print", "sysroot"]).output() else {
         eprintln!("korsai build.rs: failed to query rustc sysroot");
@@ -18,10 +25,28 @@ fn main() -> ExitCode {
     let sysroot = stdout.trim();
 
     let host = std::env::var("HOST").unwrap_or_default();
-    println!("cargo:rustc-env=KORSAI_SYSROOT={sysroot}");
+    let portable = std::env::var("KORSAI_PORTABLE_RPATH").ok().as_deref() == Some("1");
+    let build_sysroot = if portable { "" } else { sysroot };
+    println!("cargo:rustc-env=KORSAI_BUILD_SYSROOT={build_sysroot}");
     println!("cargo:rustc-env=KORSAI_HOST={host}");
 
-    if cfg!(unix) {
+    if cfg!(target_os = "macos") {
+        println!("cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,@executable_path/../lib");
+        if !host.is_empty() {
+            println!(
+                "cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,@executable_path/../lib/rustlib/{host}/lib"
+            );
+        }
+    } else if cfg!(unix) {
+        println!("cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,$ORIGIN/../lib");
+        if !host.is_empty() {
+            println!(
+                "cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,$ORIGIN/../lib/rustlib/{host}/lib"
+            );
+        }
+    }
+
+    if cfg!(unix) && !portable {
         println!("cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,{sysroot}/lib");
         if !host.is_empty() {
             println!(
@@ -30,4 +55,20 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn read_pinned_toolchain() -> Option<String> {
+    let text = fs::read_to_string("rust-toolchain.toml").ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("channel")
+            && let Some(value) = rest.trim_start().strip_prefix('=')
+        {
+            let unquoted = value.trim().trim_matches('"').trim_matches('\'');
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_owned());
+            }
+        }
+    }
+    None
 }

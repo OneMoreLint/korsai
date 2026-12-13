@@ -25,6 +25,13 @@ fn main() -> ExitCode {
             println!("korsai {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        korsai::Request::Setup => match korsai::setup() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("korsai: {error}");
+                ExitCode::from(2)
+            }
+        },
         korsai::Request::Run => match korsai::run(&configuration) {
             Ok(diagnostics) => {
                 let rendered = korsai::render(&configuration, &diagnostics);

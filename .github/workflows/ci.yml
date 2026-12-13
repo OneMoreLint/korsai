@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-14
+          - name: Linux x86_64
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned nightly toolchain
+        run: rustup show active-toolchain
+
+      - name: Clippy pedantic
+        run: cargo clippy --all-targets -- -D warnings -W clippy::pedantic
+
+      - name: Integration tests
+        run: cargo test
+
+      - name: Dogfood self-check
+        run: |
+          cargo build --release --bins
+          ./target/release/korsai check .
