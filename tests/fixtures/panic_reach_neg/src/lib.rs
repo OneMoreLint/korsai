@@ -674,3 +674,14 @@ pub fn suffix_ok(suffix: &str) -> bool {
         && matches!(suffix.as_bytes()[0], b'-' | b'+')
         && suffix[1..].chars().all(char::is_alphanumeric)
 }
+
+const MIN_SIDE: i32 = 4;
+
+pub fn rows_of(data: &[f32], width: i32) -> usize {
+    data.chunks(width.max(1) as usize).count()
+}
+
+pub fn rows_of_least(data: &[f32], width: i32) -> usize {
+    let side = std::cmp::max(MIN_SIDE, width);
+    data.chunks_exact(side as usize).count()
+}

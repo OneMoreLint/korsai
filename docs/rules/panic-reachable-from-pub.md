@@ -86,6 +86,11 @@ A value is not zero for `chunks`, `chunks_exact`, `windows` and `step_by`
 when it is a constant that is not zero, `NonZero::get()`, `a.max(b)` or
 `max(a, b)` where one side is not zero, a widening of such a value (`as` to a
 type at least as wide, `usize::from`), or an immutable local bound to one. A
+signed value cast to an unsigned type at least as wide is not zero when it is
+above zero: a literal or constant above zero, `a.max(b)` or `max(a, b)` where
+one side is, or an immutable local bound to one (`width.max(1) as usize`). A
+cast to a narrower type, `min`, `max(0)` and arithmetic on the value do not
+count. A
 value that `?` takes out of `Option::filter` (also through `ok_or` and
 `ok_or_else`) is not zero when the predicate is a closure that compares its
 unsigned item with a constant and passes only for a positive item: `|&n| n > 0`,

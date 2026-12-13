@@ -900,9 +900,17 @@ impl<'tcx> Bounds<'_, 'tcx> {
             ExprKind::DropTemps(inner) => self.non_zero(inner, hops),
             ExprKind::Cast(inner, _) => {
                 let (outer, inner_ty) = (self.typeck.expr_ty(expr), self.typeck.expr_ty(inner));
-                matches!(inner_ty.kind(), ty::Uint(_))
-                    && self.type_max(inner_ty) <= self.type_max(outer)
-                    && self.non_zero(inner, hops)
+                match inner_ty.kind() {
+                    ty::Uint(_) => {
+                        self.type_max(inner_ty) <= self.type_max(outer)
+                            && self.non_zero(inner, hops)
+                    }
+                    ty::Int(_) => {
+                        self.signed_max(inner_ty) <= self.type_max(outer)
+                            && self.positive(inner, hops)
+                    }
+                    _ => false,
+                }
             }
             ExprKind::Call(callee, args) => {
                 let Some(def_id) = self.callee(callee) else {
@@ -948,6 +956,51 @@ impl<'tcx> Bounds<'_, 'tcx> {
             }
             _ => false,
         }
+    }
+
+    /// `expr` is a signed value above zero: a literal or a named constant above zero, the
+    /// larger of two values one of which is, or an immutable local bound to one.
+    fn positive(&self, expr: &'tcx Expr<'tcx>, hops: usize) -> bool {
+        match expr.kind {
+            ExprKind::Lit(lit) => matches!(lit.node, LitKind::Int(value, _) if value.get() != 0),
+            ExprKind::DropTemps(inner) => self.positive(inner, hops),
+            ExprKind::Path(ref qpath) => match self.typeck.qpath_res(qpath, expr.hir_id) {
+                Res::Def(DefKind::Const | DefKind::AssocConst, def_id) => self
+                    .tcx
+                    .const_eval_poly(def_id)
+                    .ok()
+                    .and_then(|value| value.try_to_scalar_int())
+                    .is_some_and(|scalar| scalar.to_int(scalar.size()) > 0),
+                Res::Local(local) if hops < 2 => immutable_let_init(self.tcx, local)
+                    .is_some_and(|init| self.positive(init, hops + 1)),
+                _ => false,
+            },
+            ExprKind::Call(callee, [left, right]) => {
+                self.callee(callee).is_some_and(|def_id| {
+                    paths::lookup(self.tcx, def_id, MAX, |path| path).is_some()
+                }) && (self.positive(left, hops) || self.positive(right, hops))
+            }
+            ExprKind::MethodCall(_, receiver, [other], _) => {
+                self.typeck
+                    .type_dependent_def_id(expr.hir_id)
+                    .is_some_and(|def_id| {
+                        paths::lookup(self.tcx, def_id, MAX, |path| path).is_some()
+                    })
+                    && (self.positive(receiver, hops) || self.positive(other, hops))
+            }
+            _ => false,
+        }
+    }
+
+    /// The largest value of a signed integer type.
+    fn signed_max(&self, ty: Ty<'_>) -> Option<u128> {
+        let ty::Int(int) = ty.kind() else {
+            return None;
+        };
+        let bits = int
+            .bit_width()
+            .unwrap_or(self.tcx.data_layout.pointer_size().bits());
+        Some(u128::MAX >> (129 - bits))
     }
 
     /// `expr` is an `Option` that `filter` kept only when its value is above zero, also

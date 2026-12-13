@@ -616,3 +616,29 @@ pub fn other_text<'a>(line: &str, cut: &'a str) -> &'a str {
 pub fn through_inclusive(text: &str) -> &str {
     if text.starts_with('a') { &text[..=1] } else { text }
 }
+
+pub fn rows_capped(data: &[f32], width: i32) -> usize {
+    data.chunks(width.min(1) as usize).count()
+}
+
+pub fn rows_at_least_zero(data: &[f32], width: i32) -> usize {
+    data.chunks(width.max(0) as usize).count()
+}
+
+pub fn rows_at_least_negative(data: &[f32], width: i32) -> usize {
+    data.chunks(width.max(-1) as usize).count()
+}
+
+pub fn rows_narrowed(data: &[f32], width: i32) -> usize {
+    data.chunks(width.max(256) as u8 as usize).count()
+}
+
+pub fn rows_shifted(data: &[f32], width: i32) -> usize {
+    data.chunks((width.max(1) - 1) as usize).count()
+}
+
+pub fn rows_mutable(data: &[f32], width: i32) -> usize {
+    let mut side = width.max(1);
+    side -= 1;
+    data.chunks(side as usize).count()
+}
