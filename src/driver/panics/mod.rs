@@ -837,12 +837,26 @@ fn search_of<'tcx>(
                     found: Found::Option(Bound::Below),
                 });
             }
+            if let Some(search) = helper_search(tcx, def_id, expr, hops) {
+                return Some(search);
+            }
             let &(_, found) = paths::lookup(tcx, def_id, SEARCHES, |(path, _)| path)?;
             Some(Search {
                 expr,
                 place: Place::of(receiver)?,
                 found,
             })
+        }
+        ExprKind::Call(callee, _) => {
+            let ExprKind::Path(qpath) = &callee.kind else {
+                return None;
+            };
+            let Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) =
+                typeck.qpath_res(qpath, callee.hir_id)
+            else {
+                return None;
+            };
+            helper_search(tcx, def_id, expr, hops)
         }
         ExprKind::Binary(op, whole, rest) if op.node == BinOpKind::Sub => {
             let ExprKind::Binary(rem, counted, _) = rest.kind else {
@@ -861,8 +875,62 @@ fn search_of<'tcx>(
     }
 }
 
+/// The `hops` of a search inside a helper function: past the locals that a search follows.
+const INSIDE_HELPER: usize = 2;
+
+/// The search that a free function or an inherent method of the crate returns as its whole
+/// body, over a parameter or a field of one, seen from `call`: the place is the argument that
+/// `call` passes for that parameter. Only one such function is followed.
+fn helper_search<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    call: &'tcx Expr<'tcx>,
+    hops: usize,
+) -> Option<Search<'tcx>> {
+    if hops > INSIDE_HELPER {
+        return None;
+    }
+    let local = def_id.as_local()?;
+    let plain = match tcx.def_kind(def_id) {
+        DefKind::Fn => true,
+        DefKind::AssocFn => tcx.inherent_impl_of_assoc(def_id).is_some(),
+        _ => false,
+    };
+    if !plain {
+        return None;
+    }
+    let body = tcx.hir_maybe_body_owned_by(local)?;
+    let ExprKind::Block(block, None) = body.value.kind else {
+        return None;
+    };
+    if !block.stmts.is_empty() {
+        return None;
+    }
+    let inner = search_of(tcx, tcx.typeck(local), block.expr?, INSIDE_HELPER + 1)?;
+    let position = body
+        .params
+        .iter()
+        .position(|param| param.pat.hir_id == inner.place.local)?;
+    let argument = match call.kind {
+        ExprKind::MethodCall(_, receiver, args, _) => match position {
+            0 => receiver,
+            _ => args.get(position - 1)?,
+        },
+        ExprKind::Call(_, args) => args.get(position)?,
+        _ => return None,
+    };
+    let mut place = Place::of(argument)?;
+    place.fields.extend(inner.place.fields);
+    Some(Search {
+        expr: call,
+        place,
+        found: inner.found,
+    })
+}
+
 /// The search an immutable local holds, after the `Some`, `Ok` or `Err` its pattern takes
-/// apart.
+/// apart. In a `match` on a tuple, the pattern at one position takes apart the element at
+/// that position.
 fn binding_search<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
@@ -885,6 +953,14 @@ fn binding_search<'tcx>(
         variant = Some(tcx.parent(ctor));
         pattern = outer;
     }
+    let mut element = None;
+    if let Node::Pat(outer) = tcx.parent_hir_node(pattern.hir_id)
+        && let PatKind::Tuple(items, dots) = outer.kind
+        && dots.as_opt_usize().is_none()
+    {
+        element = items.iter().position(|item| item.hir_id == pattern.hir_id);
+        pattern = outer;
+    }
     let init = match tcx.parent_hir_node(pattern.hir_id) {
         Node::LetStmt(statement) => statement.init?,
         Node::Expr(Expr {
@@ -899,6 +975,11 @@ fn binding_search<'tcx>(
             _ => return None,
         },
         _ => return None,
+    };
+    let init = match (element, init.kind) {
+        (None, _) => init,
+        (Some(at), ExprKind::Tup(elements)) => elements.get(at)?,
+        (Some(_), _) => return None,
     };
     let mut search = search_of(tcx, typeck, init, hops)?;
     let is = |item: LangItem| variant.is_some_and(|variant| tcx.is_lang_item(variant, item));

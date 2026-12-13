@@ -43,7 +43,14 @@ the search bounds it:
   panic.
 
 The index is an immutable local that `let`, `if let`, `let else` or a
-`match` arm binds to the search, or the search itself. Between the search
+`match` arm binds to the search, or the search itself. A `match` on a tuple
+takes apart the element at the position of the pattern
+(`match (add, found) { (true, Err(at)) => .. }`). A search can also sit in a
+free function or an inherent method of the crate whose body is only that
+search, over a parameter or a field of one (`fn slot(&self, key) ->
+Result<usize, usize> { self.items.binary_search(&key) }`); the receiver is
+then the argument that the call passes for that parameter. The rule follows
+one such function, not a chain of them, and not a trait method. Between the search
 and the call, no code can use the receiver other than through a shared
 borrow, and the call is in the same loop or closure as the search.
 
@@ -188,7 +195,9 @@ To turn the rule off for the workspace, add it to `ignore` in `korsai.toml`, or 
   type has as many fields as the index can reach, because the rule does not
   read the `Index` implementation.
 - The rule proves a bound only for the searches, checks and guards above.
-  An index from a function that wraps a search is reported. A guard is a
+  An index from a function that wraps a search with other statements (a
+  search over a sub-slice at an offset) or through a second function is
+  reported. A guard is a
   condition of an `if` or the left side of `&&` or `||`; an early `return`
   (`if v.is_empty() { return; }`, `if i >= v.len() { return; }`) is not
   followed. A loop item counts only for a range or an `enumerate()`

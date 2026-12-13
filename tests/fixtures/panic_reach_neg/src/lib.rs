@@ -89,6 +89,34 @@ impl Sorted {
         let found = self.items.binary_search(&value);
         if let Ok(at) = found { self.items[at] } else { 0 }
     }
+
+    fn slot_of(&self, value: u32) -> Result<usize, usize> {
+        self.items.binary_search(&value)
+    }
+
+    pub fn upsert(&mut self, value: u32) {
+        match self.slot_of(value) {
+            Ok(at) => {
+                self.items.remove(at);
+            }
+            Err(at) => self.items.insert(at, value),
+        }
+    }
+
+    pub fn record(&mut self, add: bool, value: u32) {
+        let found = slot_in(&self.items, value);
+        match (add, found) {
+            (true, Err(at)) => self.items.insert(at, value),
+            (false, Ok(at)) => {
+                self.items.remove(at);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn slot_in(items: &[u32], value: u32) -> Result<usize, usize> {
+    items.binary_search(&value)
 }
 
 pub fn batched(out: &mut [f32]) -> usize {

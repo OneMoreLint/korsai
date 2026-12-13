@@ -60,6 +60,65 @@ impl Sorted {
             self.items.remove(at);
         }
     }
+
+    fn other_slot(&self, value: u32) -> Result<usize, usize> {
+        self.other.binary_search(&value)
+    }
+
+    pub fn helper_other_field(&mut self, value: u32) {
+        if let Err(at) = self.other_slot(value) {
+            self.items.insert(at, value);
+        }
+    }
+
+    fn offset_slot(&self, value: u32) -> Result<usize, usize> {
+        let rest = self.items.get(1..).unwrap_or_default();
+        rest.binary_search(&value)
+    }
+
+    pub fn helper_with_offset(&mut self, value: u32) {
+        if let Err(at) = self.offset_slot(value) {
+            self.items.insert(at, value);
+        }
+    }
+
+    fn outer_slot(&self, value: u32) -> Result<usize, usize> {
+        self.inner_slot(value)
+    }
+
+    fn inner_slot(&self, value: u32) -> Result<usize, usize> {
+        self.items.binary_search(&value)
+    }
+
+    pub fn helper_two_levels(&mut self, value: u32) {
+        if let Err(at) = self.outer_slot(value) {
+            self.items.insert(at, value);
+        }
+    }
+
+    pub fn tuple_other_position(&mut self, value: u32) {
+        let found = self.items.binary_search(&value);
+        let other = self.other.binary_search(&value);
+        if let (_, Ok(at)) = (found, other) {
+            self.items.remove(at);
+        }
+    }
+
+    pub fn trait_slot(&mut self, value: u32) {
+        if let Err(at) = Slots::slot(self, value) {
+            self.items.insert(at, value);
+        }
+    }
+}
+
+pub trait Slots {
+    fn slot(&self, value: u32) -> Result<usize, usize>;
+}
+
+impl Slots for Sorted {
+    fn slot(&self, value: u32) -> Result<usize, usize> {
+        self.items.binary_search(&value)
+    }
 }
 
 pub fn cleared_first(values: &mut Vec<u8>) -> u8 {
