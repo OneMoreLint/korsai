@@ -36,7 +36,7 @@ warning[synonym-function]: `Q::bits`, `Q::direct_bits` all read the field `bits`
    |
 11 |     pub fn bits(&self) -> u8 {
    |            ^^^^
-   = evidence: src/q.rs:11:12: `Q::bits` reads `bits`
+   = evidence: here: `Q::bits` reads `bits`
    = evidence: src/q.rs:15:12: `Q::direct_bits` reads `bits`
    = fix: keep one of `Q::bits`, `Q::direct_bits` on `fx::q::Q` and have callers use it; delete the others
 ```

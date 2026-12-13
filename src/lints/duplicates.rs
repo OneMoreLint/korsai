@@ -62,15 +62,18 @@ fn diagnostic(program: &Program, owner: ItemId, field: ItemId, getters: Vec<Item
         .iter()
         .map(|&(_, getter)| format!("`{}`", program.item(getter).name))
         .collect();
+    // The first getter is the finding's location, so it needs none of its own.
     let evidence = placed
         .iter()
-        .filter_map(|(at, getter)| {
+        .enumerate()
+        .filter_map(|(index, (at, getter))| {
+            let name = &program.item(*getter).name;
             at.as_ref().map(|at| {
-                format!(
-                    "{}: `{}` reads `{field_name}`",
-                    clickable(at),
-                    program.item(*getter).name
-                )
+                if index == 0 {
+                    format!("here: `{name}` reads `{field_name}`")
+                } else {
+                    format!("{}: `{name}` reads `{field_name}`", clickable(at))
+                }
             })
         })
         .collect();
