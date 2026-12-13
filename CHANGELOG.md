@@ -21,6 +21,7 @@ All notable changes to `korsai` are documented here. The format follows
 - Carets underline the whole construct a finding is about: the discard, the call with its arguments, the `match` arm, the `match` or `if let` head, the spawn call or the conversion, to the end of its first line. They used to stop after the first word. JSON `end_line`/`end_column` and SARIF `endLine`/`endColumn` follow; findings about a name still underline the name.
 - Evidence no longer repeats the location in `-->`: the site there gets a sentence of its own (`` `std::fs::read` holds the executor thread until it returns ``), and only other sites keep their locations.
 - Fingerprints and the JSON shape are unchanged. The facts format is at version 4, so the first run after updating rebuilds the facts cache.
+- Release bundles carry only the linker tools rustc ships (`rust-lld`, `gcc-ld`, `rust-objcopy`, `wasm-component-ld`), not the LLVM tools installed next to them, which rustc never runs.
 
 ## [0.4.0] - 2026-12-13
 
