@@ -116,7 +116,7 @@ rules! {
         "Spawned tasks and threads whose `Result` output is lost because their handle is dropped.",
         "keep the handle and `.await` or `.join()` it (or hold it in a `JoinSet`), or handle the error inside the task so its output is `()`";
     FakeImplementation => "fake-implementation", Slop,
-        "Reachable functions whose body is a constant success value that ignores their parameters.",
+        "Reachable functions whose body is a placeholder: a constant success value that ignores the parameters, under an \"in a real implementation\" / \"for now\" / TODO comment.",
         "implement the function, or make the placeholder loud (`todo!()`, an error) until it is; a deliberate no-op says so in a comment or its name";
 }
 

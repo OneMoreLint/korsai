@@ -220,9 +220,8 @@ pub struct StubFn {
     pub item: ItemId,
     pub returns: String,
     pub unused: Vec<String>,
-    pub marker: Option<String>,
+    pub marker: String,
     pub trait_impl: bool,
-    pub foreign_trait: bool,
 }
 
 impl Program {

@@ -64,6 +64,7 @@ pub async fn fetch_prices(symbols: &[String]) -> Result<Vec<f64>, AppError> {
 }
 
 pub fn validate_signature(payload: &[u8], signature: &str) -> bool {
+    // Placeholder until the key service exists.
     true
 }
 
@@ -72,11 +73,21 @@ pub fn count_active(user_ids: &[u64]) -> usize {
     0
 }
 
+/// Loads the configuration file. For now this returns the defaults.
 pub fn load_config(path: &Path) -> Config {
     Default::default()
 }
 
-// Deliberate or not a placeholder.
+// Deliberate, or nothing says it is a placeholder.
+
+pub struct MockMailer;
+
+impl MockMailer {
+    pub fn send(&self, _to: &str) -> Result<(), AppError> {
+        // mock: accepts every message
+        Ok(())
+    }
+}
 
 pub fn later(x: u32) -> u32 {
     todo!("pricing tiers {x}")
@@ -128,7 +139,16 @@ impl Console {
 
 #[cfg(not(windows))]
 pub fn enable_ansi(_enable: bool) -> io::Result<()> {
+    // stub: only Windows consoles need this
     Ok(())
+}
+
+pub struct Vtable {
+    pub is_unique: fn(&u32) -> bool,
+}
+
+fn static_is_unique(_data: &u32) -> bool {
+    false
 }
 
 pub fn ready() -> bool {
@@ -166,6 +186,9 @@ fn main() {
         store::save_user(&store::PostgresRepository, 1),
     ];
     println!("{:?} {:?}", "fast".parse::<Mode>(), "info".parse::<Level>());
+    println!("{:?}", MockMailer.send("ops"));
+    let vtable = Vtable { is_unique: static_is_unique };
+    println!("{}", (vtable.is_unique)(&1));
     let future = fetch_prices(&[]);
     drop(future);
     println!(

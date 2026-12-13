@@ -363,8 +363,7 @@ pub struct RawStubFn {
     pub unused: Vec<String>,
     /// The comment line in or above the function that calls it a placeholder
     /// (`In a real implementation, this would ...`).
-    pub marker: Option<String>,
-    /// Implements a method of a trait; `foreign_trait` when the trait is not the workspace's.
+    pub marker: String,
+    /// Implements a trait method.
     pub trait_impl: bool,
-    pub foreign_trait: bool,
 }

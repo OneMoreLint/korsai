@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
+use rustc_attr_ir::LangItem;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_attr_ir::LangItem;
 use rustc_hir::{self as hir, Expr, ExprKind, MatchSource, Node, PatKind, QPath, StmtKind};
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
@@ -72,7 +72,11 @@ pub fn position(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> Option<(String, 
 
 /// The nearest item with a key that holds `owner` (closures and nested functions speak
 /// for the item they are written in).
-pub fn holder(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, owner: LocalDefId) -> Option<CanonicalKey> {
+pub fn holder(
+    tcx: TyCtxt<'_>,
+    keys: &KeyBuilder<'_, '_>,
+    owner: LocalDefId,
+) -> Option<CanonicalKey> {
     let mut cursor = Some(owner.to_def_id());
     while let Some(def_id) = cursor {
         if let Some(key) = keys.key_for_def(def_id) {
@@ -146,7 +150,13 @@ impl<'tcx> Finder<'tcx> {
             }
             _ => (None, &[][..]),
         };
-        self.record(expr.span, spawner.unwrap_or(detach), output, "detached by `.detach()`".to_owned(), args);
+        self.record(
+            expr.span,
+            spawner.unwrap_or(detach),
+            output,
+            "detached by `.detach()`".to_owned(),
+            args,
+        );
     }
 
     fn record(
@@ -232,7 +242,10 @@ impl<'tcx> Visitor<'tcx> for OptionTry<'tcx> {
         }
         if let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) = expr.kind
             && let ExprKind::Call(_, [tried]) = scrutinee.kind
-            && self.typeck.node_type_opt(tried.hir_id).is_some_and(|ty| is_option(self.tcx, ty))
+            && self
+                .typeck
+                .node_type_opt(tried.hir_id)
+                .is_some_and(|ty| is_option(self.tcx, ty))
         {
             self.found = Some(expr.span);
             return;

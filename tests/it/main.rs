@@ -1446,11 +1446,9 @@ fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters()
         BTreeSet::from([
             "stub_fake::billing::Gateway::charge",
             "stub_fake::<Level as FromStr>::from_str",
-            "stub_fake::count_active",
             "stub_fake::fetch_prices",
             "stub_fake::load_config",
             "stub_fake::send_email",
-            "stub_fake::store::<PostgresRepository as Repository>::find",
             "stub_fake::store::<PostgresRepository as Repository>::save",
             "stub_fake::validate_signature",
         ])

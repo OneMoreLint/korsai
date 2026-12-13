@@ -14,12 +14,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .iter()
         .filter(|stub| {
             let file = program.file(stub.file);
-            // A foreign trait's protocol may make a constant answer right (`Visitor`,
-            // `Service`): there only a placeholder comment says the body is unfinished.
-            !file.generated
-                && !file.test
-                && reachable[stub.item.index()]
-                && (!stub.foreign_trait || stub.marker.is_some())
+            !file.generated && !file.test && reachable[stub.item.index()]
         })
         .map(|stub| report(program, stub))
         .collect()
@@ -28,11 +23,15 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 fn report(program: &Program, stub: &StubFn) -> Diagnostic {
     let item = program.item(stub.item);
     let name = format!("{}::{}", program.tree.display(item.owner), item.name);
-    let unused: Vec<String> = stub.unused.iter().map(|param| format!("`{param}`")).collect();
-    let mut notes = Vec::new();
-    if let Some(marker) = &stub.marker {
-        notes.push(format!("its comment calls it a placeholder: \"{marker}\""));
-    }
+    let unused: Vec<String> = stub
+        .unused
+        .iter()
+        .map(|param| format!("`{param}`"))
+        .collect();
+    let mut notes = vec![format!(
+        "its comment calls it a placeholder: \"{}\"",
+        stub.marker
+    )];
     if stub.trait_impl {
         notes.push("it implements a trait method that has no default body".to_owned());
     }

@@ -5,10 +5,9 @@
 use std::path::Path;
 
 use rustc_ast::LitKind;
-use rustc_attr_ir::{Attribute, AttributeKind};
+use rustc_attr_ir::{Attribute, AttributeKind, LangItem};
 use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
-use rustc_attr_ir::LangItem;
 use rustc_hir::{self as hir, Expr, ExprKind, LocalSource, PatKind, QPath, StmtKind};
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, sym};
@@ -19,8 +18,7 @@ use super::keys::KeyBuilder;
 use super::tasks::position;
 
 /// Comment text that says the body is a placeholder (matched lowercase).
-const MARKERS: [&str; 15] = [
-    "in a real implementation",
+const MARKERS: [&str; 14] = [
     "in a real ",
     "in production",
     "would normally",
@@ -35,16 +33,6 @@ const MARKERS: [&str; 15] = [
     "fake",
     "todo",
     "fixme",
-];
-
-/// Comment text that says doing nothing is the point (matched lowercase).
-const INTENT: [&str; 6] = [
-    "no-op",
-    "noop",
-    "does nothing",
-    "do nothing",
-    "nothing to do",
-    "intentionally",
 ];
 
 /// Name words of a type or function that is a deliberate no-op or test double.
@@ -69,14 +57,19 @@ pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Ve
     found
 }
 
-fn stub(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path, owner: LocalDefId) -> Option<RawStubFn> {
+fn stub(
+    tcx: TyCtxt<'_>,
+    keys: &KeyBuilder<'_, '_>,
+    ws_root: &Path,
+    owner: LocalDefId,
+) -> Option<RawStubFn> {
     let did = owner.to_def_id();
     let kind = tcx.def_kind(did);
     if !matches!(kind, DefKind::Fn | DefKind::AssocFn) || tcx.def_span(did).from_expansion() {
         return None;
     }
     let item = keys.key_for_def(did)?;
-    let (trait_impl, foreign_trait) = trait_of(tcx, keys, did)?;
+    let trait_impl = trait_of(tcx, did)?;
     let body = tcx.hir_body_owned_by(owner);
     let has_self = kind == DefKind::AssocFn && tcx.associated_item(did).is_method();
     let params: Vec<&hir::Param<'_>> = body.params.iter().skip(usize::from(has_self)).collect();
@@ -100,13 +93,20 @@ fn stub(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path, owner: Local
         })
         .collect();
 
+    // Only a placeholder comment tells an unfinished body from a constant that is the right
+    // answer (vtable slots, protocol methods, platform fallbacks): without one, no finding.
     let hir_id = tcx.local_def_id_to_hir_id(owner);
-    let comments = comments_around(tcx, tcx.hir_span_with_body(hir_id));
-    let marker = comments
-        .iter()
-        .find(|line| MARKERS.iter().any(|marker| line.to_lowercase().contains(marker)))
-        .map(|line| line.chars().take(100).collect::<String>());
-    if marker.is_none() && (is_deliberate(tcx, did, &comments) || is_cfg_gated(tcx, owner)) {
+    let marker = comments_around(tcx, tcx.hir_span_with_body(hir_id))
+        .into_iter()
+        .find(|line| {
+            MARKERS
+                .iter()
+                .any(|marker| line.to_lowercase().contains(marker))
+        })?
+        .chars()
+        .take(100)
+        .collect();
+    if is_noop_by_name(tcx, did) || is_cfg_gated(tcx, owner) {
         return None;
     }
     let (file, line, column) = position(tcx, ws_root, tcx.def_ident_span(did)?)?;
@@ -120,29 +120,33 @@ fn stub(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path, owner: Local
         unused,
         marker,
         trait_impl,
-        foreign_trait,
     })
 }
 
-/// `(trait_impl, foreign_trait)` for a function, or `None` when the rule never judges it: a
+/// Whether a function implements a trait method, or `None` when the rule never judges it: a
 /// trait's default method, an impl of a trait method that already has a default body, or a
 /// trait impl for a type that is not a struct, enum or union (`()`, `!`, `u8`).
-fn trait_of(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, did: DefId) -> Option<(bool, bool)> {
+fn trait_of(tcx: TyCtxt<'_>, did: DefId) -> Option<bool> {
     let Some(parent) = tcx.opt_parent(did) else {
-        return Some((false, false));
+        return Some(false);
     };
     match tcx.def_kind(parent) {
         DefKind::Trait => None,
         DefKind::Impl { of_trait: true } => {
             let trait_item = tcx.trait_item_of(did)?;
             // `impl FromArgMatches for ()`, `impl Subcommand for !`: nothing to do there.
-            let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
-            if tcx.defaultness(trait_item).has_value() || !matches!(self_ty.peel_refs().kind(), ty::Adt(..)) {
+            let self_ty = tcx
+                .type_of(parent)
+                .instantiate_identity()
+                .skip_normalization();
+            if tcx.defaultness(trait_item).has_value()
+                || !matches!(self_ty.peel_refs().kind(), ty::Adt(..))
+            {
                 return None;
             }
-            Some((true, !keys.is_workspace_def(trait_item)))
+            Some(true)
         }
-        _ => Some((false, false)),
+        _ => Some(false),
     }
 }
 
@@ -234,9 +238,8 @@ fn is_constant<'tcx>(
             _ => false,
         },
         ExprKind::Tup([]) => in_ok,
-        ExprKind::Path(ref qpath) => {
-            ctor_of(typeck, qpath, expr.hir_id).is_some_and(|ctor| tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionNone))
-        }
+        ExprKind::Path(ref qpath) => ctor_of(typeck, qpath, expr.hir_id)
+            .is_some_and(|ctor| tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionNone)),
         ExprKind::Call(callee, args) => {
             let ExprKind::Path(ref qpath) = callee.kind else {
                 return false;
@@ -254,9 +257,9 @@ fn is_constant<'tcx>(
                 _ => false,
             }
         }
-        ExprKind::Block(block, None) if block.stmts.is_empty() => {
-            block.expr.is_some_and(|inner| is_constant(tcx, typeck, inner, in_ok))
-        }
+        ExprKind::Block(block, None) if block.stmts.is_empty() => block
+            .expr
+            .is_some_and(|inner| is_constant(tcx, typeck, inner, in_ok)),
         ExprKind::DropTemps(inner) => is_constant(tcx, typeck, inner, in_ok),
         _ => false,
     }
@@ -271,45 +274,50 @@ fn ctor_of(typeck: &TypeckResults<'_>, qpath: &QPath<'_>, hir_id: hir::HirId) ->
 
 /// `Default::default` (or an impl of it), `Vec::new`, `String::new`.
 fn is_empty_constructor(tcx: TyCtxt<'_>, did: DefId) -> bool {
-    let trait_did = tcx
-        .trait_of_assoc(did)
-        .or_else(|| tcx.trait_item_of(did).and_then(|item| tcx.trait_of_assoc(item)));
+    let trait_did = tcx.trait_of_assoc(did).or_else(|| {
+        tcx.trait_item_of(did)
+            .and_then(|item| tcx.trait_of_assoc(item))
+    });
     if trait_did.is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Default, trait_did)) {
         return true;
     }
     if tcx.item_name(did) != sym::new {
         return false;
     }
-    let Some(parent) = tcx.opt_parent(did).filter(|&p| matches!(tcx.def_kind(p), DefKind::Impl { .. })) else {
+    let Some(parent) = tcx
+        .opt_parent(did)
+        .filter(|&p| matches!(tcx.def_kind(p), DefKind::Impl { .. }))
+    else {
         return false;
     };
-    let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
+    let self_ty = tcx
+        .type_of(parent)
+        .instantiate_identity()
+        .skip_normalization();
     matches!(self_ty.kind(), ty::Adt(adt, _)
         if tcx.is_diagnostic_item(sym::Vec, adt.did()) || tcx.is_lang_item(adt.did(), LangItem::String))
 }
 
-/// A no-op by design: the function, its `impl` self type or its trait is named like a
-/// no-op or test double (`NoopSink`, `MockStore`, `null_writer`), or a comment on the
-/// function or on the type says it does nothing on purpose.
-fn is_deliberate(tcx: TyCtxt<'_>, did: DefId, comments: &[String]) -> bool {
-    if says_intent(comments) {
-        return true;
-    }
-    let mut names = vec![tcx.item_name(did).as_str().to_owned()];
+/// A no-op or test double by design: the function, its `impl` self type or the trait it
+/// implements is named like one (`NoopSink`, `MockStore`, `null_writer`), so "mock" or
+/// "stub" in its comments describes the type, not an unfinished body.
+fn is_noop_by_name(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    let mut names = vec![tcx.item_name(did)];
     if let Some(parent) = tcx.opt_parent(did)
         && matches!(tcx.def_kind(parent), DefKind::Impl { .. })
     {
-        let self_ty = tcx.type_of(parent).instantiate_identity().skip_normalization();
-        if let ty::Adt(adt, _) = self_ty.kind() {
-            names.push(tcx.item_name(adt.did()).as_str().to_owned());
-            if let Some(local) = adt.did().as_local()
-                && says_intent(&comments_around(tcx, tcx.def_span(local)))
-            {
-                return true;
-            }
+        let self_ty = tcx
+            .type_of(parent)
+            .instantiate_identity()
+            .skip_normalization();
+        if let ty::Adt(adt, _) = self_ty.peel_refs().kind() {
+            names.push(tcx.item_name(adt.did()));
+        }
+        if let Some(trait_ref) = tcx.impl_opt_trait_ref(parent) {
+            names.push(tcx.item_name(trait_ref.skip_binder().def_id));
         }
     }
-    names.iter().any(|name| is_noop_name(name))
+    names.iter().any(|name| is_noop_name(name.as_str()))
 }
 
 /// `NoopSink`, `NoOpSink`, `null_writer`, `MockStore`: split into lowercase words.
@@ -328,7 +336,9 @@ fn is_noop_name(name: &str) -> bool {
     }
     words.push(current);
     words.iter().any(|word| NOOP_WORDS.contains(&word.as_str()))
-        || words.windows(2).any(|pair| pair[0] == "no" && pair[1] == "op")
+        || words
+            .windows(2)
+            .any(|pair| pair[0] == "no" && pair[1] == "op")
 }
 
 /// A function compiled for one `cfg` only (`#[cfg(not(unix))]` on it, its `impl` or a module
@@ -348,13 +358,6 @@ fn is_cfg_gated(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
     false
 }
 
-fn says_intent(comments: &[String]) -> bool {
-    comments.iter().any(|line| {
-        let line = line.to_lowercase();
-        INTENT.iter().any(|intent| line.contains(intent))
-    })
-}
-
 /// The comments inside `span` and in the comment and attribute lines right above it, one
 /// trimmed line each.
 fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
@@ -369,7 +372,11 @@ fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
     let mut first = lo.line.saturating_sub(1);
     while first > 0 {
         let above = lines.get(first - 1).map_or("", |line| line.trim_start());
-        if above.starts_with("//") || above.starts_with("#[") || above.starts_with("/*") || above.starts_with('*') {
+        if above.starts_with("//")
+            || above.starts_with("#[")
+            || above.starts_with("/*")
+            || above.starts_with('*')
+        {
             first -= 1;
         } else {
             break;
@@ -388,7 +395,12 @@ fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
                 line.find("//").map(|at| &line[at..])
             }
         })
-        .map(|comment| comment.trim_start_matches(['/', '*', '!']).trim().to_owned())
+        .map(|comment| {
+            comment
+                .trim_start_matches(['/', '*', '!'])
+                .trim()
+                .to_owned()
+        })
         .collect()
 }
 

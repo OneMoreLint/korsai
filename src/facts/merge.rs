@@ -1042,7 +1042,6 @@ fn merge_tasks_and_stubs(
                 unused: raw.unused.clone(),
                 marker: raw.marker.clone(),
                 trait_impl: raw.trait_impl,
-                foreign_trait: raw.foreign_trait,
             });
         }
     }
