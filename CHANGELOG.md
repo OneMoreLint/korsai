@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Suppression comments in the syntax tsuka and kotachi use: `// korsai-ignore[<rule>, ...]: <reason>` covers the next line of code (past blank lines, comments and attribute lines, down to the item), or its own line when it follows code, and `// korsai-ignore-file[<rule>]: <reason>` covers the whole file. The `suppress` hint in JSON and every `legit_if` name the new form.
+
 ### Changed
 
 - Every finding says what to do about it: `evidence` (the facts behind it, formerly `notes`), a `fix` that names the items involved, and `legit_if`, when the code is fine as it is and how to say so. They replace the rule-wide `help` line, which only SARIF rule metadata keeps. Findings, keys and fingerprints do not change.
@@ -13,6 +17,8 @@ All notable changes to `korsai` are documented here. The format follows
 - Text output matches tsuka and kotachi: each finding shows its source line with carets under what it is about (tabs expanded, long lines windowed), then `= evidence:`, `= fix:` and `= legit if:`. Notes print their location on a `-->` line. The summary reads `2 findings in 1 file (1 suppressed, 3 baselined)`, or `korsai: no findings` (it was `korsai: ok`).
 - JSON output has schema version 2, the shape tsuka and kotachi use: `schema_version`, `tool` (`name`, `version`), `count`, `suppressed`, `baselined`, `findings` (formerly `diagnostics`) and `notes`. A finding has `rule`, `severity`, `profile`, `category`, `fingerprint`, `message`, `location` (with `end_line` and `end_column`; `null` without one), `evidence`, `fix`, `legit_if`, `suppress` and `docs_url` (formerly `docs`); the duplicate `lint`, the bare `key` (still in the baseline file), `notes` and `help` are gone. A note is an object with `message` and `location`.
 - SARIF regions have `endLine` and `endColumn`, results and rules carry the level of their profile, rules are tagged with their category and profile, and a result's message includes its evidence, fix and legit-if. `columnKind` is `unicodeCodePoints`.
+- A suppression comment without a rule, with an unknown rule or without a reason is ignored with a note at the comment (it was noted on the finding), and an unused one is noted as `unused korsai-ignore[<rule>]: nothing here is reported any more; remove it`. A comment naming an unknown rule is ignored as a whole.
+- `// korsai: allow(<rule>) — <reason>` and `//! korsai: allow(<rule>) — <reason>` in a file's header still work, and each use adds a note naming the new form. An old comment now also covers its item across blank lines.
 
 ## [0.3.0] - 2026-12-13
 

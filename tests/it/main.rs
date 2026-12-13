@@ -1131,6 +1131,7 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         ),
         // A suppression without a reason is ignored; with one, the finding is suppressed.
         ("korsai_allow_without_reason", "let _ = <Result>"),
+        ("korsai_ignore_without_reason", "let _ = <Result>"),
         ("lookalike_flush", "let _ = <Result>"),
         ("lookalike_send_error", "let _ = <Result>"),
         ("lookalike_sender", "let _ = <Result>"),

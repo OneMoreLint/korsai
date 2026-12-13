@@ -1,6 +1,9 @@
-//! Inline suppressions: a `korsai: allow(<rule>, ...) — <reason>` line comment
-//! on the reported line or right above it, or an inner doc comment in the
-//! file's header for the whole file. A suppression without a reason is ignored.
+//! Inline suppressions, the same as tsuka's and kotachi's:
+//! `// korsai-ignore[<rule>, ...]: <reason>` covers the next line of code, or its own line
+//! when it follows code, and `// korsai-ignore-file[<rule>]: <reason>` covers the whole file.
+//! The older `// korsai: allow(<rule>) — <reason>` and, in a file's header,
+//! `//! korsai: allow(<rule>) — <reason>` still work, with a note naming the new form.
+//! A comment without a rule, with an unknown rule or without a reason is ignored with a note.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -8,123 +11,249 @@ use std::path::Path;
 
 use crate::diagnostic::{Diagnostic, Lint, Location, Note};
 
-const MARK: &str = "korsai:";
+const MARKER: &str = "korsai-ignore";
+const LEGACY_MARKER: &str = "korsai:";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Ignore,
+    IgnoreFile,
+    /// `korsai: allow(..)`, covering the whole file when it is an inner doc comment in the
+    /// file's header.
+    LegacyAllow {
+        file_wide: bool,
+    },
+}
 
 struct Directive {
-    line: u32,
-    /// 1-based character column of the comment.
-    column: u32,
-    file_level: bool,
+    /// Where the comment starts.
+    at: Location,
+    form: Form,
     rules: Vec<String>,
     has_reason: bool,
+    /// The lines it covers, first and last; ignored for file-wide forms.
+    lines: (u32, u32),
 }
 
-#[derive(Default)]
-struct Source {
-    lines: Vec<String>,
-    directives: Vec<Directive>,
-    matched: BTreeSet<(usize, Lint)>,
-}
+impl Directive {
+    fn file_wide(&self) -> bool {
+        matches!(
+            self.form,
+            Form::IgnoreFile | Form::LegacyAllow { file_wide: true }
+        )
+    }
 
-impl Source {
-    fn read(path: &Path) -> Source {
-        let Ok(text) = fs::read_to_string(path) else {
-            return Source::default();
-        };
-        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-        let mut in_header = true;
-        let mut directives = Vec::new();
-        for (index, text) in lines.iter().enumerate() {
-            let trimmed = text.trim_start();
-            in_header = in_header
-                && (trimmed.is_empty()
-                    || ["//", "/*", "*", "#!["]
-                        .iter()
-                        .any(|p| trimmed.starts_with(p)));
-            let line = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            if let Some(directive) = parse_directive(text, line, in_header) {
-                directives.push(directive);
-            }
-        }
-        Source {
-            lines,
-            directives,
-            matched: BTreeSet::new(),
+    fn covers(&self, line: u32) -> bool {
+        let (first, last) = self.lines;
+        self.file_wide() || (first..=last).contains(&line)
+    }
+
+    /// The comment as the notes name it: `korsai-ignore[a, b]` or `korsai: allow(a, b)`.
+    fn label(&self) -> String {
+        let rules = self.rules.join(", ");
+        match self.form {
+            Form::Ignore => format!("{MARKER}[{rules}]"),
+            Form::IgnoreFile => format!("{MARKER}-file[{rules}]"),
+            Form::LegacyAllow { .. } => format!("`{LEGACY_MARKER} allow({rules})`"),
         }
     }
 
-    /// Directives that cover `line`: file-level ones, one on the line itself
-    /// and those in the comment and attribute block right above it.
-    fn covering(&self, line: u32) -> impl Iterator<Item = usize> + '_ {
-        let mut above = line.saturating_sub(1);
-        while above > 0
-            && self.lines.get(above as usize - 1).is_some_and(|text| {
-                let text = text.trim_start();
-                text.starts_with("//") || text.starts_with("#[")
-            })
-        {
-            above -= 1;
-        }
-        self.directives
+    /// Why the comment is ignored, or `None` when it is valid.
+    fn problem(&self) -> Option<String> {
+        let unknown: Vec<String> = self
+            .rules
             .iter()
-            .enumerate()
-            .filter(move |(_, directive)| {
-                directive.file_level
-                    || directive.line == line
-                    || (above < directive.line && directive.line < line)
-            })
-            .map(|(index, _)| index)
+            .filter(|name| Lint::parse(name).is_none())
+            .map(|name| format!("`{name}`"))
+            .collect();
+        if self.rules.is_empty() {
+            let marker = if self.form == Form::IgnoreFile {
+                "korsai-ignore-file"
+            } else {
+                MARKER
+            };
+            Some(format!(
+                "{marker} names no rule and is ignored; write `{marker}[<rule>]: <reason>`"
+            ))
+        } else if !unknown.is_empty() {
+            let noun = if unknown.len() == 1 { "rule" } else { "rules" };
+            Some(format!(
+                "{} names unknown {noun} {} and is ignored",
+                self.label(),
+                unknown.join(", ")
+            ))
+        } else if !self.has_reason {
+            Some(format!(
+                "{} has no reason and is ignored; write `: <reason>` after it",
+                self.label()
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// The note that points an old `korsai: allow` comment to the new form.
+    fn legacy_note(&self) -> Option<String> {
+        let Form::LegacyAllow { file_wide } = self.form else {
+            return None;
+        };
+        let marker = if file_wide {
+            "korsai-ignore-file"
+        } else {
+            MARKER
+        };
+        Some(format!(
+            "{} is the old form; write `// {marker}[{}]: <reason>`",
+            self.label(),
+            self.rules.join(", ")
+        ))
     }
 }
 
-/// Reads a suppression comment at `line`.
-fn parse_directive(text: &str, line: u32, in_header: bool) -> Option<Directive> {
-    let at = text.find(MARK)?;
-    let before = text[..at].trim_end();
-    let (code, is_inner) = ["//!", "///", "//"].into_iter().find_map(|opener| {
-        before
-            .strip_suffix(opener)
-            .map(|rest| (rest, opener == "//!"))
-    })?;
+/// The suppression comments of `file`, in source order.
+fn directives(file: &str, text: &str) -> Vec<Directive> {
+    if !text.contains(MARKER) && !text.contains(LEGACY_MARKER) {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let mut in_header = true;
+    let mut found = Vec::new();
+    for (index, text) in lines.iter().enumerate() {
+        let trimmed = text.trim_start();
+        in_header = in_header
+            && (trimmed.is_empty()
+                || ["//", "/*", "*", "#!["]
+                    .iter()
+                    .any(|p| trimmed.starts_with(p)));
+        let Some(comment) = comment(text) else {
+            continue;
+        };
+        let line = u32::try_from(index + 1).unwrap_or(u32::MAX);
+        let Some((form, rules, has_reason)) = parse(comment.body, comment.inner && in_header)
+        else {
+            continue;
+        };
+        found.push(Directive {
+            at: Location {
+                file: file.to_owned(),
+                line,
+                column: comment.column,
+            },
+            form,
+            rules,
+            has_reason,
+            lines: covered_lines(&lines, comment.after_code, line),
+        });
+    }
+    found
+}
+
+struct Comment<'a> {
+    /// The text after `//`, `///` or `//!`.
+    body: &'a str,
+    /// 1-based character column of the comment.
+    column: u32,
+    /// `//!`, which can stand for the whole file.
+    inner: bool,
+    after_code: bool,
+}
+
+/// The line comment on `line` that starts with a suppression marker. A marker inside a string
+/// literal or later in a comment's text is not one.
+fn comment(line: &str) -> Option<Comment<'_>> {
+    let at = [MARKER, LEGACY_MARKER]
+        .into_iter()
+        .filter_map(|marker| line.find(marker))
+        .min()?;
+    let before = line[..at].trim_end();
+    let (code, opener) = ["//!", "///", "//"]
+        .into_iter()
+        .find_map(|opener| before.strip_suffix(opener).map(|code| (code, opener)))?;
     let quotes = code.matches('"').count() - code.matches("\\\"").count();
     if (!code.is_empty() && !code.ends_with(char::is_whitespace)) || quotes % 2 == 1 {
         return None;
     }
-    let after = text[at + MARK.len()..].trim_start().strip_prefix("allow")?;
-    let after = after.trim_start().strip_prefix('(')?;
-    let close = after.find(')')?;
-    let is_rule_name = |name: &str| {
-        !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    Some(Comment {
+        body: &line[at..],
+        column: u32::try_from(code.chars().count() + 1).unwrap_or(u32::MAX),
+        inner: opener == "//!",
+        after_code: !code.trim().is_empty(),
+    })
+}
+
+/// Reads `korsai-ignore[a, b]: reason`, `korsai-ignore-file[a]: reason` or the legacy
+/// `korsai: allow(a, b) — reason`: the form, the rules named and whether a reason follows.
+fn parse(body: &str, header_inner: bool) -> Option<(Form, Vec<String>, bool)> {
+    // A placeholder such as `<rule>`, in docs or a usage text, is no rule name.
+    let names = |list: &str| -> Option<Vec<String>> {
+        list.split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                name.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    .then(|| name.to_owned())
+            })
+            .collect()
     };
-    let mut rules = Vec::new();
-    for name in after[..close]
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !is_rule_name(name) {
-            return None;
-        }
-        rules.push(name.to_owned());
+    if let Some(rest) = body.strip_prefix(MARKER) {
+        let (form, rest) = match rest.strip_prefix("-file") {
+            Some(rest) => (Form::IgnoreFile, rest),
+            None => (Form::Ignore, rest),
+        };
+        let (rules, rest) = match rest.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+            Some((list, rest)) => (names(list)?, rest),
+            None => (Vec::new(), rest),
+        };
+        let reason = rest.trim_start().strip_prefix(':').unwrap_or(rest).trim();
+        return Some((form, rules, !reason.is_empty()));
     }
-    if rules.is_empty() {
-        return None;
-    }
-    let rest = after[close + 1..].trim();
+    let rest = body.strip_prefix(LEGACY_MARKER)?.trim_start();
+    let (list, rest) = rest
+        .strip_prefix("allow")?
+        .trim_start()
+        .strip_prefix('(')?
+        .split_once(')')?;
+    let rules = names(list).filter(|rules| !rules.is_empty())?;
+    let rest = rest.trim();
     let reason = ["—", "–", "--", ":", "-"]
         .into_iter()
         .find_map(|separator| rest.strip_prefix(separator))
         .unwrap_or(rest);
-    Some(Directive {
-        line,
-        column: u32::try_from(code.chars().count() + 1).unwrap_or(u32::MAX),
-        file_level: is_inner && in_header,
-        rules,
-        has_reason: !reason.trim().is_empty(),
-    })
+    let form = Form::LegacyAllow {
+        file_wide: header_inner,
+    };
+    Some((form, rules, !reason.trim().is_empty()))
+}
+
+/// The comment's own line when code comes before it on that line. Otherwise the next line of
+/// code, through the attribute lines that start there to the item below them.
+fn covered_lines(lines: &[&str], after_code: bool, line: u32) -> (u32, u32) {
+    if after_code {
+        return (line, line);
+    }
+    let blank_or_comment = |text: &str| {
+        let text = text.trim_start();
+        text.is_empty() || text.starts_with("//") || text.starts_with("/*") || text.starts_with('*')
+    };
+    let below = usize::try_from(line).unwrap_or(usize::MAX);
+    let Some(first) = (below..lines.len()).find(|&index| !blank_or_comment(lines[index])) else {
+        return (line, line);
+    };
+    // Attributes may span lines (`#[derive(\n  Debug,\n)]`): track their brackets.
+    let mut last = first;
+    let mut depth = 0i32;
+    for (index, text) in lines.iter().enumerate().skip(first) {
+        last = index;
+        let trimmed = text.trim_start();
+        if depth == 0 && !trimmed.starts_with("#[") && !blank_or_comment(text) {
+            break;
+        }
+        depth += i32::try_from(trimmed.matches('[').count()).unwrap_or(0);
+        depth -= i32::try_from(trimmed.matches(']').count()).unwrap_or(0);
+    }
+    let number = |index: usize| u32::try_from(index + 1).unwrap_or(u32::MAX);
+    (number(first), number(last))
 }
 
 pub struct Outcome {
@@ -133,86 +262,148 @@ pub struct Outcome {
     pub notes: Vec<Note>,
 }
 
-/// Drops the diagnostics that a suppression with a reason covers, notes the
-/// ones whose suppression lacks a reason, and notes suppressions in `files`
-/// that cover no finding of a selected rule.
+/// Drops the diagnostics that a valid suppression covers. Notes the comments that are
+/// ignored, the old `korsai: allow` form, and the comments in `files` that silence nothing
+/// while one of their rules runs.
 pub fn apply(
     workspace: &Path,
     files: &BTreeSet<String>,
     selected: &BTreeSet<Lint>,
     diagnostics: Vec<Diagnostic>,
 ) -> Outcome {
-    let mut sources: BTreeMap<String, Source> = BTreeMap::new();
+    // A file that cannot be read has no suppressions; its findings stay.
+    let read = |file: &str| {
+        let Ok(text) = fs::read_to_string(workspace.join(file)) else {
+            return Vec::new();
+        };
+        directives(file, &text)
+    };
+    let mut sources: BTreeMap<String, Vec<(Directive, bool)>> = BTreeMap::new();
     let mut kept = Vec::new();
     let mut suppressed = 0;
-    for mut diagnostic in diagnostics {
+    for diagnostic in diagnostics {
         let Some(location) = &diagnostic.location else {
             kept.push(diagnostic);
             continue;
         };
-        let source = sources
-            .entry(location.file.clone())
-            .or_insert_with(|| Source::read(&workspace.join(&location.file)));
-        let lint = diagnostic.lint;
-        let name = lint.name();
-        let mut allowed = false;
-        let mut matching: Vec<(usize, bool, u32)> = Vec::new();
-        for index in source.covering(location.line) {
-            let directive = &source.directives[index];
-            if directive.rules.iter().any(|rule| rule == name) {
-                matching.push((index, directive.has_reason, directive.line));
+        let source = sources.entry(location.file.clone()).or_insert_with(|| {
+            read(&location.file)
+                .into_iter()
+                .map(|directive| (directive, false))
+                .collect()
+        });
+        let covering = source.iter_mut().find(|(directive, _)| {
+            directive.problem().is_none()
+                && directive.covers(location.line)
+                && directive
+                    .rules
+                    .iter()
+                    .any(|rule| rule == diagnostic.lint.name())
+        });
+        match covering {
+            Some((_, used)) => {
+                *used = true;
+                suppressed += 1;
             }
+            None => kept.push(diagnostic),
         }
-        for (index, has_reason, directive_line) in matching {
-            source.matched.insert((index, lint));
-            if has_reason {
-                allowed = true;
-            } else {
-                diagnostic.evidence.push(format!(
-                    "`korsai: allow({name})` at {}:{directive_line} is ignored because it gives no reason; write `// korsai: allow({name}) — <reason>`",
-                    location.file
+    }
+
+    let mut notes = Vec::new();
+    for file in files {
+        let source = sources.entry(file.clone()).or_insert_with(|| {
+            read(file)
+                .into_iter()
+                .map(|directive| (directive, false))
+                .collect()
+        });
+        for (directive, used) in source.iter() {
+            let mut note = |message: String| {
+                notes.push(Note {
+                    location: directive.at.clone(),
+                    message,
+                });
+            };
+            if let Some(message) = directive.legacy_note() {
+                note(message);
+            }
+            if let Some(problem) = directive.problem() {
+                note(problem);
+            } else if !used
+                && directive
+                    .rules
+                    .iter()
+                    .filter_map(|name| Lint::parse(name))
+                    .any(|lint| selected.contains(&lint))
+            {
+                note(format!(
+                    "unused {}: nothing here is reported any more; remove it",
+                    directive.label()
                 ));
             }
         }
-        if allowed {
-            suppressed += 1;
-        } else {
-            kept.push(diagnostic);
-        }
     }
-    let mut notes = Vec::new();
-    for file in files {
-        let source = sources
-            .entry(file.clone())
-            .or_insert_with(|| Source::read(&workspace.join(file)));
-        for (index, directive) in source.directives.iter().enumerate() {
-            for rule in &directive.rules {
-                let location = Location {
-                    file: file.clone(),
-                    line: directive.line,
-                    column: directive.column,
-                };
-                match Lint::parse(rule) {
-                    None => notes.push(Note {
-                        location,
-                        message: format!("unknown rule `{rule}` in `korsai: allow`"),
-                    }),
-                    Some(lint)
-                        if selected.contains(&lint) && !source.matched.contains(&(index, lint)) =>
-                    {
-                        notes.push(Note {
-                            location,
-                            message: format!("unused suppression `korsai: allow({rule})`"),
-                        });
-                    }
-                    Some(_) => {}
-                }
-            }
-        }
-    }
+    notes.sort();
     Outcome {
         kept,
         suppressed,
         notes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rules_form_and_reason() {
+        let (form, rules, reason) = parse(
+            "korsai-ignore[pass-through-layer, tangle]: the API is frozen",
+            false,
+        )
+        .unwrap();
+        assert!(form == Form::Ignore);
+        assert_eq!(rules, ["pass-through-layer", "tangle"]);
+        assert!(reason);
+
+        let (form, rules, reason) = parse("korsai-ignore-file[module-cycle]", false).unwrap();
+        assert!(form == Form::IgnoreFile);
+        assert_eq!(rules, ["module-cycle"]);
+        assert!(!reason);
+
+        let (_, rules, reason) = parse("korsai-ignore: why", false).unwrap();
+        assert_eq!(rules, Vec::<String>::new());
+        assert!(reason);
+
+        let (form, rules, reason) =
+            parse("korsai: allow(silent-error) — best effort", true).unwrap();
+        assert!(form == Form::LegacyAllow { file_wide: true });
+        assert_eq!(rules, ["silent-error"]);
+        assert!(reason);
+
+        assert!(parse("korsai-ignore[<rule>]: <reason>", false).is_none());
+        assert!(comment("see korsai-ignore in the README").is_none());
+        assert!(comment(r#"let s = "// korsai-ignore[x]: y";"#).is_none());
+        let trailing = comment("let x = f(); // korsai-ignore[silent-error]: y").unwrap();
+        assert!(trailing.after_code);
+        assert_eq!(trailing.column, 14);
+    }
+
+    #[test]
+    fn covers_the_next_code_line_through_attributes() {
+        let lines = [
+            "// korsai-ignore[x]: y",
+            "",
+            "// more words",
+            "#[derive(",
+            "    Debug,",
+            ")]",
+            "#[allow(dead_code)]",
+            "struct A;",
+            "fn b() {}",
+        ];
+        assert_eq!(covered_lines(&lines, false, 1), (4, 8));
+        assert_eq!(covered_lines(&lines, true, 1), (1, 1));
+        assert_eq!(covered_lines(&lines, false, 9), (9, 9));
     }
 }

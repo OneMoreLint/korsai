@@ -88,20 +88,12 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
     let (configuration, report) = cli(&root, &[]).unwrap();
     assert_eq!(found(&report), set(&UNWIRED));
     assert_eq!(report.suppressed, 4);
-    let missing = report
-        .diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.key == "mixed::missing_reason")
-        .unwrap();
-    assert_eq!(
-        missing.evidence.last().unwrap(),
-        "`korsai: allow(unwired-code)` at src/main.rs:28 is ignored because it gives no reason; write `// korsai: allow(unwired-code) — <reason>`"
-    );
     assert_eq!(
         notes(&report),
         [
-            "src/main.rs:5:1: unused suppression `korsai: allow(silent-error)`",
-            "src/main.rs:34:1: unknown rule `no-such-rule` in `korsai: allow`",
+            "src/main.rs:5:1: unused korsai-ignore[silent-error]: nothing here is reported any more; remove it",
+            "src/main.rs:28:1: korsai-ignore[unwired-code] has no reason and is ignored; write `: <reason>` after it",
+            "src/main.rs:34:1: korsai-ignore[no-such-rule] names unknown rule `no-such-rule` and is ignored",
         ]
     );
     let text = render(&configuration, &report);
@@ -116,7 +108,7 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
     fs::write(
         &legacy,
         source.replace(
-            "//! korsai: allow(unwired-code) — v1 clients link these by name\n",
+            "// korsai-ignore-file[unwired-code]: v1 clients link these by name\n",
             "",
         ),
     )
@@ -151,6 +143,7 @@ fn text_output_shows_the_source_and_counts_grammatically() {
             "src/main.rs:30:4",
             "src/main.rs:36:4",
             "src/main.rs:5:1",
+            "src/main.rs:28:1",
             "src/main.rs:34:1",
         ]
     );
@@ -161,7 +154,7 @@ fn text_output_shows_the_source_and_counts_grammatically() {
         "error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`\n  --> src/main.rs:13:4\n   |\n13 | fn reported() -> u32 {\n   |    ^^^^^^^^\n   = evidence: the `#[allow(dead_code)]` gives no `reason`, so it reads as hiding dead code\n   = fix: delete `mixed::reported`, or call it from production code and drop the allow\n   = legit if: `mixed::reported` is used where korsai cannot see"
     ), "{text}");
     assert!(text.contains(
-        "\n\nnote: unused suppression `korsai: allow(silent-error)`\n  --> src/main.rs:5:1\nnote: unknown rule"
+        "\n\nnote: unused korsai-ignore[silent-error]: nothing here is reported any more; remove it\n  --> src/main.rs:5:1\nnote: korsai-ignore[unwired-code] has no reason"
     ), "{text}");
     assert!(
         text.ends_with("\n\n4 findings in 2 files (4 suppressed)\n"),
@@ -373,13 +366,13 @@ fn json_follows_the_shared_contract() {
     assert_eq!(
         json["notes"][0],
         serde_json::json!({
-            "message": "unused suppression `korsai: allow(silent-error)`",
-            "location": { "file": "src/main.rs", "line": 5, "column": 1, "end_line": 5, "end_column": 59 },
+            "message": "unused korsai-ignore[silent-error]: nothing here is reported any more; remove it",
+            "location": { "file": "src/main.rs", "line": 5, "column": 1, "end_line": 5, "end_column": 58 },
         })
     );
     assert_eq!(
         first["suppress"],
-        "// korsai: allow(module-cycle) — <reason>"
+        "// korsai-ignore[module-cycle]: <reason>"
     );
     assert_eq!(first["fingerprint"].as_str().unwrap().len(), 16);
 }
@@ -472,4 +465,98 @@ fn command_line_mistakes_are_explained() {
         String::from_utf8_lossy(&output.stderr)
             .starts_with("korsai: unknown command or path `chekc`")
     );
+}
+
+/// What one variant of the `suppress` fixture is expected to give.
+struct Suppression<'a> {
+    variant: Option<&'a str>,
+    reported: bool,
+    notes: &'a [&'a str],
+}
+
+const fn case<'a>(variant: &'a str, reported: bool, notes: &'a [&'a str]) -> Suppression<'a> {
+    Suppression {
+        variant: Some(variant),
+        reported,
+        notes,
+    }
+}
+
+#[test]
+fn suppression_comments_cover_lines_and_files_and_explain_mistakes() {
+    let cases = [
+        Suppression {
+            variant: None,
+            reported: true,
+            notes: &[],
+        },
+        // Past blank lines, comments and attributes to the item.
+        case("next_line", false, &[]),
+        case("trailing", false, &[]),
+        case("file_wide", false, &[]),
+        case(
+            "no_reason",
+            true,
+            &[
+                "src/main.rs:9:1: korsai-ignore[unwired-code] has no reason and is ignored; write `: <reason>` after it",
+            ],
+        ),
+        case(
+            "unknown_rule",
+            true,
+            &[
+                "src/main.rs:9:1: korsai-ignore[unwired-code, no-such-rule] names unknown rule `no-such-rule` and is ignored",
+            ],
+        ),
+        case(
+            "no_rule",
+            true,
+            &[
+                "src/main.rs:9:1: korsai-ignore names no rule and is ignored; write `korsai-ignore[<rule>]: <reason>`",
+            ],
+        ),
+        case(
+            "unused",
+            true,
+            &[
+                "src/main.rs:5:1: unused korsai-ignore[silent-error]: nothing here is reported any more; remove it",
+            ],
+        ),
+        case(
+            "legacy",
+            false,
+            &[
+                "src/main.rs:9:1: `korsai: allow(unwired-code)` is the old form; write `// korsai-ignore[unwired-code]: <reason>`",
+            ],
+        ),
+        case(
+            "legacy_file",
+            false,
+            &[
+                "src/main.rs:1:1: `korsai: allow(unwired-code)` is the old form; write `// korsai-ignore-file[unwired-code]: <reason>`",
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for case in cases {
+        let (_, report) = cli(&workspace("suppress", case.variant), &[]).unwrap();
+        let found = (found(&report), report.suppressed, notes(&report));
+        let reported: &[&str] = if case.reported {
+            &["unwired-code suppress::unused"]
+        } else {
+            &[]
+        };
+        let wanted = (
+            set(reported),
+            usize::from(!case.reported),
+            case.notes.iter().map(|&note| note.to_owned()).collect(),
+        );
+        if found != wanted {
+            failures.push(format!(
+                "{:?}: expected {wanted:?}, found {found:?}",
+                case.variant
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

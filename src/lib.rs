@@ -22,7 +22,7 @@ pub use rules::Profile;
 pub struct Report {
     /// Findings to act on: selected, not excluded, suppressed or baselined.
     pub diagnostics: Vec<Diagnostic>,
-    /// Findings hidden by a `korsai: allow` comment with a reason.
+    /// Findings hidden by a `korsai-ignore` comment with a reason.
     pub suppressed: usize,
     /// Findings hidden because the baseline records them.
     pub baselined: usize,

@@ -549,7 +549,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         logger.map(|logger| (logger, after))
     }
 
-    /// Any comment in `span` (but a `korsai:` directive, left to the suppression pass): the
+    /// Any comment in `span` (but a suppression, left to the suppression pass): the
     /// author wrote down why the branch only logs.
     fn has_comment(&self, span: Span) -> bool {
         self.tcx
@@ -1469,7 +1469,7 @@ impl<'tcx> Fallible<'_, 'tcx> {
 
 /// Comment text with words in it, other than a `korsai:` directive.
 fn says_something(comment: &str) -> bool {
-    !comment.to_lowercase().contains("korsai:") && comment.chars().any(char::is_alphanumeric)
+    !errors::is_suppression(comment) && comment.chars().any(char::is_alphanumeric)
 }
 
 /// Words of a doc comment that describe what happens on failure (at the start of a word).

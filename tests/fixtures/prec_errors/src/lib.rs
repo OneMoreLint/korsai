@@ -157,6 +157,15 @@ pub fn korsai_allow_without_reason() {
     let _ = fallible();
 }
 
+pub fn korsai_ignore_comment() {
+    let _ = fallible(); // korsai-ignore[silent-error]: the caller retries on the next tick
+}
+
+pub fn korsai_ignore_without_reason() {
+    // korsai-ignore[silent-error]
+    let _ = fallible();
+}
+
 pub fn comment_on_same_line() {
     let _ = fallible(); // best effort: the cache is rebuilt on next start
 }

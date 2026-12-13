@@ -41,8 +41,9 @@ Setup:
                            (not needed for a standalone bundle)
   --target <triple>        also install that target's standard library
 
-Suppress one finding with a reason on its line or the line above:
-  // korsai: allow(<rule>) — <reason>";
+Suppress a finding with a reason, above it or at the end of its line:
+  // korsai-ignore[<rule>]: <reason>
+  // korsai-ignore-file[<rule>]: <reason>    for the whole file";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Format {

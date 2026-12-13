@@ -208,7 +208,7 @@ pub fn json(report: &Report) -> String {
         findings,
         notes,
     };
-    // korsai: allow(silent-error) — plain structs of strings and numbers always serialize
+    // korsai-ignore[silent-error]: plain structs of strings and numbers always serialize
     let mut text = serde_json::to_string_pretty(&report).unwrap_or_default();
     text.push('\n');
     text

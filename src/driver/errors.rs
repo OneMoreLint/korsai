@@ -596,15 +596,21 @@ const INTENT: [&str; 25] = [
     "already handled",
 ];
 
-/// Whether a comment states that the discard is intended (case-insensitive, phrases start
-/// at a word boundary: `ignored`, `intentionally` and `deliberately` match). A
-/// `korsai: allow(..)` suppression is left to the suppression pass, which requires a reason
-/// and counts what it hides.
-pub fn states_intent(comment: &str) -> bool {
+/// Whether a comment is a suppression (`korsai-ignore[..]`, or the older `korsai: allow(..)`).
+/// Those are left to the suppression pass, which requires a reason and counts what it hides,
+/// so their reason never counts as a stated intent.
+pub fn is_suppression(comment: &str) -> bool {
     let comment = comment.to_lowercase();
-    if comment.contains("korsai:") {
+    comment.contains("korsai-ignore") || comment.contains("korsai:")
+}
+
+/// Whether a comment states that the discard is intended (case-insensitive, phrases start
+/// at a word boundary: `ignored`, `intentionally` and `deliberately` match).
+pub fn states_intent(comment: &str) -> bool {
+    if is_suppression(comment) {
         return false;
     }
+    let comment = comment.to_lowercase();
     INTENT.iter().any(|phrase| {
         comment.match_indices(phrase).any(|(at, _)| {
             !comment[..at]
