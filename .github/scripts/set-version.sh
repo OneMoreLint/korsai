@@ -21,7 +21,7 @@ fail() {
 case "$version" in
     v*) fail "Pass the version without the leading v, got '$version'." ;;
 esac
-printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' ||
+grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' <<<"$version" ||
     fail "'$version' is not a version; expected MAJOR.MINOR.PATCH."
 
 [ -f Cargo.toml ] || fail "No Cargo.toml in current directory."
