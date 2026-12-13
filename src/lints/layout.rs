@@ -80,10 +80,7 @@ fn long_file(file: &File) -> Diagnostic {
             "`{}` is long: it has {} lines, more than {MOST_LINES}",
             file.path, file.prod_lines
         ),
-        location: Some(Location {
-            file: file.path.clone(),
-            line: 1,
-        }),
+        location: Some(Location::start_of(file.path.clone(), 1)),
         notes: Vec::new(),
     }
 }
@@ -122,7 +119,7 @@ fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) 
             "`{shown}` is wide: it holds {} files and directories, more than {MOST_MEMBERS}",
             members.len()
         ),
-        location: declaring.map(|file| Location { file, line: 1 }),
+        location: declaring.map(|file| Location::start_of(file, 1)),
         notes,
     }
 }

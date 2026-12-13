@@ -109,10 +109,10 @@ fn text_output_is_grouped_by_file_and_counts_grammatically() {
     let places: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix("  --> ")).collect();
     assert_eq!(
         places,
-        ["src/kinds.rs:10:1", "src/main.rs:13:1", "src/main.rs:30:1", "src/main.rs:36:1"]
+        ["src/kinds.rs:10:21", "src/main.rs:13:4", "src/main.rs:30:4", "src/main.rs:36:4"]
     );
     assert!(text.contains(
-        "error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`\n  --> src/main.rs:13:1\n  = help: wire the item"
+        "error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`\n  --> src/main.rs:13:4\n  = help: wire the item"
     ));
     assert!(text.contains("  = allow: // korsai: allow(unwired-code) — <reason>\n"));
     assert!(text.contains("  = docs: https://github.com/OneMoreLint/korsai/blob/main/docs/rules/unwired-code.md\n"));
@@ -235,7 +235,8 @@ fn json_and_sarif_carry_rule_metadata() {
     assert_eq!(first["profile"], "architecture");
     assert_eq!(first["severity"], "error");
     assert_eq!(first["location"]["file"], "src/kinds.rs");
-    assert_eq!(first["location"]["column"], Value::Null);
+    assert_eq!(first["location"]["line"], 10);
+    assert_eq!(first["location"]["column"], 21);
     assert_eq!(first["suppress"], "// korsai: allow(module-cycle) — <reason>");
     assert_eq!(first["fingerprint"].as_str().unwrap().len(), 16);
 
@@ -256,6 +257,7 @@ fn json_and_sarif_carry_rule_metadata() {
         let location = &result["locations"][0]["physicalLocation"];
         assert!(location["artifactLocation"]["uri"].is_string());
         assert!(location["region"]["startLine"].is_u64());
+        assert!(location["region"]["startColumn"].as_u64().is_some_and(|column| column >= 1));
         assert!(result["partialFingerprints"]["korsai/v1"].is_string());
     }
 }

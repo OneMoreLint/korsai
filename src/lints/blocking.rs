@@ -147,10 +147,11 @@ fn report_direct(
         || format!("async code in `{subject}`"),
         |id| runs_async(program, id),
     );
-    calls.sort_by(|a, b| (a.line, &a.call).cmp(&(b.line, &b.call)));
+    calls.sort_by(|a, b| (a.line, a.column, &a.call).cmp(&(b.line, b.column, &b.call)));
     let site_loc = |entry: &BlockingCall| Location {
         file: path.clone(),
         line: entry.line,
+        column: entry.column,
     };
     let mut notes: Vec<String> = calls
         .iter()
@@ -198,9 +199,10 @@ fn report_transitive(
     let location = item.file.map(|f| Location {
         file: program.file(f).path.clone(),
         line: item.line,
+        column: item.column,
     });
     let mut sorted_calls: Vec<&BlockingCall> = calls.to_vec();
-    sorted_calls.sort_by(|a, b| (a.line, &a.call).cmp(&(b.line, &b.call)));
+    sorted_calls.sort_by(|a, b| (a.line, a.column, &a.call).cmp(&(b.line, b.column, &b.call)));
     let chain_str = chain
         .iter()
         .map(|&id| item_display(program, id))
@@ -211,6 +213,7 @@ fn report_transitive(
         let loc = Location {
             file: program.file(entry.file).path.clone(),
             line: entry.line,
+            column: entry.column,
         };
         notes.push(format!("{}: `{}`", clickable(&loc), entry.call));
     }

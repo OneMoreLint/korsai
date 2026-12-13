@@ -1,0 +1,277 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use rustc_attr_ir::{Attribute, AttributeKind};
+use rustc_hir::def::{DefKind, Res};
+use rustc_hir::def_id::{DefId, LocalDefId};
+use rustc_hir::{self as hir, ItemKind};
+use rustc_middle::ty::{self, TyCtxt};
+use rustc_span::{ExpnKind, MacroKind, Symbol};
+
+use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo};
+
+use crate::files::{file_stats, relative_path, span_file_path, span_line_count};
+use crate::keys::KeyBuilder;
+use crate::types;
+
+/// What the walk needs to know about the whole crate before it visits the first item: which
+/// items the test harness generated, which functions are tests, which traits are supertraits,
+/// which types are CLI argument structs, and the crate's modules and their files.
+///
+/// The sets of definitions are only looked up, never iterated, so their order cannot reach
+/// the facts.
+pub struct CrateScan {
+    /// `#[rustc_test_marker]` constants and the harness `main`: not the user's code.
+    pub synthetic: HashSet<LocalDefId>,
+    /// The `#[test]` functions the markers point to.
+    pub test_fns: HashSet<LocalDefId>,
+    pub supertraits: BTreeSet<CanonicalKey>,
+    /// Types with a derived `clap`/`structopt` parser: their fields are read by the macro.
+    pub cli_dto_types: HashSet<DefId>,
+    /// Export names `wasm-bindgen` generated, which name the exported Rust functions.
+    pub wasm_exports: Vec<String>,
+    /// The crate root, then each top-level module in item order.
+    pub modules: Vec<RawModule>,
+    /// Workspace-relative files of those modules.
+    pub module_files: BTreeSet<String>,
+}
+
+impl CrateScan {
+    pub fn new<'tcx>(
+        tcx: TyCtxt<'tcx>,
+        keys: &KeyBuilder<'_, 'tcx>,
+        ws_root: &Path,
+        target: &TargetInfo,
+    ) -> CrateScan {
+        let test_only = target.role != Role::Normal;
+        let root_file = relative_path(ws_root, Path::new(&target.src_path));
+        let (root_lines, root_generated) = file_stats(Path::new(&target.src_path));
+        let mut scan = CrateScan {
+            synthetic: HashSet::new(),
+            test_fns: HashSet::new(),
+            supertraits: BTreeSet::new(),
+            cli_dto_types: HashSet::new(),
+            wasm_exports: wasm_bindgen_exports(tcx),
+            modules: vec![RawModule {
+                path: keys.root_path(),
+                file: root_file.clone(),
+                lines: root_lines,
+                generated: root_generated,
+                inline_in_file: None,
+                test_only,
+            }],
+            module_files: root_file.into_iter().collect(),
+        };
+        // Free functions by module and name, and the test markers naming them.
+        let mut fns: HashMap<(DefId, Symbol), LocalDefId> = HashMap::new();
+        let mut markers: Vec<(DefId, Symbol)> = Vec::new();
+        for item_id in tcx.hir_crate_items(()).free_items() {
+            let item = tcx.hir_item(item_id);
+            let local_did = item.owner_id.def_id;
+            if let ItemKind::Fn { ident, .. } = item.kind {
+                fns.insert((tcx.parent(local_did.to_def_id()), ident.name), local_did);
+            }
+            let attrs = tcx.hir_attrs(item.hir_id());
+            if attrs
+                .iter()
+                .any(|attr| matches!(attr, Attribute::Parsed(AttributeKind::RustcTestMarker(_))))
+            {
+                scan.synthetic.insert(local_did);
+                if let ItemKind::Const(ident, ..) = item.kind {
+                    markers.push((tcx.parent(local_did.to_def_id()), ident.name));
+                }
+                continue;
+            }
+            if item.span.from_expansion()
+                && attrs
+                    .iter()
+                    .any(|attr| matches!(attr, Attribute::Parsed(AttributeKind::RustcMain)))
+            {
+                scan.synthetic.insert(local_did);
+                continue;
+            }
+            scan.item(tcx, keys, ws_root, item, test_only);
+        }
+        scan.test_fns = markers.iter().filter_map(|marker| fns.get(marker).copied()).collect();
+        scan
+    }
+
+    fn item<'tcx>(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        keys: &KeyBuilder<'_, 'tcx>,
+        ws_root: &Path,
+        item: &hir::Item<'tcx>,
+        test_only: bool,
+    ) {
+        let local_did = item.owner_id.def_id;
+        match &item.kind {
+            ItemKind::Trait { bounds, .. } => {
+                for bound in *bounds {
+                    if let hir::GenericBound::Trait(poly) = bound
+                        && let Res::Def(DefKind::Trait, did) = poly.trait_ref.path.res
+                        && let Some(key) = keys.key_for_def(did)
+                    {
+                        self.supertraits.insert(key);
+                    }
+                }
+            }
+            ItemKind::Impl(imp) if imp.of_trait.is_some() => {
+                if let Some(adt) = cli_parser_type(tcx, local_did) {
+                    self.cli_dto_types.insert(adt);
+                }
+            }
+            ItemKind::Mod(_, module)
+                if !is_external_bang_macro_item(keys, item)
+                    && keys.is_top_level_def(local_did.to_def_id()) =>
+            {
+                self.module(tcx, keys, ws_root, item, module, test_only);
+            }
+            _ => {}
+        }
+    }
+
+    fn module(
+        &mut self,
+        tcx: TyCtxt<'_>,
+        keys: &KeyBuilder<'_, '_>,
+        ws_root: &Path,
+        item: &hir::Item<'_>,
+        module: &hir::Mod<'_>,
+        test_only: bool,
+    ) {
+        let source_map = tcx.sess.source_map();
+        let decl_file = span_file_path(source_map, item.span);
+        let inner_file = span_file_path(source_map, module.spans.inner_span);
+        // A module in a file of its own (`mod util;`); an inline one shares its parent's file.
+        let own_file = match (&decl_file, &inner_file) {
+            (Some(decl), Some(inner)) if decl != inner => Some(inner),
+            (None, Some(inner)) => Some(inner),
+            _ => None,
+        };
+        let raw = if let Some(abs) = own_file {
+            let rel = relative_path(ws_root, abs);
+            let (lines, generated) = file_stats(abs);
+            self.module_files.extend(rel.clone());
+            RawModule {
+                path: keys.module_path(item.owner_id.to_def_id()),
+                file: rel,
+                lines,
+                generated,
+                inline_in_file: None,
+                test_only,
+            }
+        } else {
+            let inline_in_file = decl_file
+                .as_deref()
+                .and_then(|abs| relative_path(ws_root, abs))
+                .map(|rel| (rel, span_line_count(source_map, item.span)));
+            RawModule {
+                path: keys.module_path(item.owner_id.to_def_id()),
+                file: None,
+                lines: 0,
+                generated: false,
+                inline_in_file,
+                test_only,
+            }
+        };
+        self.modules.push(raw);
+    }
+}
+
+/// The type an `impl clap::Parser`/`Args`/`Subcommand` (or `structopt::StructOpt`) is for.
+fn cli_parser_type(tcx: TyCtxt<'_>, impl_did: LocalDefId) -> Option<DefId> {
+    let trait_did = tcx
+        .impl_opt_trait_ref(impl_did.to_def_id())?
+        .instantiate_identity()
+        .skip_normalization()
+        .def_id;
+    let is_cli_trait = matches!(
+        (tcx.crate_name(trait_did.krate).as_str(), tcx.item_name(trait_did).as_str()),
+        ("clap" | "clap_builder", "Parser" | "Args" | "Subcommand") | ("structopt", "StructOpt")
+    );
+    if !is_cli_trait {
+        return None;
+    }
+    let self_ty = types::peel_refs(
+        tcx.type_of(impl_did.to_def_id())
+            .instantiate_identity()
+            .skip_normalization(),
+    );
+    match self_ty.kind() {
+        ty::Adt(adt, _) => Some(adt.did()),
+        _ => None,
+    }
+}
+
+fn wasm_bindgen_exports(tcx: TyCtxt<'_>) -> Vec<String> {
+    if !tcx
+        .crates(())
+        .iter()
+        .any(|&krate| tcx.crate_name(krate).as_str() == "wasm_bindgen")
+    {
+        return Vec::new();
+    }
+    let mut exports = Vec::new();
+    for owner in tcx.hir_crate_items(()).owners() {
+        for attr in tcx.hir_attrs(tcx.local_def_id_to_hir_id(owner)) {
+            if let Attribute::Parsed(AttributeKind::ExportName { name, .. }) = attr {
+                let name = name.as_str();
+                if name.starts_with("__wbg_") || name.starts_with("__wasm_bindgen") {
+                    exports.push(name.to_owned());
+                }
+            }
+        }
+    }
+    exports
+}
+
+/// Code a derive wrote, or an item macro of another package: the walk records only which
+/// workspace items it uses (they stay alive), no facts of its own.
+pub fn is_generated(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, item: &hir::Item<'_>) -> bool {
+    is_derived_impl(tcx, item) || is_external_bang_macro_item(keys, item)
+}
+
+fn is_external_bang_macro_item(keys: &KeyBuilder<'_, '_>, item: &hir::Item<'_>) -> bool {
+    if !item.span.from_expansion() {
+        return false;
+    }
+    let expn = item.span.ctxt().outer_expn_data();
+    matches!(expn.kind, ExpnKind::Macro(MacroKind::Bang, name) if name.as_str() != "include")
+        && expn
+            .macro_def_id
+            .is_some_and(|did| !keys.is_workspace_def(did))
+}
+
+fn is_derived_impl(tcx: TyCtxt<'_>, item: &hir::Item<'_>) -> bool {
+    if item.span.from_expansion()
+        && matches!(
+            item.span.ctxt().outer_expn_data().kind,
+            ExpnKind::Macro(MacroKind::Derive, _)
+        )
+    {
+        return true;
+    }
+    matches!(item.kind, ItemKind::Impl(_))
+        && tcx
+            .hir_attrs(item.hir_id())
+            .iter()
+            .any(|attr| matches!(attr, Attribute::Parsed(AttributeKind::AutomaticallyDerived)))
+}
+
+/// A `#[test]` function, as the harness marks it or as a test attribute macro leaves it.
+pub fn is_test_fn(tcx: TyCtxt<'_>, scan: &CrateScan, local_did: LocalDefId) -> bool {
+    scan.test_fns.contains(&local_did)
+        || tcx
+            .hir_attrs(tcx.local_def_id_to_hir_id(local_did))
+            .iter()
+            .any(|attr| match attr {
+                Attribute::Parsed(AttributeKind::RustcTestMarker(_)) => true,
+                Attribute::Tool { item, .. } => item
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.as_str() == "test"),
+                _ => false,
+            })
+}

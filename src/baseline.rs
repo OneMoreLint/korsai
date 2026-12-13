@@ -8,6 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostic::{Diagnostic, Error};
+use crate::wire::StableHash;
 
 const VERSION: u32 = 1;
 
@@ -15,14 +16,11 @@ const VERSION: u32 = 1;
 /// code involved and carry no line numbers.
 #[must_use]
 pub fn fingerprint(diagnostic: &Diagnostic) -> String {
-    // FNV-1a, 64 bits: stable across platforms, Rust versions and runs.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let rule = diagnostic.lint.name();
-    for byte in rule.bytes().chain([0]).chain(diagnostic.key.bytes()) {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    let hash = StableHash::new()
+        .bytes(diagnostic.lint.name().as_bytes())
+        .bytes(&[0])
+        .bytes(diagnostic.key.as_bytes());
+    format!("{:016x}", hash.finish())
 }
 
 #[derive(Serialize, Deserialize)]

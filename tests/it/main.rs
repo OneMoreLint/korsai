@@ -1131,29 +1131,31 @@ fn facts_snapshot(dir: &Path, into: &mut std::collections::BTreeMap<PathBuf, Vec
 
 #[test]
 fn ident_facts_are_byte_identical_across_clean_runs() {
-    let root = workspace("ident_targets", None);
-    let analyse = || {
-        let target = root.join("target").join("korsai");
-        let _ = fs::remove_dir_all(&target);
-        let configuration = Configuration {
-            root: root.clone(),
-            ..Configuration::default()
+    for fixture in ["ident_targets", "walk_nested", "col_locations"] {
+        let root = workspace(fixture, None);
+        let analyse = || {
+            let target = root.join("target").join("korsai");
+            let _ = fs::remove_dir_all(&target);
+            let configuration = Configuration {
+                root: root.clone(),
+                ..Configuration::default()
+            };
+            run(&configuration).unwrap();
+            let mut facts = std::collections::BTreeMap::new();
+            facts_snapshot(&target.join("facts"), &mut facts);
+            facts
         };
-        run(&configuration).unwrap();
-        let mut facts = std::collections::BTreeMap::new();
-        facts_snapshot(&target.join("facts"), &mut facts);
-        facts
-    };
-    let first = analyse();
-    let second = analyse();
-    assert!(first.len() > 1, "no facts written: {:?}", first.keys());
-    let differing: Vec<&PathBuf> = first
-        .iter()
-        .filter(|(path, bytes)| second.get(*path) != Some(*bytes))
-        .map(|(path, _)| path)
-        .collect();
-    assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>());
-    assert!(differing.is_empty(), "facts differ between runs: {differing:?}");
+        let first = analyse();
+        let second = analyse();
+        assert!(first.len() > 1, "{fixture}: no facts written: {:?}", first.keys());
+        let differing: Vec<&PathBuf> = first
+            .iter()
+            .filter(|(path, bytes)| second.get(*path) != Some(*bytes))
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>());
+        assert!(differing.is_empty(), "{fixture}: facts differ between runs: {differing:?}");
+    }
 }
 
 #[test]
@@ -1388,3 +1390,95 @@ fn exclude_and_setup_target_options() {
 }
 
 mod ux;
+
+fn located(found: &[korsai::Diagnostic]) -> BTreeSet<(String, String, String)> {
+    found
+        .iter()
+        .map(|diagnostic| {
+            let at = diagnostic
+                .location
+                .as_ref()
+                .map_or_else(String::new, |at| format!("{}:{}:{}", at.file, at.line, at.column));
+            (diagnostic.lint.name().to_owned(), diagnostic.key.clone(), at)
+        })
+        .collect()
+}
+
+#[test]
+fn walk_nested_functions_do_not_inherit_drop_saturating_or_async() {
+    let found = diagnostics(workspace("walk_nested", None));
+    // The discards in `Session::drop`, `saturating_clamped` and directly in `Journal::drop` and
+    // `saturating_total` are exempt; those in the functions nested in them are not, and belong
+    // to the enclosing item. `read_config` is not async, so `serve` blocks nothing.
+    let expected = [
+        ("silent-error", "walk_nested::<Journal as Drop>::drop", "src/lib.rs:31:13"),
+        ("silent-error", "walk_nested::saturating_total", "src/lib.rs:50:16"),
+    ]
+    .map(|(lint, key, at)| (lint.to_owned(), key.to_owned(), at.to_owned()));
+    let found: BTreeSet<_> = located(&found)
+        .into_iter()
+        .filter(|(lint, _, _)| lint != "unwired-code" && lint != "stringly-error")
+        .collect();
+    assert_eq!(found, BTreeSet::from(expected));
+}
+
+#[test]
+fn col_locations_point_at_names_calls_and_arms() {
+    let root = workspace("col_locations", None);
+    let found = located(&diagnostics(root.clone()));
+    let expected = [
+        // At the name, not at the doc comment or attributes above it.
+        ("stringly-error", "col_locations::stringly", "src/lib.rs:21:8"),
+        // At the arm that drops the error, not at the `match`.
+        ("silent-error", "col_locations::arm_dropped", "src/lib.rs:28:9"),
+        // At the call that drops the error, not at the start of the chain.
+        ("silent-error", "col_locations::chained", "src/lib.rs:35:10"),
+        ("silent-error", "col_locations::discarded_ok", "src/lib.rs:39:13"),
+        ("blocking-in-async", "col_locations::blocking", "src/lib.rs:43:18"),
+        ("unwired-code", "col_locations::Mode", "src/lib.rs:48:6"),
+        ("single-impl-trait", "col_locations::Shape", "src/lib.rs:55:7"),
+        ("time-in-test", "col_locations::tests::waits", "src/lib.rs:74:9"),
+    ]
+    .map(|(lint, key, at)| (lint.to_owned(), key.to_owned(), at.to_owned()));
+    assert_eq!(found, BTreeSet::from(expected));
+
+    // Members are located at their own names: variants and trait methods not at the enum or
+    // trait, a tuple field at its type.
+    let mut facts = std::collections::BTreeMap::new();
+    facts_snapshot(&root.join("target").join("korsai").join("facts"), &mut facts);
+    let mut members = BTreeSet::new();
+    for (path, bytes) in &facts {
+        if path.ends_with("plan.json") {
+            continue;
+        }
+        let crate_facts: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        for item in crate_facts["items"].as_array().unwrap() {
+            let name = item["name"].as_str().unwrap();
+            if ["Mode::", "Shape::", "Config::", "Pair::"].iter().any(|prefix| name.starts_with(prefix)) {
+                members.insert((name.to_owned(), item["line"].as_u64().unwrap(), item["column"].as_u64().unwrap()));
+            }
+        }
+    }
+    let expected = [
+        ("Mode::Fast", 49, 5),
+        ("Mode::Slow", 51, 5),
+        ("Shape::area", 56, 8),
+        ("Config::name", 60, 9),
+        ("Config::retries", 61, 16),
+        ("Pair::0", 64, 21),
+        ("Pair::1", 64, 25),
+    ]
+    .map(|(name, line, column)| (name.to_owned(), line, column));
+    assert_eq!(members, BTreeSet::from(expected));
+}
+
+#[test]
+fn persisted_hashes_are_pinned() {
+    // FNV-1a's published value for "a": the hash does not depend on the Rust release.
+    assert_eq!(korsai::wire::StableHash::new().bytes(b"a").finish(), 0xaf63_dc4c_8601_ec8c);
+    // korsai and korsai-driver name facts files alike, across builds.
+    assert_eq!(
+        korsai::wire::facts_file_name("app", Path::new("/work/target/korsai/debug/deps"), "1a2b3c4d5e6f7a8b"),
+        "app-6a19723b14f4e2fc.json"
+    );
+}

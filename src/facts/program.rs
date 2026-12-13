@@ -24,6 +24,7 @@ pub struct Program {
 pub struct CrateAllow {
     pub file: Option<String>,
     pub line: u32,
+    pub column: u32,
     pub lint: String,
 }
 
@@ -51,6 +52,7 @@ pub struct Item {
     pub parent: Option<ItemId>,
     pub file: Option<FileId>,
     pub line: u32,
+    pub column: u32,
     pub trait_impl: bool,
     pub takes_self: bool,
     pub exported: bool,
@@ -130,6 +132,7 @@ pub enum ItemKind {
 pub struct Reference {
     pub file: FileId,
     pub line: u32,
+    pub column: u32,
     pub from: NodeId,
     pub holder: Option<ItemId>,
     pub item: ItemId,
@@ -144,6 +147,7 @@ pub struct Reference {
 pub struct ClockUse {
     pub file: FileId,
     pub line: u32,
+    pub column: u32,
     pub holder: Option<ItemId>,
     pub call: &'static str,
 }
@@ -152,6 +156,7 @@ pub struct ClockUse {
 pub struct SwallowedError {
     pub file: FileId,
     pub line: u32,
+    pub column: u32,
     pub holder: Option<ItemId>,
     pub kind: String,
 }
@@ -160,6 +165,7 @@ pub struct SwallowedError {
 pub struct BlockingCall {
     pub file: FileId,
     pub line: u32,
+    pub column: u32,
     pub holder: Option<ItemId>,
     pub call: String,
     pub in_async: bool,
@@ -170,6 +176,7 @@ pub struct TraitInfo {
     pub item: ItemId,
     pub file: Option<FileId>,
     pub line: u32,
+    pub column: u32,
     pub exported: bool,
     pub has_members: bool,
     pub is_supertrait: bool,

@@ -6,6 +6,17 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Every location has its real 1-based character column: text output prints `file:line:column` (it printed `:1`), JSON `location.column` is a number (it was `null`), and SARIF results set `region.startColumn`. Definitions are located at their name, not at the visibility keyword; enum variants and trait members at their own name instead of their enum's or trait's line; items a local macro defines at the name in the macro call. `silent-error` points at the arm that drops the error or at the `.ok()` / `unwrap_or*` call, so a suppression comment for it goes above that line. Baseline fingerprints do not change.
+- Diagnostics are sorted by rule, key, file, line, column and message (text output by file, line, column, rule, key and message), so findings at one line have a fixed order.
+- Facts files, the facts directory and the plan hash Cargo records are named with a stable FNV-1a hash instead of Rust's `DefaultHasher`, whose algorithm may change between Rust releases. The first run after upgrading extracts facts again.
+
+### Fixed
+
+- `silent-error`: a function nested in a `drop` or a `saturating_*` function no longer inherits its exemption; its discarded errors are reported under the enclosing function.
+- `korsai-driver` reads an anonymous constant's body (in a generic argument, array length or const parameter default) with type information only when the compiler has it, instead of risking an internal compiler error.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

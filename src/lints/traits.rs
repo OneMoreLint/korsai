@@ -63,6 +63,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             let location = info.file.map(|f| Location {
                 file: program.file(f).path.clone(),
                 line: info.line,
+                column: info.column,
             });
             let message = if prod_impls == 0 {
                 format!("trait `{name}` has no production implementations")

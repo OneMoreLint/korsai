@@ -23,16 +23,16 @@ Coding agents routinely write Rust that passes `cargo check`, Clippy, and unit t
 
 ```text
 error[blocking-in-async]: async `claw_rag_service::search::query_index` transitively calls blocking operations: `std::fs::create_dir_all`
-  --> crates/claw-rag-service/src/search.rs:11:1
+  --> crates/claw-rag-service/src/search.rs:11:14
   = note: call chain: claw_rag_service::search::query_index -> claw_rag_service::db::open_db
-  = note: crates/claw-rag-service/src/db.rs:34:1: `std::fs::create_dir_all`
+  = note: crates/claw-rag-service/src/db.rs:34:5: `std::fs::create_dir_all`
 
 error[single-impl-trait]: trait `runtime::plugin_lifecycle::PluginLifecycle` has no production implementations
-  --> crates/runtime/src/plugin_lifecycle.rs:238:1
+  --> crates/runtime/src/plugin_lifecycle.rs:238:11
   = note: remove the unused trait or wire an implementation
 
 error[unwired-code]: `runtime::session_settings::SettingApplicator::apply_global` is only referenced from tests (11 test references)
-  --> crates/runtime/src/session_settings.rs:282:1
+  --> crates/runtime/src/session_settings.rs:282:12
 
 korsai: 3 errors
 ```
@@ -164,9 +164,9 @@ let _ = fs::remove_dir_all(&scratch);
 
 ### Output formats
 
-- **text** (default): findings grouped by file and sorted by line, each with `= note:` evidence, `= help:` fix guidance, the `= allow:` comment to suppress it, and a `= docs:` link.
-- **json**: `{"version": 1, "count", "suppressed", "baselined", "notes", "diagnostics": [...]}`. Each diagnostic has `rule` (and the older alias `lint`), `severity`, `profile`, `key`, `fingerprint`, `message`, `location` (`file`, `line`, `column`; `column` is `null` until the driver reports columns), `notes`, `help`, `suppress` and `docs`. Diagnostics are ordered by rule, then key. Output is byte-identical across runs.
-- **sarif**: SARIF 2.1.0 for GitHub code scanning (`github/codeql-action/upload-sarif`), with rule metadata, `helpUri` links and `partialFingerprints`.
+- **text** (default): findings grouped by file and sorted by line and column (`file:line:column`, 1-based, at the item's name, the call or the match arm), each with `= note:` evidence, `= help:` fix guidance, the `= allow:` comment to suppress it, and a `= docs:` link.
+- **json**: `{"version": 1, "count", "suppressed", "baselined", "notes", "diagnostics": [...]}`. Each diagnostic has `rule` (and the older alias `lint`), `severity`, `profile`, `key`, `fingerprint`, `message`, `location` (`file`, `line`, `column`; 1-based, `column` counts characters), `notes`, `help`, `suppress` and `docs`. Diagnostics are ordered by rule, key, file, line, column and message. Output is byte-identical across runs.
+- **sarif**: SARIF 2.1.0 for GitHub code scanning (`github/codeql-action/upload-sarif`), with rule metadata, `helpUri` links, `partialFingerprints`, and `startLine`/`startColumn` regions.
 
 ---
 

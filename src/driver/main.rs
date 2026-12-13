@@ -15,11 +15,14 @@ mod access;
 mod blocking;
 mod body;
 mod clock;
+mod collect;
 mod errors;
 mod extract;
 mod files;
 mod keys;
+mod paths;
 mod types;
+mod walk;
 
 use std::fs;
 use std::path::{Path, PathBuf};

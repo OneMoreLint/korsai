@@ -1,6 +1,5 @@
-use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -11,7 +10,7 @@ use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::wire::{
-    BUG_REPORT_URL, CrateFacts, PackageInfo, Role, TargetInfo, TargetKind, WorkspacePlan,
+    BUG_REPORT_URL, CrateFacts, PackageInfo, Role, StableHash, TargetInfo, TargetKind, WorkspacePlan,
 };
 
 #[derive(Deserialize)]
@@ -367,9 +366,7 @@ fn mark_cache_dir(target_dir: &Path) {
 }
 
 fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
+    StableHash::new().bytes(bytes).finish()
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, String> {
@@ -382,13 +379,20 @@ fn path_string(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("`{}` is not valid UTF-8", path.display()))
 }
 
+/// Names the facts directory of one build configuration, the same for every korsai build.
 fn fingerprint(configuration: &Configuration) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    configuration.target.hash(&mut hasher);
-    configuration.all_features.hash(&mut hasher);
-    configuration.no_default_features.hash(&mut hasher);
-    configuration.features.hash(&mut hasher);
-    hasher.finish()
+    let mut hash = match &configuration.target {
+        Some(target) => StableHash::new().bytes(&[1]).field(target.as_bytes()),
+        None => StableHash::new().bytes(&[0]),
+    };
+    hash = hash.bytes(&[
+        u8::from(configuration.all_features),
+        u8::from(configuration.no_default_features),
+    ]);
+    for feature in &configuration.features {
+        hash = hash.field(feature.as_bytes());
+    }
+    hash.finish()
 }
 
 fn is_lib(kinds: &[String]) -> bool {

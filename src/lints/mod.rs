@@ -38,9 +38,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     diagnostics
 }
 
-fn place(diagnostic: &Diagnostic) -> Option<(&str, u32)> {
+fn place(diagnostic: &Diagnostic) -> Option<(&str, u32, u32)> {
     diagnostic
         .location
         .as_ref()
-        .map(|location| (location.file.as_str(), location.line))
+        .map(|location| (location.file.as_str(), location.line, location.column))
 }

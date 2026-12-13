@@ -305,7 +305,7 @@ fn report_group(program: &Program, refs: &Refs, mut group: Vec<ItemId>) -> Diagn
     let place = |id: ItemId| {
         let item = program.item(id);
         let path = item.file.map_or("", |f| program.file(f).path.as_str());
-        (path, item.line, item_display(program, id))
+        (path, item.line, item_display(program, id), item.column)
     };
     // Lead with what nothing else in the group uses, types first: deleting it frees the rest.
     group.sort_by_cached_key(|&id| {
@@ -355,7 +355,7 @@ fn report_group(program: &Program, refs: &Refs, mut group: Vec<ItemId>) -> Diagn
         .iter()
         .take(HELD_IN_MIND)
         .map(|&id| {
-            let (path, line, member) = place(id);
+            let (path, line, member, column) = place(id);
             let tests = refs.test[id.index()];
             let tested = if tests > 0 {
                 format!(" ({})", counted(tests, "test reference"))
@@ -365,6 +365,7 @@ fn report_group(program: &Program, refs: &Refs, mut group: Vec<ItemId>) -> Diagn
             let at = clickable(&Location {
                 file: path.to_owned(),
                 line,
+                column,
             });
             format!("{at}: `{member}`{tested}")
         })
@@ -389,6 +390,7 @@ fn location(program: &Program, id: ItemId) -> Option<Location> {
     item.file.map(|f| Location {
         file: program.file(f).path.clone(),
         line: item.line,
+        column: item.column,
     })
 }
 
