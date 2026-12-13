@@ -107,7 +107,7 @@ fi
 if [ -n "$REAL_BUNDLE" ]; then
   cp -R "$REPO_ROOT/tests/fixtures/clean" "$WORK/fixture_clean"
   if env -i PATH="/usr/bin:/bin" HOME="$WORK/home" "$B/korsai" check "$WORK/fixture_clean" > "$WORK/out" 2>&1 \
-    && grep -q "korsai: ok" "$WORK/out"; then
+    && grep -q "korsai: no findings" "$WORK/out"; then
     ok "installed bundle runs korsai check through the BIN_DIR symlink with a stripped env"
   else
     not_ok "installed bundle check"; cat "$WORK/out" >&2

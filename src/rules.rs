@@ -24,6 +24,16 @@ impl Profile {
         }
     }
 
+    /// Findings of the `slop` rules are errors; the others are warnings.
+    #[must_use]
+    pub fn severity(self) -> Severity {
+        if self == Profile::Slop {
+            Severity::Error
+        } else {
+            Severity::Warning
+        }
+    }
+
     /// Reads a profile name; `all` stands for every profile.
     #[must_use]
     pub fn parse(name: &str) -> Option<Vec<Profile>> {
@@ -37,15 +47,31 @@ impl Profile {
     }
 }
 
-/// Every rule reports at this level; the JSON and SARIF outputs carry it per finding.
-pub const SEVERITY: &str = "error";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+impl Severity {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Rule {
     pub lint: Lint,
     pub name: &'static str,
     pub profile: Profile,
+    /// The group the README lists the rule under.
+    pub category: &'static str,
     pub summary: &'static str,
+    /// What to do about any finding of the rule, for SARIF's rule metadata.
     pub help: &'static str,
 }
 
@@ -69,7 +95,7 @@ impl Rule {
 }
 
 macro_rules! rules {
-    ($($lint:ident => $name:literal, $profile:ident, $summary:literal, $help:literal;)*) => {
+    ($($lint:ident => $name:literal, $profile:ident, $category:ident, $summary:literal, $help:literal;)*) => {
         /// A korsai rule. Variant order is the report order of the JSON output.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Lint {
@@ -81,62 +107,70 @@ macro_rules! rules {
             lint: Lint::$lint,
             name: $name,
             profile: Profile::$profile,
+            category: $category,
             summary: $summary,
             help: $help,
         }),*];
     };
 }
 
+const ERRORS: &str = "Error discipline";
+const ASYNC: &str = "Async safety";
+const HOLLOW: &str = "Dead & hollow layers";
+const STATE: &str = "Architecture & state";
+const LAYOUT: &str = "Layout";
+const TESTS: &str = "Tests";
+
 rules! {
-    ModuleCycle => "module-cycle", Architecture,
+    ModuleCycle => "module-cycle", Architecture, STATE,
         "Circular dependencies between sibling modules within a package.",
         "move the items both modules need into a lower module, or merge the modules, so dependencies point one way";
-    Tangle => "tangle", Architecture,
+    Tangle => "tangle", Architecture, STATE,
         "Strongly connected cycles of tightly coupled types and functions spanning modules.",
         "break the cycle: pull the shared core into its own module, or invert one dependency behind a trait or a callback";
-    FieldLeak => "field-leak", Architecture,
+    FieldLeak => "field-leak", Architecture, STATE,
         "Struct internals mutated or leaked outside their owning type.",
         "make the field private and give the owning type an operation that does the work, instead of handing out the field or `&mut` to it";
-    PassThroughLayer => "pass-through-layer", Architecture,
+    PassThroughLayer => "pass-through-layer", Architecture, HOLLOW,
         "Types and modules whose public functions mostly just forward to one other layer.",
         "let callers use the layer underneath directly and delete the pass-through, or give the layer real work (validation, caching, transactions, error mapping)";
-    WideDirectory => "wide-directory", Architecture,
+    WideDirectory => "wide-directory", Architecture, LAYOUT,
         "Directories with more than 15 source files or subdirectories.",
         "group related files into submodules, or split the directory by responsibility";
-    LongFile => "long-file", Architecture,
+    LongFile => "long-file", Architecture, LAYOUT,
         "Non-generated production files longer than 2,000 lines.",
         "split the file along its responsibilities into submodules";
-    TimeInTest => "time-in-test", Slop,
+    TimeInTest => "time-in-test", Slop, TESTS,
         "Tests that rely on real wall-clock sleeps or elapsed-time measurements.",
         "use a paused or fake clock (`tokio::time::pause`, `#[tokio::test(start_paused = true)]`, an injected clock) instead of real sleeps and elapsed-time asserts";
-    SilentError => "silent-error", Slop,
+    SilentError => "silent-error", Slop, ERRORS,
         "Production code that silently discards `Result` errors.",
         "propagate the error with `?`, handle it, or log it; if dropping it is right, suppress the finding and say why";
-    BlockingInAsync => "blocking-in-async", Slop,
+    BlockingInAsync => "blocking-in-async", Slop, ASYNC,
         "Blocking calls reached directly or transitively from async code.",
         "use the async equivalent (`tokio::fs`, `tokio::time::sleep`, `tokio::process`) or move the blocking work into `spawn_blocking`";
-    StringlyError => "stringly-error", Slop,
+    StringlyError => "stringly-error", Slop, ERRORS,
         "Public functions returning `Result<_, String>`, `&str` or `Cow<str>` errors.",
         "return a typed error (an enum implementing `std::error::Error`) so callers can match on the failure";
-    SingleImplTrait => "single-impl-trait", Slop,
+    SingleImplTrait => "single-impl-trait", Slop, HOLLOW,
         "Internal traits with no production implementation, or one and no test double.",
         "delete the unused trait, or use the concrete type until a second implementation or a test double exists";
-    UnwiredCode => "unwired-code", Slop,
+    UnwiredCode => "unwired-code", Slop, HOLLOW,
         "Production items that no production code uses.",
         "wire the item into production code or delete it with its tests; a bare `#[allow(dead_code)]` only hides dead code";
-    LogAndSwallow => "log-and-swallow", Architecture,
+    LogAndSwallow => "log-and-swallow", Architecture, ERRORS,
         "Errors handled only by logging them, after which the code goes on as if the call had succeeded.",
         "propagate the error with `?` (add context with `.context(..)` or a typed variant) or handle it; if going on is right, say why in a comment in the branch";
-    ErrorSourceErasure => "error-source-erasure", Slop,
+    ErrorSourceErasure => "error-source-erasure", Slop, ERRORS,
         "Errors converted to text (`to_string()`, `format!`, `anyhow!(\"{e}\")`) where the target error type could keep them as its source.",
         "keep the error as the source: `.context(..)` / `.with_context(..)` with anyhow, a `#[source]` / `#[from]` field, or pass it on (`std::io::Error::other(e)`)";
-    DetachedFallibleTask => "detached-fallible-task", Slop,
+    DetachedFallibleTask => "detached-fallible-task", Slop, ASYNC,
         "Spawned tasks and threads whose `Result` output is lost because their handle is dropped.",
         "keep the handle and `.await` or `.join()` it (or hold it in a `JoinSet`), or handle the error inside the task so its output is `()`";
-    FakeImplementation => "fake-implementation", Slop,
+    FakeImplementation => "fake-implementation", Slop, HOLLOW,
         "Reachable functions whose body is a placeholder: a constant success value that ignores the parameters, under an \"in a real implementation\" / \"for now\" / TODO comment.",
         "implement the function, or make the placeholder loud (`todo!()`, an error) until it is; a deliberate no-op says so in a comment or its name";
-    InertConfigField => "inert-config-field", Slop,
+    InertConfigField => "inert-config-field", Slop, HOLLOW,
         "Config fields that are deserialized or parsed from user input but never read.",
         "use the setting where it should take effect, or delete the field (and its documentation) so users cannot set a knob that does nothing";
 }

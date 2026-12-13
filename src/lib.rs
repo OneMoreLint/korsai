@@ -11,9 +11,10 @@ mod suppress;
 pub mod wire;
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 pub use config::{Configuration, Format, Request, USAGE, parse};
-pub use diagnostic::{Diagnostic, Error, Lint, Location};
+pub use diagnostic::{Diagnostic, Error, Lint, Location, Note};
 pub use rules::Profile;
 
 /// The findings of one run, and what was hidden from them.
@@ -26,7 +27,9 @@ pub struct Report {
     /// Findings hidden because the baseline records them.
     pub baselined: usize,
     /// Remarks that are not findings, such as unused suppressions.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
+    /// The workspace root that locations are relative to.
+    pub root: PathBuf,
 }
 
 /// Analyzes the workspace at `configuration.root` via `rustc_driver` and returns the
@@ -92,6 +95,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         diagnostics,
         suppressed: outcome.suppressed,
         notes: outcome.notes,
+        root: settings.workspace,
     })
 }
 

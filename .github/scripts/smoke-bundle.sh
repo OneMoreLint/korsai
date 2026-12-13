@@ -2,7 +2,7 @@
 # Runs a packaged bundle the way a user's machine would: through a symlink in another
 # directory, with no rustup, no ~/.cargo/bin and an empty HOME. Checks that
 #   korsai --version        prints "korsai <version>"
-#   korsai check            reports tests/fixtures/clean as ok
+#   korsai check            reports no findings in tests/fixtures/clean
 #   cargo korsai --version  works through a cargo-korsai symlink (cargo from the bundle)
 #
 #   .github/scripts/smoke-bundle.sh <archive.tar.gz> [docker-image ...]

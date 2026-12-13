@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use crate::diagnostic::{Diagnostic, Lint};
+use crate::diagnostic::{Diagnostic, Lint, Location, Note};
 
 const MARK: &str = "korsai:";
 
 struct Directive {
     line: u32,
+    /// 1-based character column of the comment.
+    column: u32,
     file_level: bool,
     rules: Vec<String>,
     has_reason: bool,
@@ -79,13 +81,13 @@ impl Source {
 fn parse_directive(text: &str, line: u32, in_header: bool) -> Option<Directive> {
     let at = text.find(MARK)?;
     let before = text[..at].trim_end();
-    let (opener, is_inner) = ["//!", "///", "//"].into_iter().find_map(|opener| {
+    let (code, is_inner) = ["//!", "///", "//"].into_iter().find_map(|opener| {
         before
             .strip_suffix(opener)
             .map(|rest| (rest, opener == "//!"))
     })?;
-    let quotes = opener.matches('"').count() - opener.matches("\\\"").count();
-    if (!opener.is_empty() && !opener.ends_with(char::is_whitespace)) || quotes % 2 == 1 {
+    let quotes = code.matches('"').count() - code.matches("\\\"").count();
+    if (!code.is_empty() && !code.ends_with(char::is_whitespace)) || quotes % 2 == 1 {
         return None;
     }
     let after = text[at + MARK.len()..].trim_start().strip_prefix("allow")?;
@@ -118,6 +120,7 @@ fn parse_directive(text: &str, line: u32, in_header: bool) -> Option<Directive> 
         .unwrap_or(rest);
     Some(Directive {
         line,
+        column: u32::try_from(code.chars().count() + 1).unwrap_or(u32::MAX),
         file_level: is_inner && in_header,
         rules,
         has_reason: !reason.trim().is_empty(),
@@ -127,7 +130,7 @@ fn parse_directive(text: &str, line: u32, in_header: bool) -> Option<Directive> 
 pub struct Outcome {
     pub kept: Vec<Diagnostic>,
     pub suppressed: usize,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 /// Drops the diagnostics that a suppression with a reason covers, notes the
@@ -184,18 +187,23 @@ pub fn apply(
             .or_insert_with(|| Source::read(&workspace.join(file)));
         for (index, directive) in source.directives.iter().enumerate() {
             for rule in &directive.rules {
+                let location = Location {
+                    file: file.clone(),
+                    line: directive.line,
+                    column: directive.column,
+                };
                 match Lint::parse(rule) {
-                    None => notes.push(format!(
-                        "{file}:{}: unknown rule `{rule}` in `korsai: allow`",
-                        directive.line
-                    )),
+                    None => notes.push(Note {
+                        location,
+                        message: format!("unknown rule `{rule}` in `korsai: allow`"),
+                    }),
                     Some(lint)
                         if selected.contains(&lint) && !source.matched.contains(&(index, lint)) =>
                     {
-                        notes.push(format!(
-                            "{file}:{}: unused suppression `korsai: allow({rule})`",
-                            directive.line
-                        ));
+                        notes.push(Note {
+                            location,
+                            message: format!("unused suppression `korsai: allow({rule})`"),
+                        });
                     }
                     Some(_) => {}
                 }

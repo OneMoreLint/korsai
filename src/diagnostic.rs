@@ -20,6 +20,13 @@ impl Location {
     }
 }
 
+/// A remark that is not a finding, such as an unused suppression. It never fails the run.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Note {
+    pub location: Location,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub lint: Lint,

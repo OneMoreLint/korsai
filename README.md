@@ -289,7 +289,7 @@ Each published number will name the korsai version and manifest commit it was me
 
 ## Development
 
-`korsai` dogfoods itself (`korsai check .` must output `korsai: ok`) with `unsafe_code = "forbid"`, rustfmt and pedantic Clippy. `just check` runs what CI runs: `cargo fmt --check`, Clippy, the tests, and korsai built from the checkout checking the checkout in both profiles:
+`korsai` dogfoods itself (`korsai check .` must output `korsai: no findings`) with `unsafe_code = "forbid"`, rustfmt and pedantic Clippy. `just check` runs what CI runs: `cargo fmt --check`, Clippy, the tests, and korsai built from the checkout checking the checkout in both profiles:
 
 ```bash
 just check

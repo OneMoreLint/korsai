@@ -1,18 +1,26 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::fs;
+use std::path::Path;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::Report;
 use crate::baseline::fingerprint;
-use crate::diagnostic::Diagnostic;
-use crate::rules::{RULES, Rule, SEVERITY};
+use crate::diagnostic::{Diagnostic, Location};
+use crate::rules::RULES;
 
 /// Version of the JSON output's shape; bumped when a field changes meaning or goes away.
-const JSON_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_SNIPPET_WIDTH: usize = 120;
+const TAB_WIDTH: usize = 4;
 
-/// Findings grouped by file and sorted by line and column; findings without a location come
-/// last.
+/// Findings sorted by file, line and column, each with its source line and a caret under
+/// what it is about; findings without a location come last. Then the notes and a summary.
 pub fn text(report: &Report) -> String {
+    let mut sources = Sources::new(&report.root);
     let mut diagnostics: Vec<&Diagnostic> = report.diagnostics.iter().collect();
     diagnostics.sort_by_key(|&d| {
         (
@@ -26,28 +34,48 @@ pub fn text(report: &Report) -> String {
     let mut out = String::new();
     for diagnostic in diagnostics {
         let rule = diagnostic.lint.rule();
-        let _ = writeln!(out, "{}[{}]: {}", SEVERITY, rule.name, diagnostic.message);
-        if let Some(location) = &diagnostic.location {
-            let _ = writeln!(
-                out,
-                "  --> {}:{}:{}",
-                location.file, location.line, location.column
-            );
+        let gutter = diagnostic
+            .location
+            .as_ref()
+            .map_or(2, |at| at.line.to_string().len().max(2));
+        let pad = " ".repeat(gutter);
+        let _ = writeln!(
+            out,
+            "{}[{}]: {}",
+            rule.profile.severity().name(),
+            rule.name,
+            diagnostic.message
+        );
+        if let Some(at) = &diagnostic.location {
+            let _ = writeln!(out, "{pad}--> {}:{}:{}", at.file, at.line, at.column);
+            if let Some(snippet) = sources.snippet(at) {
+                let (indent, carets) = (" ".repeat(snippet.offset), "^".repeat(snippet.width));
+                let _ = writeln!(out, "{pad} |");
+                let _ = writeln!(out, "{:>gutter$} | {}", at.line, snippet.line);
+                let _ = writeln!(out, "{pad} | {indent}{carets}");
+            }
         }
         for evidence in &diagnostic.evidence {
-            let _ = writeln!(out, "  = evidence: {evidence}");
+            let _ = writeln!(out, "{pad} = evidence: {evidence}");
         }
-        let _ = writeln!(out, "  = fix: {}", diagnostic.fix);
-        let _ = writeln!(out, "  = legit if: {}", diagnostic.legit_if);
-        if diagnostic.location.is_some() {
-            let _ = writeln!(out, "  = allow: {}", allow(rule));
-        }
-        let _ = writeln!(out, "  = docs: {}", rule.docs());
+        let _ = writeln!(out, "{pad} = fix: {}", diagnostic.fix);
+        let _ = writeln!(out, "{pad} = legit if: {}", diagnostic.legit_if);
         out.push('\n');
     }
     for note in &report.notes {
-        let _ = writeln!(out, "note: {note}");
+        let at = &note.location;
+        let _ = writeln!(out, "note: {}", note.message);
+        let _ = writeln!(out, "  --> {}:{}:{}", at.file, at.line, at.column);
     }
+    if !report.notes.is_empty() {
+        out.push('\n');
+    }
+    let _ = writeln!(out, "{}", summary(report));
+    out
+}
+
+/// "2 findings in 1 file (1 suppressed, 3 baselined)", or "korsai: no findings".
+fn summary(report: &Report) -> String {
     let hidden: Vec<String> = [
         (report.suppressed, "suppressed"),
         (report.baselined, "baselined"),
@@ -61,78 +89,148 @@ pub fn text(report: &Report) -> String {
     } else {
         format!(" ({})", hidden.join(", "))
     };
-    match report.diagnostics.len() {
-        0 => {
-            let _ = writeln!(out, "korsai: ok{hidden}");
-        }
-        1 => {
-            let _ = writeln!(out, "korsai: 1 error{hidden}");
-        }
-        count => {
-            let _ = writeln!(out, "korsai: {count} errors{hidden}");
-        }
+    let count = report.diagnostics.len();
+    if count == 0 {
+        return format!("korsai: no findings{hidden}");
     }
-    out
+    let files = report
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| diagnostic.location.as_ref())
+        .map(|at| &at.file)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let findings = counted(count, "finding");
+    if files == 0 {
+        format!("{findings}{hidden}")
+    } else {
+        format!("{findings} in {}{hidden}", counted(files, "file"))
+    }
 }
 
-fn allow(rule: &Rule) -> String {
-    format!("// korsai: allow({}) — <reason>", rule.name)
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+#[derive(Serialize)]
+struct Json<'a> {
+    schema_version: u32,
+    tool: Tool,
+    count: usize,
+    suppressed: usize,
+    baselined: usize,
+    findings: Vec<JsonFinding<'a>>,
+    notes: Vec<JsonNote<'a>>,
+}
+
+#[derive(Serialize)]
+struct Tool {
+    name: &'static str,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+struct JsonFinding<'a> {
+    rule: &'static str,
+    severity: &'static str,
+    profile: &'static str,
+    category: &'static str,
+    fingerprint: String,
+    message: &'a str,
+    location: Option<JsonLocation<'a>>,
+    evidence: &'a [String],
+    fix: &'a str,
+    legit_if: &'a str,
+    suppress: String,
+    docs_url: String,
+}
+
+#[derive(Serialize)]
+struct JsonNote<'a> {
+    message: &'a str,
+    location: JsonLocation<'a>,
+}
+
+#[derive(Serialize)]
+struct JsonLocation<'a> {
+    file: &'a str,
+    line: u32,
+    column: u32,
+    end_line: u32,
+    end_column: u32,
 }
 
 /// Findings in rule order, then by key, as the rules report them.
 pub fn json(report: &Report) -> String {
-    let entries: Vec<Value> = report
+    let mut sources = Sources::new(&report.root);
+    let findings = report
         .diagnostics
         .iter()
         .map(|diagnostic| {
             let rule = diagnostic.lint.rule();
-            json!({
-                "rule": rule.name,
-                "lint": rule.name,
-                "severity": SEVERITY,
-                "profile": rule.profile.name(),
-                "key": diagnostic.key,
-                "fingerprint": fingerprint(diagnostic),
-                "message": diagnostic.message,
-                "location": diagnostic.location.as_ref().map(|location| json!({
-                    "file": location.file,
-                    "line": location.line,
-                    "column": location.column,
-                })),
-                "evidence": diagnostic.evidence,
-                "fix": diagnostic.fix,
-                "legit_if": diagnostic.legit_if,
-                "suppress": allow(rule),
-                "docs": rule.docs(),
-            })
+            JsonFinding {
+                rule: rule.name,
+                severity: rule.profile.severity().name(),
+                profile: rule.profile.name(),
+                category: rule.category,
+                fingerprint: fingerprint(diagnostic),
+                message: &diagnostic.message,
+                location: diagnostic.location.as_ref().map(|at| sources.location(at)),
+                evidence: &diagnostic.evidence,
+                fix: &diagnostic.fix,
+                legit_if: &diagnostic.legit_if,
+                suppress: rule.suppression(),
+                docs_url: rule.docs(),
+            }
         })
         .collect();
-    let value = json!({
-        "version": JSON_VERSION,
-        "count": report.diagnostics.len(),
-        "suppressed": report.suppressed,
-        "baselined": report.baselined,
-        "notes": report.notes,
-        "diagnostics": entries,
-    });
-    format!("{value:#}\n")
+    let notes = report
+        .notes
+        .iter()
+        .map(|note| JsonNote {
+            message: &note.message,
+            location: sources.location(&note.location),
+        })
+        .collect();
+    let report = Json {
+        schema_version: SCHEMA_VERSION,
+        tool: Tool {
+            name: "korsai",
+            version: VERSION,
+        },
+        count: report.diagnostics.len(),
+        suppressed: report.suppressed,
+        baselined: report.baselined,
+        findings,
+        notes,
+    };
+    // korsai: allow(silent-error) — plain structs of strings and numbers always serialize
+    let mut text = serde_json::to_string_pretty(&report).unwrap_or_default();
+    text.push('\n');
+    text
 }
 
 /// SARIF 2.1.0 for GitHub code scanning. Findings without a location point at
 /// the workspace `Cargo.toml`, since code scanning needs a location.
 pub fn sarif(report: &Report) -> String {
+    let mut sources = Sources::new(&report.root);
     let rules: Vec<Value> = RULES
         .iter()
         .map(|rule| {
+            let level = rule.profile.severity().name();
             json!({
                 "id": rule.name,
                 "name": rule.name,
                 "shortDescription": { "text": rule.summary },
                 "fullDescription": { "text": rule.summary },
-                "help": { "text": format!("{}. Suppress with `{}`.", capitalized(rule.help), allow(rule)) },
+                "help": { "text": format!("{}. Suppress with `{}`.", capitalized(rule.help), rule.suppression()) },
                 "helpUri": rule.docs(),
-                "defaultConfiguration": { "level": SEVERITY },
-                "properties": { "tags": [rule.profile.name()] },
+                "defaultConfiguration": { "level": level },
+                "properties": { "tags": [rule.category, rule.profile.name()] },
             })
         })
         .collect();
@@ -141,12 +239,9 @@ pub fn sarif(report: &Report) -> String {
         .iter()
         .map(|diagnostic| {
             let rule = diagnostic.lint.rule();
-            let (file, line, column) = diagnostic
-                .location
-                .as_ref()
-                .map_or(("Cargo.toml", 1, 1), |location| {
-                    (location.file.as_str(), location.line, location.column)
-                });
+            let fallback = Location::file_start("Cargo.toml".to_owned());
+            let at = diagnostic.location.as_ref().unwrap_or(&fallback);
+            let (end_line, end_column) = sources.end(at);
             let mut text = diagnostic.message.clone();
             for evidence in &diagnostic.evidence {
                 let _ = write!(text, "\nevidence: {evidence}");
@@ -159,12 +254,17 @@ pub fn sarif(report: &Report) -> String {
             json!({
                 "ruleId": rule.name,
                 "ruleIndex": diagnostic.lint as usize,
-                "level": SEVERITY,
+                "level": rule.profile.severity().name(),
                 "message": { "text": text },
                 "locations": [{
                     "physicalLocation": {
-                        "artifactLocation": { "uri": file, "uriBaseId": "%SRCROOT%" },
-                        "region": { "startLine": line, "startColumn": column },
+                        "artifactLocation": { "uri": at.file, "uriBaseId": "%SRCROOT%" },
+                        "region": {
+                            "startLine": at.line,
+                            "startColumn": at.column,
+                            "endLine": end_line,
+                            "endColumn": end_column,
+                        },
                     },
                 }],
                 "partialFingerprints": { "korsai/v1": fingerprint(diagnostic) },
@@ -178,12 +278,14 @@ pub fn sarif(report: &Report) -> String {
             "tool": {
                 "driver": {
                     "name": "korsai",
-                    "version": env!("CARGO_PKG_VERSION"),
+                    "version": VERSION,
+                    "semanticVersion": VERSION,
                     "informationUri": "https://github.com/OneMoreLint/korsai",
                     "rules": rules,
                 },
             },
             "results": results,
+            "columnKind": "unicodeCodePoints",
         }],
     });
     format!("{value:#}\n")
@@ -194,4 +296,217 @@ fn capitalized(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
+}
+
+/// The reported files' text, read once each. A file that cannot be read gives no snippet,
+/// and its locations end one character after they start.
+struct Sources<'a> {
+    root: &'a Path,
+    files: BTreeMap<String, Option<String>>,
+}
+
+impl<'a> Sources<'a> {
+    fn new(root: &'a Path) -> Self {
+        Sources {
+            root,
+            files: BTreeMap::new(),
+        }
+    }
+
+    fn line(&mut self, at: &Location) -> Option<&str> {
+        let root = self.root;
+        let text = self
+            .files
+            .entry(at.file.clone())
+            .or_insert_with(|| fs::read_to_string(root.join(&at.file)).ok());
+        text.as_deref()?
+            .lines()
+            .nth(usize::try_from(at.line.checked_sub(1)?).ok()?)
+    }
+
+    /// Where the token at `at` ends: the column after it, on the same line.
+    fn end(&mut self, at: &Location) -> (u32, u32) {
+        let width = self.line(at).map_or(1, |line| token_width(line, at.column));
+        (
+            at.line,
+            at.column.saturating_add(u32::try_from(width).unwrap_or(1)),
+        )
+    }
+
+    fn location<'l>(&mut self, at: &'l Location) -> JsonLocation<'l> {
+        let (end_line, end_column) = self.end(at);
+        JsonLocation {
+            file: &at.file,
+            line: at.line,
+            column: at.column,
+            end_line,
+            end_column,
+        }
+    }
+
+    fn snippet(&mut self, at: &Location) -> Option<Snippet> {
+        let (_, end_column) = self.end(at);
+        extract_snippet(self.line(at)?, at.column, end_column)
+    }
+}
+
+/// How many characters the token starting at 1-based `column` spans: a whole comment, an
+/// attribute up to its `]`, an identifier or keyword, or else one character.
+fn token_width(line: &str, column: u32) -> usize {
+    let start = usize::try_from(column.saturating_sub(1)).unwrap_or(usize::MAX);
+    let Some((at, _)) = line.char_indices().nth(start) else {
+        return 1;
+    };
+    let rest = &line[at..];
+    let width = if rest.starts_with("//") {
+        rest.trim_end().chars().count()
+    } else if rest.starts_with('#') {
+        rest.find(']')
+            .map_or(1, |close| rest[..=close].chars().count())
+    } else {
+        rest.chars()
+            .take_while(|&c| c.is_alphanumeric() || c == '_')
+            .count()
+    };
+    width.max(1)
+}
+
+struct Snippet {
+    line: String,
+    offset: usize,
+    width: usize,
+}
+
+/// One source line with tabs expanded, windowed around the span when it is long, and where
+/// the carets go. `column` and `end_column` count characters, `end_column` exclusive.
+fn extract_snippet(raw: &str, column: u32, end_column: u32) -> Option<Snippet> {
+    let start_char = usize::try_from(column.saturating_sub(1)).ok()?;
+    let end_char = usize::try_from(end_column.saturating_sub(1)).ok()?;
+    let span_chars = end_char.saturating_sub(start_char).max(1);
+
+    let mut expanded = String::with_capacity(raw.len());
+    let mut vis_len = 0usize;
+    let mut vis_start = None;
+    let mut vis_end = None;
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx == start_char {
+            vis_start = Some(vis_len);
+        }
+        if ch == '\t' {
+            expanded.extend(std::iter::repeat_n(' ', TAB_WIDTH));
+            vis_len += TAB_WIDTH;
+        } else if ch != '\r' {
+            expanded.push(ch);
+            vis_len += 1;
+        }
+        if idx + 1 == start_char + span_chars {
+            vis_end = Some(vis_len);
+        }
+    }
+    let total = vis_len;
+    let vis_start = vis_start.unwrap_or(total);
+    let vis_end = vis_end.unwrap_or_else(|| total.max(vis_start + 1));
+    let vis_width = vis_end.saturating_sub(vis_start).max(1);
+
+    if total <= MAX_SNIPPET_WIDTH {
+        let clamped_width = vis_width.min(total.saturating_sub(vis_start).max(1));
+        return Some(Snippet {
+            line: expanded,
+            offset: vis_start,
+            width: clamped_width,
+        });
+    }
+
+    let win_start = vis_start.saturating_sub(30);
+    let has_left = win_start > 0;
+    let budget = MAX_SNIPPET_WIDTH - usize::from(has_left);
+    let remaining = total.saturating_sub(win_start);
+    let has_right = remaining > budget;
+    let body_len = if has_right {
+        budget.saturating_sub(1)
+    } else {
+        remaining
+    };
+    let win_end = (win_start + body_len).min(total);
+
+    let mut line = String::new();
+    if has_left {
+        line.push('…');
+    }
+    line.extend(expanded.chars().skip(win_start).take(win_end - win_start));
+    if has_right {
+        line.push('…');
+    }
+    let offset = (vis_start - win_start) + usize::from(has_left);
+    let max_carets = win_end.saturating_sub(vis_start).max(1);
+    Some(Snippet {
+        line,
+        offset,
+        width: vis_width.min(max_carets),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snippet_expands_tabs_and_windows_long_lines() {
+        let tabbed = extract_snippet("\t\tlet value = 42;", 7, 12).unwrap();
+        assert_eq!(tabbed.line, "        let value = 42;");
+        assert_eq!(tabbed.offset, 12);
+        assert_eq!(tabbed.width, 5);
+
+        let long = format!("{}target{}", "a".repeat(80), "b".repeat(120));
+        let windowed = extract_snippet(&long, 81, 87).unwrap();
+        assert!(windowed.line.starts_with('…'));
+        assert!(windowed.line.ends_with('…'));
+        assert!(windowed.line.chars().count() <= MAX_SNIPPET_WIDTH);
+        let highlighted: String = windowed
+            .line
+            .chars()
+            .skip(windowed.offset)
+            .take(windowed.width)
+            .collect();
+        assert_eq!(highlighted, "target");
+    }
+
+    #[test]
+    fn findings_without_a_location_have_no_snippet_and_an_empty_run_says_so() {
+        let report = Report {
+            diagnostics: vec![Diagnostic {
+                lint: crate::Lint::WideDirectory,
+                key: "./".to_owned(),
+                message: "`./` is wide".to_owned(),
+                location: None,
+                evidence: vec!["16 files".to_owned()],
+                fix: "group them".to_owned(),
+                legit_if: "they are parallel".to_owned(),
+            }],
+            ..Report::default()
+        };
+        assert_eq!(
+            text(&report),
+            "warning[wide-directory]: `./` is wide\n   = evidence: 16 files\n   = fix: group them\n   = legit if: they are parallel\n\n1 finding\n"
+        );
+        let json: Value = serde_json::from_str(&json(&report)).unwrap();
+        assert_eq!(json["findings"][0]["location"], Value::Null);
+
+        let clean = Report {
+            baselined: 1,
+            ..Report::default()
+        };
+        assert_eq!(text(&clean), "korsai: no findings (1 baselined)\n");
+    }
+
+    #[test]
+    fn tokens_are_names_comments_and_attributes() {
+        assert_eq!(token_width("pub fn load(path: &Path)", 8), 4);
+        assert_eq!(token_width("    Err(_) => {}", 5), 3);
+        assert_eq!(token_width("#![allow(dead_code)]", 1), 20);
+        assert_eq!(token_width("let x = 1; // korsai: allow(x) — y", 12), 23);
+        assert_eq!(token_width("    .ok();", 5), 1);
+        assert_eq!(token_width("короткий_путь()", 1), 13);
+        assert_eq!(token_width("", 3), 1);
+    }
 }

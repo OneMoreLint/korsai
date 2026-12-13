@@ -182,7 +182,8 @@ def korsai_flags(korsai: str) -> list[str]:
 
 def diagnostics_of(document: object) -> list[dict]:
     if isinstance(document, dict):
-        document = document.get("diagnostics", [])
+        # `findings` since JSON schema 2; `diagnostics` before.
+        document = document.get("findings", document.get("diagnostics", []))
     return [d for d in document if isinstance(d, dict)] if isinstance(document, list) else []
 
 
@@ -201,7 +202,8 @@ def fingerprint(repo: str, diagnostic: dict) -> str:
     """Stable across re-runs at the same commit and across line shifts: repo, rule, the
     diagnostic key and the file."""
     file, _ = location_of(diagnostic)
-    key = diagnostic.get("key", "")
+    # Schema 2 drops the key; korsai's own fingerprint is a hash of the rule and the key.
+    key = diagnostic.get("key") or diagnostic.get("fingerprint", "")
     material = "\0".join([repo, rule_of(diagnostic), str(key), file])
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
@@ -289,7 +291,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "corpus": row["corpus"],
                     "rule": rule,
                     "location": f"{file}:{line}" if file else "",
-                    "key": str(diagnostic.get("key") or ""),
+                    "key": str(diagnostic.get("key") or diagnostic.get("fingerprint") or ""),
                     "message": str(diagnostic.get("message") or ""),
                     "label": "",
                     "annotator": "",

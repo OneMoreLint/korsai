@@ -36,7 +36,7 @@ Run the checks (rustfmt, clippy pedantic, the tests, and korsai built from this 
 just check
 ```
 
-`korsai` dogfoods itself — `./target/release/korsai check .` and `./target/release/korsai check . --profile all` must both print `korsai: ok`.
+`korsai` dogfoods itself — `./target/release/korsai check .` and `./target/release/korsai check . --profile all` must both print `korsai: no findings`.
 
 If you change `build.rs`, sysroot/driver resolution, `install.sh`, or `scripts/package-bundle.sh`, also package a bundle into a temporary directory and verify it runs via a symlink with a stripped environment (`env -i PATH="/usr/bin:/bin" HOME="$(mktemp -d)"`).
 

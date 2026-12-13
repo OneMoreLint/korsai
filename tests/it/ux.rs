@@ -33,6 +33,17 @@ fn found(report: &Report) -> BTreeSet<String> {
         .collect()
 }
 
+fn notes(report: &Report) -> Vec<String> {
+    report
+        .notes
+        .iter()
+        .map(|note| {
+            let at = &note.location;
+            format!("{}:{}:{}: {}", at.file, at.line, at.column, note.message)
+        })
+        .collect()
+}
+
 fn keys(root: &Path, flags: &[&str]) -> BTreeSet<String> {
     found(&cli(root, flags).unwrap().1)
 }
@@ -87,15 +98,15 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
         "`korsai: allow(unwired-code)` at src/main.rs:28 is ignored because it gives no reason; write `// korsai: allow(unwired-code) — <reason>`"
     );
     assert_eq!(
-        report.notes,
+        notes(&report),
         [
-            "src/main.rs:5: unused suppression `korsai: allow(silent-error)`",
-            "src/main.rs:34: unknown rule `no-such-rule` in `korsai: allow`",
+            "src/main.rs:5:1: unused suppression `korsai: allow(silent-error)`",
+            "src/main.rs:34:1: unknown rule `no-such-rule` in `korsai: allow`",
         ]
     );
     let text = render(&configuration, &report);
     assert!(
-        text.ends_with("korsai: 3 errors (4 suppressed)\n"),
+        text.ends_with("3 findings in 1 file (4 suppressed)\n"),
         "{text}"
     );
 
@@ -117,7 +128,7 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
 }
 
 #[test]
-fn text_output_is_grouped_by_file_and_counts_grammatically() {
+fn text_output_shows_the_source_and_counts_grammatically() {
     let root = workspace("ux_mixed", None);
     let (configuration, report) = cli(&root, &["--profile", "all"]).unwrap();
     let text = render(&configuration, &report);
@@ -138,23 +149,34 @@ fn text_output_is_grouped_by_file_and_counts_grammatically() {
             "src/kinds.rs:10:21",
             "src/main.rs:13:4",
             "src/main.rs:30:4",
-            "src/main.rs:36:4"
+            "src/main.rs:36:4",
+            "src/main.rs:5:1",
+            "src/main.rs:34:1",
         ]
     );
+    assert!(text.starts_with(
+        "warning[module-cycle]: 2 modules in `mixed` use each other in a circle\n  --> src/kinds.rs:10:21\n   |\n10 |         (backlog <= BACKLOG_MOST).then_some(Stream {\n   |                     ^^^^^^^^^^^^\n   = evidence: members: kinds, socket\n"
+    ), "{text}");
     assert!(text.contains(
-        "error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`\n  --> src/main.rs:13:4\n  = evidence: the `#[allow(dead_code)]` gives no `reason`"
-    ));
-    assert!(text.contains("  = allow: // korsai: allow(unwired-code) — <reason>\n"));
+        "error[unwired-code]: `mixed::reported` is unused in production and suppressed with `#[allow(dead_code)]`\n  --> src/main.rs:13:4\n   |\n13 | fn reported() -> u32 {\n   |    ^^^^^^^^\n   = evidence: the `#[allow(dead_code)]` gives no `reason`, so it reads as hiding dead code\n   = fix: delete `mixed::reported`, or call it from production code and drop the allow\n   = legit if: `mixed::reported` is used where korsai cannot see"
+    ), "{text}");
     assert!(text.contains(
-        "  = docs: https://github.com/OneMoreLint/korsai/blob/main/docs/rules/unwired-code.md\n"
-    ));
+        "\n\nnote: unused suppression `korsai: allow(silent-error)`\n  --> src/main.rs:5:1\nnote: unknown rule"
+    ), "{text}");
     assert!(
-        text.ends_with("korsai: 4 errors (4 suppressed)\n"),
+        text.ends_with("\n\n4 findings in 2 files (4 suppressed)\n"),
         "{text}"
     );
 
     let (configuration, report) = cli(&root, &["--only", "module-cycle"]).unwrap();
-    assert!(render(&configuration, &report).ends_with("\nkorsai: 1 error\n"));
+    assert!(render(&configuration, &report).ends_with("\n\n1 finding in 1 file\n"));
+
+    let (configuration, report) = cli(&root, &["--only", "silent-error"]).unwrap();
+    assert!(
+        render(&configuration, &report).ends_with("\n\nkorsai: no findings\n"),
+        "{}",
+        render(&configuration, &report)
+    );
 }
 
 fn write_toml(root: &Path, text: &str) {
@@ -260,7 +282,8 @@ fn baseline_round_trip_reports_only_new_findings() {
     assert_eq!(found(&report), set(&["unwired-code mixed::fresh"]));
     assert_eq!(report.baselined, 3);
     assert!(
-        render(&configuration, &report).ends_with("korsai: 1 error (4 suppressed, 3 baselined)\n")
+        render(&configuration, &report)
+            .ends_with("\n1 finding in 1 file (4 suppressed, 3 baselined)\n")
     );
 
     cli(&root, &["--write-baseline", &flag]).unwrap();
@@ -285,47 +308,86 @@ fn baseline_round_trip_reports_only_new_findings() {
 }
 
 #[test]
-fn json_and_sarif_carry_rule_metadata() {
+fn json_follows_the_shared_contract() {
     let root = workspace("ux_mixed", None);
-    let (mut configuration, report) = cli(&root, &["--json", "--profile", "all"]).unwrap();
+    let (configuration, report) = cli(&root, &["--json", "--profile", "all"]).unwrap();
     assert_eq!(configuration.format, Format::Json);
-    let json: Value = serde_json::from_str(&render(&configuration, &report)).unwrap();
-    assert_eq!(json["version"], 1);
+    let rendered = render(&configuration, &report);
+    let json: Value = serde_json::from_str(&rendered).unwrap();
+    assert_eq!(json["schema_version"], 2);
+    assert_eq!(json["tool"]["name"], "korsai");
+    assert_eq!(json["tool"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(json["count"], 4);
     assert_eq!(json["suppressed"], 4);
     assert_eq!(json["baselined"], 0);
-    assert_eq!(json["notes"].as_array().unwrap().len(), 2);
-    let first = &json["diagnostics"][0];
-    for field in [
-        "rule",
-        "lint",
-        "severity",
-        "profile",
-        "key",
-        "fingerprint",
-        "message",
-        "location",
-        "evidence",
-        "fix",
-        "legit_if",
-        "suppress",
-        "docs",
-    ] {
-        assert!(first.get(field).is_some(), "missing `{field}` in {first}");
-    }
+    // Fields come in the documented order.
+    let in_order = |indent: &str, fields: &[&str]| {
+        let at: Vec<usize> = fields
+            .iter()
+            .map(|field| rendered.find(&format!("\n{indent}\"{field}\": ")).unwrap())
+            .collect();
+        assert!(at.is_sorted(), "{fields:?} out of order in {rendered}");
+    };
+    in_order(
+        "  ",
+        &[
+            "schema_version",
+            "tool",
+            "count",
+            "suppressed",
+            "baselined",
+            "findings",
+            "notes",
+        ],
+    );
+    in_order(
+        "      ",
+        &[
+            "rule",
+            "severity",
+            "profile",
+            "category",
+            "fingerprint",
+            "message",
+            "location",
+            "evidence",
+            "fix",
+            "legit_if",
+            "suppress",
+            "docs_url",
+        ],
+    );
+    let first = &json["findings"][0];
+    assert_eq!(first.as_object().unwrap().len(), 12);
     assert_eq!(first["rule"], "module-cycle");
     assert_eq!(first["profile"], "architecture");
-    assert_eq!(first["severity"], "error");
-    assert_eq!(first["location"]["file"], "src/kinds.rs");
-    assert_eq!(first["location"]["line"], 10);
-    assert_eq!(first["location"]["column"], 21);
+    assert_eq!(first["severity"], "warning");
+    assert_eq!(first["category"], "Architecture & state");
+    assert_eq!(
+        first["location"],
+        serde_json::json!({ "file": "src/kinds.rs", "line": 10, "column": 21, "end_line": 10, "end_column": 33 })
+    );
+    let unwired = &json["findings"][1];
+    assert_eq!(unwired["rule"], "unwired-code");
+    assert_eq!(unwired["severity"], "error");
+    assert_eq!(
+        json["notes"][0],
+        serde_json::json!({
+            "message": "unused suppression `korsai: allow(silent-error)`",
+            "location": { "file": "src/main.rs", "line": 5, "column": 1, "end_line": 5, "end_column": 59 },
+        })
+    );
     assert_eq!(
         first["suppress"],
         "// korsai: allow(module-cycle) — <reason>"
     );
     assert_eq!(first["fingerprint"].as_str().unwrap().len(), 16);
+}
 
-    configuration.format = Format::Sarif;
+#[test]
+fn sarif_carries_levels_regions_and_categories() {
+    let root = workspace("ux_mixed", None);
+    let (configuration, report) = cli(&root, &["--format", "sarif", "--profile", "all"]).unwrap();
     let sarif: Value = serde_json::from_str(&render(&configuration, &report)).unwrap();
     assert_eq!(sarif["version"], "2.1.0");
     assert!(sarif["$schema"].as_str().unwrap().contains("sarif-2.1.0"));
@@ -356,7 +418,25 @@ fn json_and_sarif_carry_rule_metadata() {
                 .is_some_and(|column| column >= 1)
         );
         assert!(result["partialFingerprints"]["korsai/v1"].is_string());
+        let region = &location["region"];
+        assert_eq!(region["endLine"], region["startLine"]);
+        assert!(region["endColumn"].as_u64() > region["startColumn"].as_u64());
+        let level = if rules[index]["properties"]["tags"][1] == "slop" {
+            "error"
+        } else {
+            "warning"
+        };
+        assert_eq!(result["level"], level);
+        assert_eq!(rules[index]["defaultConfiguration"]["level"], level);
+        let text = result["message"]["text"].as_str().unwrap();
+        assert!(
+            text.contains("\nevidence: ")
+                && text.contains("\nfix: ")
+                && text.contains("\nlegit if: ")
+        );
     }
+    assert_eq!(run["columnKind"], "unicodeCodePoints");
+    assert_eq!(rules[0]["properties"]["tags"][0], "Architecture & state");
 }
 
 #[test]
