@@ -1,0 +1,11 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+table = { path = "../table", features = ["runtime"] }
+
+[build-dependencies]
+table = { path = "../table" }

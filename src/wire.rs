@@ -1,3 +1,7 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -73,8 +77,30 @@ pub struct TargetInfo {
     pub rank: u8,
 }
 
+/// Version of the facts format that `korsai-driver` writes and `korsai` reads.
+/// Bump it whenever a change to these types or to the extraction makes old facts
+/// files wrong; the loader regenerates any facts file whose version differs.
+pub const WIRE_VERSION: u32 = 1;
+
+/// The facts file of one Cargo unit. The driver reads `out_dir` and
+/// `extra_filename` (without its leading `-`, empty when absent) from rustc's
+/// `--out-dir` and `-C extra-filename`; `korsai` reads them back from the
+/// unit's artifact path, `<out_dir>/<name>[-<extra_filename>].<ext>`. Together
+/// they are unique per unit, also for one target compiled for the host and for
+/// `--target`, or with other features as a build-dependency.
+#[must_use]
+pub fn facts_file_name(crate_name: &str, out_dir: &Path, extra_filename: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    out_dir.hash(&mut hasher);
+    extra_filename.hash(&mut hasher);
+    format!("{crate_name}-{:016x}.json", hasher.finish())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CrateFacts {
+    /// [`WIRE_VERSION`] of the driver that wrote the file; 0 when missing.
+    #[serde(default)]
+    pub wire_version: u32,
     pub package: String,
     pub target_src: String,
     pub role: Option<Role>,

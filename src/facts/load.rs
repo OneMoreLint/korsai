@@ -6,13 +6,11 @@ use std::process::Command;
 
 use serde::Deserialize;
 
+use super::cargo::{BUG_REPORT_URL, CargoCheck};
+use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::config::Configuration;
 use crate::diagnostic::Error;
 use crate::wire::{CrateFacts, PackageInfo, Role, TargetInfo, WorkspacePlan};
-
-const BUILD_SYSROOT: &str = env!("KORSAI_BUILD_SYSROOT");
-const TOOLCHAIN: &str = env!("KORSAI_TOOLCHAIN");
-const HOST: &str = env!("KORSAI_HOST");
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -53,35 +51,33 @@ struct MetaTarget {
     src_path: String,
 }
 
-pub fn setup() -> Result<(), Error> {
-    if bundled_sysroot().is_some() {
-        eprintln!("korsai: bundled rustc sysroot is already present; no setup needed");
-        return Ok(());
-    }
-    eprintln!("korsai: installing `{TOOLCHAIN}` with `rustc-dev` via rustup...");
-    let status = Command::new("rustup")
-        .args([
-            "toolchain",
-            "install",
-            TOOLCHAIN,
-            "--profile",
-            "minimal",
-            "--component",
-            "rustc-dev",
-            "--component",
-            "llvm-tools-preview",
-        ])
-        .status()
-        .map_err(|e| Error::new(format!("failed to execute `rustup`: {e}")))?;
-    if !status.success() {
-        return Err(Error::new(format!(
-            "rustup failed to install `{TOOLCHAIN}` (exit status {status})"
-        )));
-    }
-    Ok(())
+/// A workspace as Cargo sees it, found before anything is compiled.
+pub struct Located {
+    sysroot: PathBuf,
+    cargo_bin: PathBuf,
+    rustc_bin: PathBuf,
+    driver_bin: PathBuf,
+    metadata: Metadata,
+    workspace_root: PathBuf,
 }
 
-pub fn load(configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
+impl Located {
+    /// The canonical directory of the workspace's root `Cargo.toml`, as
+    /// `cargo metadata` reports it; facts paths are relative to it.
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+}
+
+/// Resolves the toolchain and the driver and asks Cargo for the workspace.
+pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
+    if cfg!(windows) {
+        // `fs::canonicalize` yields `\\?\` verbatim paths there that never
+        // match rustc's source paths, so every crate would silently get empty facts.
+        return Err(Error::new(
+            "Windows is not supported yet; run korsai on Linux or macOS (WSL works)",
+        ));
+    }
     let root = canonical(&configuration.root)?;
     let sysroot = resolve_sysroot()?;
     let cargo_bin = cargo_path(&sysroot);
@@ -90,8 +86,27 @@ pub fn load(configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
 
     let metadata = query_metadata(&cargo_bin, &rustc_bin, &root)?;
     let workspace_root = canonical(Path::new(&metadata.workspace_root))?;
-    let (packages, publishable_packages, cargo_pkg_names, targets) =
-        collect_workspace_targets(&metadata, &workspace_root)?;
+    Ok(Located {
+        sysroot,
+        cargo_bin,
+        rustc_bin,
+        driver_bin,
+        metadata,
+        workspace_root,
+    })
+}
+
+pub fn load(located: Located, configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
+    let Located {
+        sysroot,
+        cargo_bin,
+        rustc_bin,
+        driver_bin,
+        metadata,
+        workspace_root,
+    } = located;
+    let (packages, publishable_packages, targets) =
+        collect_workspace_targets(&metadata, &workspace_root, &configuration.exclude)?;
     let dev_only_packages = collect_dev_only_packages(&metadata);
 
     let target_dir = workspace_root.join("target").join("korsai");
@@ -99,16 +114,7 @@ pub fn load(configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
     let facts_dir = target_dir.join("facts").join(format!("{config_hash:016x}"));
     fs::create_dir_all(&facts_dir)
         .map_err(|e| format!("failed to create facts dir `{}`: {e}", facts_dir.display()))?;
-
-    invalidate_if_driver_changed(
-        &cargo_bin,
-        &rustc_bin,
-        &driver_bin,
-        &workspace_root,
-        &target_dir,
-        &facts_dir,
-        &cargo_pkg_names,
-    );
+    mark_cache_dir(&target_dir);
 
     let plan = WorkspacePlan {
         workspace_root: path_string(&workspace_root)?,
@@ -119,37 +125,64 @@ pub fn load(configuration: &Configuration) -> Result<LoadedWorkspace, Error> {
     let plan_path = facts_dir.join("plan.json");
     let plan_bytes = serde_json::to_vec(&plan)
         .map_err(|e| format!("failed to serialize workspace plan: {e}"))?;
-    fs::write(&plan_path, plan_bytes)
+    fs::write(&plan_path, &plan_bytes)
         .map_err(|e| format!("failed to write workspace plan: {e}"))?;
 
-    let check_err = run_cargo_check(
-        &sysroot,
-        &cargo_bin,
-        &rustc_bin,
-        &driver_bin,
-        &workspace_root,
-        &target_dir,
-        &plan_path,
+    let mut members = HashMap::new();
+    for pkg in &metadata.packages {
+        if let Some(package) = plan_package(pkg, &metadata) {
+            members.insert(pkg.id.clone(), package);
+        }
+    }
+    let check = CargoCheck {
+        lockfile: seed_lockfile(&workspace_root, &target_dir)?,
+        plan_hash: format!("{:016x}", hash_bytes(&plan_bytes)),
+        driver_stamp: driver_stamp(&driver_bin),
+        sysroot,
+        cargo_bin,
+        rustc_bin,
+        driver_bin,
+        workspace_root,
+        target_dir,
+        plan_path,
         configuration,
-    )
-    .err();
+    };
 
-    let crates = read_facts(&facts_dir, &plan)?;
-    if let Some(err) = check_err
-        && (crates.is_empty() || missing_primary_targets(&plan, &workspace_root, &crates))
-    {
-        return Err(Error::new(err));
+    let mut found = check.facts(&plan, &members, &facts_dir)?;
+    if !found.stale.is_empty() {
+        // A fresh unit without valid facts (deleted facts dir, facts from another
+        // wire version): drop its outputs so Cargo runs the driver on it again.
+        for unit in &found.stale {
+            unit.invalidate(&check.target_dir)?;
+        }
+        found = check.facts(&plan, &members, &facts_dir)?;
+        if let Some(unit) = found.stale.first() {
+            return Err(Error::new(format!(
+                "korsai-driver wrote no valid facts for `{}` ({}); please report this at {BUG_REPORT_URL}",
+                unit.crate_name, unit.target_src
+            )));
+        }
     }
-    if crates.is_empty() && !plan.targets.is_empty() {
-        return Err(Error::new(
-            "korsai-driver produced no crate facts; try removing target/korsai and re-running",
-        ));
-    }
+    found.prune(&facts_dir);
     Ok(LoadedWorkspace {
-        crates,
+        crates: found.crates,
         publishable_packages,
         dev_only_packages,
     })
+}
+
+/// The plan's package name for a workspace member. Units of excluded members
+/// match no plan target and are skipped by [`Build::units`].
+fn plan_package(pkg: &MetaPackage, metadata: &Metadata) -> Option<String> {
+    if !metadata.workspace_members.contains(&pkg.id) {
+        return None;
+    }
+    Some(
+        pkg.targets
+            .iter()
+            .find(|t| is_lib(&t.kind))
+            .map_or_else(|| pkg.name.replace('-', "_"), |t| t.name.replace('-', "_")),
+    )
 }
 
 fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
@@ -166,7 +199,11 @@ fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
             .iter()
             .find(|t| is_lib(&t.kind))
             .map_or_else(|| pkg.name.replace('-', "_"), |t| t.name.replace('-', "_"));
-        if pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "bin")) {
+        if pkg
+            .targets
+            .iter()
+            .any(|t| t.kind.iter().any(|k| k == "bin"))
+        {
             has_bin.insert(crate_name.clone());
         }
         pkg_name_to_crate.insert(pkg.name.as_str(), crate_name);
@@ -210,26 +247,22 @@ fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
     dev_only
 }
 
-type CollectedWorkspace = (
-    Vec<PackageInfo>,
-    HashSet<String>,
-    Vec<String>,
-    Vec<TargetInfo>,
-);
+type CollectedWorkspace = (Vec<PackageInfo>, HashSet<String>, Vec<TargetInfo>);
 
+/// Excluded packages stay out of the plan: the driver compiles them like any
+/// other dependency and the lints see them as external crates.
 fn collect_workspace_targets(
     metadata: &Metadata,
     workspace_root: &Path,
+    exclude: &[String],
 ) -> Result<CollectedWorkspace, String> {
     let mut packages = Vec::new();
     let mut publishable_packages = HashSet::new();
-    let mut cargo_pkg_names = Vec::new();
     let mut targets = Vec::new();
     for pkg in &metadata.packages {
-        if !metadata.workspace_members.contains(&pkg.id) {
+        if !metadata.workspace_members.contains(&pkg.id) || exclude.contains(&pkg.name) {
             continue;
         }
-        cargo_pkg_names.push(pkg.name.clone());
         let manifest_path = Path::new(&pkg.manifest_path);
         let manifest_dir = manifest_path
             .parent()
@@ -273,81 +306,7 @@ fn collect_workspace_targets(
             });
         }
     }
-    Ok((packages, publishable_packages, cargo_pkg_names, targets))
-}
-
-fn missing_primary_targets(
-    plan: &WorkspacePlan,
-    workspace_root: &Path,
-    crates: &[CrateFacts],
-) -> bool {
-    plan.targets.iter().filter(|t| t.rank <= 1).any(|t| {
-        let rel = Path::new(&t.src_path)
-            .strip_prefix(workspace_root)
-            .map_or_else(
-                |_| t.src_path.clone(),
-                |p| p.to_string_lossy().replace('\\', "/"),
-            );
-        !crates
-            .iter()
-            .any(|c| c.package == t.package && c.target_src == rel && !c.is_test_harness)
-    })
-}
-
-fn invalidate_if_driver_changed(
-    cargo_bin: &Path,
-    rustc_bin: &Path,
-    driver_bin: &Path,
-    workspace_root: &Path,
-    target_dir: &Path,
-    facts_dir: &Path,
-    cargo_pkg_names: &[String],
-) {
-    let stamp = driver_stamp(driver_bin);
-    let stamp_path = facts_dir.join(".driver-stamp");
-    if fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str()) {
-        return;
-    }
-    // Remove stale fact JSON files and clean only workspace member packages so
-    // external crates.io dependencies stay cached in `target/korsai`.
-    if let Ok(entries) = fs::read_dir(facts_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json")
-                && let Err(err) = fs::remove_file(&path)
-            {
-                eprintln!("korsai: failed to remove stale facts `{}`: {err}", path.display());
-            }
-        }
-    }
-    if !cargo_pkg_names.is_empty() && target_dir.exists() {
-        let cachedir_tag = target_dir.join("CACHEDIR.TAG");
-        if !cachedir_tag.exists()
-            && let Err(err) = fs::write(
-                &cachedir_tag,
-                "Signature: 8a477f597d28d172789f06886806bc55\n",
-            )
-        {
-            eprintln!("korsai: failed to write CACHEDIR.TAG: {err}");
-        }
-        let mut cmd = Command::new(cargo_bin);
-        cmd.current_dir(workspace_root)
-            .arg("clean")
-            .arg("--target-dir")
-            .arg(target_dir)
-            .env("RUSTC", rustc_bin)
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", "");
-        for pkg_name in cargo_pkg_names {
-            cmd.arg("-p").arg(pkg_name);
-        }
-        if let Err(err) = cmd.output() {
-            eprintln!("korsai: failed to clean workspace cache: {err}");
-        }
-    }
-    if let Err(err) = fs::write(&stamp_path, stamp) {
-        eprintln!("korsai: failed to write driver stamp: {err}");
-    }
+    Ok((packages, publishable_packages, targets))
 }
 
 fn driver_stamp(driver_bin: &Path) -> String {
@@ -385,230 +344,32 @@ fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Met
         .map_err(|e| format!("failed to parse cargo metadata: {e}"))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_cargo_check(
-    sysroot: &Path,
-    cargo_bin: &Path,
-    rustc_bin: &Path,
-    driver_bin: &Path,
-    workspace_root: &Path,
-    target_dir: &Path,
-    plan_path: &Path,
-    configuration: &Configuration,
-) -> Result<(), String> {
-    let mut cmd = Command::new(cargo_bin);
-    cmd.current_dir(workspace_root)
-        .args(["check", "--workspace", "--all-targets", "--keep-going"])
-        .arg("--target-dir")
-        .arg(target_dir);
-
-    if let Some(target) = &configuration.target {
-        cmd.arg("--target").arg(target);
+/// korsai's nightly Cargo may rewrite or create `Cargo.lock` (a newer lockfile
+/// version), so Cargo uses a copy in `target/korsai` and the user's file stays
+/// byte-identical, or absent.
+fn seed_lockfile(workspace_root: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    let ours = target_dir.join("Cargo.lock");
+    let theirs = workspace_root.join("Cargo.lock");
+    if theirs.is_file() {
+        fs::copy(&theirs, &ours)
+            .map_err(|e| format!("failed to copy `{}`: {e}", theirs.display()))?;
     }
-    if configuration.all_features {
-        cmd.arg("--all-features");
-    } else {
-        if configuration.no_default_features {
-            cmd.arg("--no-default-features");
-        }
-        if !configuration.features.is_empty() {
-            cmd.arg("--features").arg(configuration.features.join(","));
-        }
-    }
-
-    cmd.env("RUSTC", rustc_bin)
-        .env("RUSTC_WRAPPER", "")
-        .env("RUSTC_WORKSPACE_WRAPPER", driver_bin)
-        .env("KORSAI_PLAN", plan_path)
-        .env("KORSAI_RUNTIME_SYSROOT", sysroot)
-        .env("CARGO_TERM_COLOR", "never");
-    if workspace_uses_codegen_backend(workspace_root) {
-        cmd.env("CARGO_PROFILE_DEV_CODEGEN_BACKEND", "llvm");
-    }
-
-    apply_library_path(&mut cmd, sysroot);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("failed to execute cargo check: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("cargo check failed:\n{}", stderr.trim()));
-    }
-    Ok(())
+    Ok(ours)
 }
 
-fn workspace_uses_codegen_backend(workspace_root: &Path) -> bool {
-    for rel in [".cargo/config.toml", ".cargo/config"] {
-        let Ok(text) = fs::read_to_string(workspace_root.join(rel)) else {
-            continue;
-        };
-        if text.lines().any(|line| {
-            let trimmed = line.trim();
-            !trimmed.starts_with('#') && trimmed.contains("codegen-backend") && trimmed.contains("true")
-        }) {
-            return true;
-        }
-    }
-    false
-}
-
-fn read_facts(facts_dir: &Path, plan: &WorkspacePlan) -> Result<Vec<CrateFacts>, String> {
-    let mut valid_targets: Vec<(&str, String)> = Vec::new();
-    let ws_root = Path::new(&plan.workspace_root);
-    for target in &plan.targets {
-        let rel = Path::new(&target.src_path)
-            .strip_prefix(ws_root)
-            .map_or_else(
-                |_| target.src_path.clone(),
-                |p| p.to_string_lossy().replace('\\', "/"),
-            );
-        valid_targets.push((target.package.as_str(), rel));
-    }
-
-    let entries = fs::read_dir(facts_dir)
-        .map_err(|e| format!("failed to read facts dir `{}`: {e}", facts_dir.display()))?;
-    let mut crates = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("failed to read facts dir entry: {e}"))?;
-        let path = entry.path();
-        if path.file_name().and_then(|n| n.to_str()) == Some("plan.json")
-            || path.extension().and_then(|e| e.to_str()) != Some("json")
-        {
-            continue;
-        }
-        let bytes = fs::read(&path)
-            .map_err(|e| format!("failed to read facts file `{}`: {e}", path.display()))?;
-        let facts: CrateFacts = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("failed to parse facts file `{}`: {e}", path.display()))?;
-        if valid_targets
-            .iter()
-            .any(|(pkg, src)| *pkg == facts.package && *src == facts.target_src)
-        {
-            crates.push(facts);
-        }
-    }
-    Ok(crates)
-}
-
-fn find_driver() -> Result<PathBuf, String> {
-    if let Ok(explicit) = std::env::var("KORSAI_DRIVER")
-        && !explicit.is_empty()
+fn mark_cache_dir(target_dir: &Path) {
+    let tag = target_dir.join("CACHEDIR.TAG");
+    if !tag.exists()
+        && let Err(err) = fs::write(&tag, "Signature: 8a477f597d28d172789f06886806bc55\n")
     {
-        return Ok(PathBuf::from(explicit));
-    }
-    let name = if cfg!(windows) {
-        "korsai-driver.exe"
-    } else {
-        "korsai-driver"
-    };
-    if let Ok(exe) = std::env::current_exe() {
-        let resolved = fs::canonicalize(&exe).unwrap_or(exe);
-        for dir in resolved.ancestors().skip(1).take(6) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(format!(
-        "could not locate `{name}` next to the `korsai` executable (set KORSAI_DRIVER to override)"
-    ))
-}
-
-fn resolve_sysroot() -> Result<PathBuf, String> {
-    if let Ok(explicit) = std::env::var("KORSAI_SYSROOT")
-        && !explicit.is_empty()
-    {
-        let path = PathBuf::from(explicit);
-        if is_valid_sysroot(&path) {
-            return Ok(path);
-        }
-        return Err(format!(
-            "KORSAI_SYSROOT `{}` does not contain `bin/rustc`",
-            path.display()
-        ));
-    }
-    if let Some(bundled) = bundled_sysroot() {
-        return Ok(bundled);
-    }
-    if !BUILD_SYSROOT.is_empty() {
-        let build_sysroot = PathBuf::from(BUILD_SYSROOT);
-        if is_valid_sysroot(&build_sysroot) {
-            return Ok(build_sysroot);
-        }
-    }
-    if let Some(via_rustup) = rustup_sysroot(TOOLCHAIN) {
-        return Ok(via_rustup);
-    }
-    Err(format!(
-        "could not locate the `{TOOLCHAIN}` rustc sysroot; run `korsai setup` (requires rustup) or install a standalone release bundle"
-    ))
-}
-
-fn bundled_sysroot() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let resolved = fs::canonicalize(&exe).unwrap_or(exe);
-    let prefix = resolved.parent()?.parent()?;
-    is_valid_sysroot(prefix).then(|| prefix.to_path_buf())
-}
-
-fn is_valid_sysroot(dir: &Path) -> bool {
-    tool_path(dir, "rustc").is_file() && dir.join("lib").is_dir()
-}
-
-fn rustup_sysroot(toolchain: &str) -> Option<PathBuf> {
-    let output = Command::new("rustup")
-        .args(["run", toolchain, "rustc", "--print", "sysroot"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    is_valid_sysroot(&path).then_some(path)
-}
-
-fn cargo_path(sysroot: &Path) -> PathBuf {
-    let bundled = tool_path(sysroot, "cargo");
-    if bundled.is_file() {
-        bundled
-    } else {
-        PathBuf::from(if cfg!(windows) { "cargo.exe" } else { "cargo" })
+        eprintln!("korsai: failed to write `{}`: {err}", tag.display());
     }
 }
 
-fn tool_path(sysroot: &Path, name: &str) -> PathBuf {
-    let file = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    sysroot.join("bin").join(file)
-}
-
-fn apply_library_path(cmd: &mut Command, sysroot: &Path) {
-    let sysroot_lib = sysroot.join("lib");
-    let var = if cfg!(target_os = "macos") {
-        "DYLD_LIBRARY_PATH"
-    } else if cfg!(windows) {
-        "PATH"
-    } else {
-        "LD_LIBRARY_PATH"
-    };
-    let mut paths = vec![sysroot_lib];
-    if !HOST.is_empty() {
-        let host_lib = sysroot.join("lib").join("rustlib").join(HOST).join("lib");
-        if host_lib.is_dir() {
-            paths.push(host_lib);
-        }
-    }
-    if let Some(existing) = std::env::var_os(var) {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    if let Ok(joined) = std::env::join_paths(paths) {
-        cmd.env(var, joined);
-    }
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, String> {

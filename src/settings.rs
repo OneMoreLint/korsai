@@ -50,13 +50,14 @@ pub struct Settings {
 
 impl Settings {
     /// Reads korsai.toml, if the workspace has one, under `configuration`.
+    /// `workspace` is Cargo's workspace root (`cargo metadata`).
     ///
     /// # Errors
     ///
     /// Returns a message for an unreadable or malformed korsai.toml, an unknown
     /// key, rule or profile in it, or `profile` and `only` set together.
-    pub fn load(configuration: &Configuration) -> Result<Settings, Error> {
-        let workspace = workspace_root(&configuration.root);
+    pub fn load(configuration: &Configuration, workspace: &Path) -> Result<Settings, Error> {
+        let workspace = workspace.to_path_buf();
         let path = workspace.join(FILE_NAME);
         let file = match fs::read_to_string(&path) {
             Ok(text) => toml::from_str::<File>(&text)
@@ -130,27 +131,6 @@ fn in_profiles(profiles: &[Profile]) -> BTreeSet<Lint> {
         .filter(|rule| profiles.contains(&rule.profile))
         .map(|rule| rule.lint)
         .collect()
-}
-
-/// The nearest directory at or above `root` whose `Cargo.toml` declares
-/// `[workspace]`, else `root`'s own directory.
-fn workspace_root(root: &Path) -> PathBuf {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let start = if root.is_file() {
-        root.parent().map_or_else(|| root.clone(), Path::to_path_buf)
-    } else {
-        root
-    };
-    start
-        .ancestors()
-        .find(|dir| {
-            fs::read_to_string(dir.join("Cargo.toml"))
-                .ok()
-                .and_then(|text| text.parse::<toml::Table>().ok())
-                .is_some_and(|manifest| manifest.contains_key("workspace"))
-        })
-        .unwrap_or(&start)
-        .to_path_buf()
 }
 
 /// Whether `path` or one of its ancestor directories matches the glob

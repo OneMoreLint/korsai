@@ -4,7 +4,7 @@ use crate::diagnostic::{Error, Lint};
 use crate::rules::{Profile, parse_profile, parse_rule};
 
 pub const USAGE: &str = "usage: korsai [check] [<workspace>] [options]
-       korsai setup
+       korsai setup [--target <triple>]
 
 Lints the Cargo workspace at <workspace>, the current directory by default.
 Names and types are resolved by rustc in one configuration: the host target,
@@ -32,6 +32,13 @@ Findings:
 Build:
   --target <triple>  -F, --features <features>  --all-features
   --no-default-features
+  --exclude <packages>     leave these workspace packages out; repeat or
+                           separate with commas
+
+Setup:
+  korsai setup             install the pinned nightly toolchain via rustup
+                           (not needed for a standalone bundle)
+  --target <triple>        also install that target's standard library
 
 Suppress one finding with a reason on its line or the line above:
   // korsai: allow(<rule>) — <reason>";
@@ -51,6 +58,7 @@ pub struct Configuration {
     pub features: Vec<String>,
     pub all_features: bool,
     pub no_default_features: bool,
+    pub exclude: Vec<String>,
     pub format: Format,
     /// Profiles chosen on the command line; they replace korsai.toml's choice.
     pub profiles: Vec<Profile>,
@@ -87,6 +95,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
     };
     let mut arguments = arguments.into_iter();
     let mut root = None;
+    let mut setup = false;
     while let Some(argument) = arguments.next() {
         let (flag, inline) = match argument.split_once('=') {
             Some((flag, value)) if flag.starts_with('-') => (flag.to_owned(), Some(value.to_owned())),
@@ -101,7 +110,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
         match flag.as_str() {
             "-h" | "--help" => return Ok((Request::Help, configuration)),
             "-V" | "--version" => return Ok((Request::Version, configuration)),
-            "setup" if root.is_none() => return Ok((Request::Setup, configuration)),
+            "setup" if root.is_none() && !setup => setup = true,
             "--json" => configuration.format = Format::Json,
             "--format" => {
                 configuration.format = match value("--format")?.as_str() {
@@ -138,12 +147,19 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
                     .filter(|feature| !feature.is_empty())
                     .map(str::to_owned),
             ),
+            "--exclude" => configuration.exclude.extend(
+                value("--exclude")?
+                    .split(',')
+                    .filter(|package| !package.is_empty())
+                    .map(str::to_owned),
+            ),
             "--ignore" => {
                 for name in names(&value("--ignore")?) {
                     configuration.ignored.push(parse_rule(name)?);
                 }
             }
             _ if flag.starts_with('-') => return Err(Error::new(format!("unknown option `{flag}`"))),
+            _ if setup => return Err(Error::new(format!("unexpected argument `{argument}`"))),
             _ if root.is_none() => {
                 let path = PathBuf::from(&argument);
                 if !path.exists() {
@@ -153,6 +169,9 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<(Request, Co
             }
             _ => return Err(Error::new(format!("unexpected argument `{argument}`"))),
         }
+    }
+    if setup {
+        return Ok((Request::Setup, configuration));
     }
     if let Some(root) = root {
         configuration.root = root;

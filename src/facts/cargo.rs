@@ -1,0 +1,670 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::Deserialize;
+
+use crate::config::Configuration;
+use crate::wire::{CrateFacts, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name};
+
+/// rustc errors printed for a failed `cargo check`; a workspace missing a
+/// dependency can produce thousands.
+const SHOWN_ERRORS: usize = 20;
+
+pub(super) const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
+
+/// Every `cargo check` korsai runs. Cargo decides which units are fresh: the
+/// driver records its own binary, `KORSAI_DRIVER_STAMP` and `KORSAI_PLAN_HASH`
+/// in each workspace unit's dep-info, so a new driver or a changed plan
+/// re-runs exactly the workspace units and leaves external dependencies cached.
+pub(super) struct CargoCheck<'a> {
+    pub(super) sysroot: PathBuf,
+    pub(super) cargo_bin: PathBuf,
+    pub(super) rustc_bin: PathBuf,
+    pub(super) driver_bin: PathBuf,
+    pub(super) workspace_root: PathBuf,
+    pub(super) target_dir: PathBuf,
+    pub(super) plan_path: PathBuf,
+    pub(super) plan_hash: String,
+    pub(super) driver_stamp: String,
+    pub(super) lockfile: PathBuf,
+    pub(super) configuration: &'a Configuration,
+}
+
+impl CargoCheck<'_> {
+    /// Runs `cargo check` and reads the facts of exactly the units it reported.
+    /// Fails when any unit failed, so leftovers of an earlier run never stand in
+    /// for code that no longer compiles.
+    pub(super) fn facts(
+        &self,
+        plan: &WorkspacePlan,
+        members: &HashMap<String, String>,
+        facts_dir: &Path,
+    ) -> Result<Facts, String> {
+        let build = self.run()?;
+        if !build.success {
+            return Err(build.failure(members, self.configuration));
+        }
+        let units = build.units(
+            plan,
+            members,
+            &self.target_dir,
+            self.configuration.target.as_deref(),
+        )?;
+        Ok(read_facts(units, facts_dir))
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.cargo_bin);
+        cmd.current_dir(&self.workspace_root)
+            .arg("-Zcodegen-backend")
+            .args(["check", "--workspace", "--all-targets", "--keep-going"])
+            .arg("--message-format=json")
+            .arg("--target-dir")
+            .arg(&self.target_dir);
+        // The user's own `build.build-dir` must not mix korsai's driver-built
+        // units into their regular build cache.
+        for (key, value) in [
+            ("build.build-dir", &self.target_dir),
+            ("resolver.lockfile-path", &self.lockfile),
+        ] {
+            cmd.arg("--config")
+                .arg(format!("{key}={}", toml_string(&value.to_string_lossy())));
+        }
+        // A workspace may select another codegen backend (Cranelift) in
+        // `.cargo/config.toml`, `$CARGO_HOME`, a parent directory or Cargo.toml.
+        // korsai's sysroot ships only LLVM, which build scripts and proc-macros
+        // need, so override the backend for every profile `cargo check` uses.
+        for profile in ["dev", "test"] {
+            for scope in ["", ".build-override", ".package.\"*\""] {
+                cmd.arg("--config")
+                    .arg(format!("profile.{profile}{scope}.codegen-backend=\"llvm\""));
+            }
+        }
+
+        let configuration = self.configuration;
+        if let Some(target) = &configuration.target {
+            cmd.arg("--target").arg(target);
+        }
+        if configuration.all_features {
+            cmd.arg("--all-features");
+        } else {
+            if configuration.no_default_features {
+                cmd.arg("--no-default-features");
+            }
+            if !configuration.features.is_empty() {
+                cmd.arg("--features").arg(configuration.features.join(","));
+            }
+        }
+        for package in &configuration.exclude {
+            cmd.arg("--exclude").arg(package);
+        }
+
+        cmd.env("RUSTC", &self.rustc_bin)
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", &self.driver_bin)
+            .env("KORSAI_PLAN", &self.plan_path)
+            .env("KORSAI_PLAN_HASH", &self.plan_hash)
+            .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
+            .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
+            .env("CARGO_TERM_COLOR", "never");
+        if std::env::var_os("RUSTC_ICE").is_none() {
+            // rustc writes crash reports to the current directory by default,
+            // which is the user's workspace.
+            cmd.env("RUSTC_ICE", &self.target_dir);
+        }
+        cmd
+    }
+
+    fn run(&self) -> Result<Build, String> {
+        let mut child = self
+            .command()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to execute cargo check: {e}"))?;
+        let stderr = child.stderr.take();
+        let stderr_reader = std::thread::spawn(move || -> std::io::Result<String> {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = stderr {
+                pipe.read_to_end(&mut bytes)?;
+            }
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        });
+
+        let mut build = Build::default();
+        let mut progress = Progress::new();
+        let mut read_error = None;
+        if let Some(stdout) = child.stdout.take() {
+            for line in BufReader::new(stdout).lines() {
+                match line {
+                    Ok(line) => build.record(&line, &mut progress),
+                    Err(error) => {
+                        read_error = Some(error);
+                        break;
+                    }
+                }
+            }
+        }
+        progress.finish();
+        let status = child
+            .wait()
+            .map_err(|e| format!("failed to wait for cargo check: {e}"))?;
+        build.stderr = stderr_reader
+            .join()
+            .map_err(|_| "the cargo stderr reader panicked".to_owned())?
+            .map_err(|e| format!("failed to read cargo stderr: {e}"))?;
+        if let Some(error) = read_error {
+            return Err(format!("failed to read cargo output: {error}"));
+        }
+        build.success = status.success();
+        Ok(build)
+    }
+}
+
+#[derive(Deserialize)]
+struct CargoMessage {
+    reason: String,
+    #[serde(default)]
+    package_id: String,
+    target: Option<ArtifactTarget>,
+    profile: Option<ArtifactProfile>,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
+    filenames: Vec<PathBuf>,
+    message: Option<RustcDiagnostic>,
+}
+
+#[derive(Deserialize)]
+struct ArtifactTarget {
+    name: String,
+    src_path: String,
+}
+
+#[derive(Deserialize)]
+struct ArtifactProfile {
+    test: bool,
+}
+
+#[derive(Deserialize)]
+struct RustcDiagnostic {
+    message: String,
+    level: String,
+    #[serde(default)]
+    code: Option<DiagnosticCode>,
+    #[serde(default)]
+    children: Vec<RustcDiagnostic>,
+    #[serde(default)]
+    rendered: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DiagnosticCode {
+    code: String,
+}
+
+struct Artifact {
+    package_id: String,
+    target: ArtifactTarget,
+    test: bool,
+    features: Vec<String>,
+    filenames: Vec<PathBuf>,
+}
+
+struct CompileError {
+    package_id: String,
+    crate_name: String,
+    rendered: String,
+    crashed: bool,
+    missing_std: Option<String>,
+}
+
+#[derive(Default)]
+struct Build {
+    success: bool,
+    artifacts: Vec<Artifact>,
+    errors: Vec<CompileError>,
+    stderr: String,
+}
+
+impl Build {
+    fn record(&mut self, line: &str, progress: &mut Progress) {
+        let Ok(message) = serde_json::from_str::<CargoMessage>(line) else {
+            return;
+        };
+        match message.reason.as_str() {
+            "compiler-artifact" => {
+                let (Some(target), Some(profile)) = (message.target, message.profile) else {
+                    return;
+                };
+                progress.unit(package_name(&message.package_id).unwrap_or(&target.name));
+                self.artifacts.push(Artifact {
+                    package_id: message.package_id,
+                    target,
+                    test: profile.test,
+                    features: message.features,
+                    filenames: message.filenames,
+                });
+            }
+            "compiler-message" => {
+                let Some(diagnostic) = message.message else {
+                    return;
+                };
+                if !diagnostic.level.starts_with("error") {
+                    return;
+                }
+                let crashed = diagnostic.level.contains("internal compiler error")
+                    || diagnostic.message.contains("unexpectedly panicked");
+                self.errors.push(CompileError {
+                    package_id: message.package_id,
+                    crate_name: message.target.map_or_else(String::new, |t| t.name),
+                    rendered: diagnostic
+                        .rendered
+                        .clone()
+                        .unwrap_or_else(|| format!("error: {}", diagnostic.message)),
+                    crashed,
+                    missing_std: missing_std(&diagnostic),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// The message for a failed `cargo check`: only the rustc errors (no
+    /// warnings), workspace crates first, then what Cargo itself reported.
+    fn failure(&self, members: &HashMap<String, String>, configuration: &Configuration) -> String {
+        if let Some(triple) = self.errors.iter().find_map(|e| e.missing_std.as_ref()) {
+            let triple = if triple.is_empty() {
+                configuration.target.as_deref().unwrap_or("<target>")
+            } else {
+                triple
+            };
+            return format!(
+                "korsai's toolchain has no standard library for `{triple}`; install it with `korsai setup --target {triple}`, or analyze for the host target"
+            );
+        }
+        let mut errors: Vec<&CompileError> = self
+            .errors
+            .iter()
+            .filter(|e| members.contains_key(&e.package_id))
+            .collect();
+        errors.extend(
+            self.errors
+                .iter()
+                .filter(|e| !members.contains_key(&e.package_id)),
+        );
+        let mut text =
+            String::from("cargo check failed, so korsai cannot analyze the workspace:\n");
+        let mut seen = HashSet::new();
+        let mut hidden = 0usize;
+        for error in errors {
+            if !seen.insert(error.rendered.as_str()) {
+                continue;
+            }
+            if seen.len() > SHOWN_ERRORS {
+                hidden += 1;
+                continue;
+            }
+            text.push('\n');
+            text.push_str(error.rendered.trim_end());
+            text.push('\n');
+        }
+        if hidden > 0 {
+            text.push_str("\n... and ");
+            text.push_str(&hidden.to_string());
+            text.push_str(" more errors\n");
+        }
+        let cargo = cargo_errors(&self.stderr);
+        if !cargo.is_empty() {
+            text.push('\n');
+            text.push_str(&cargo);
+            text.push('\n');
+        }
+        if let Some(crate_name) = self.crashed_crate(members) {
+            text.push_str("\nkorsai-driver crashed while analyzing `");
+            text.push_str(&crate_name);
+            text.push_str("`; please report it at ");
+            text.push_str(BUG_REPORT_URL);
+            text.push_str(" with the output above");
+        }
+        text.trim_end().to_owned()
+    }
+
+    fn crashed_crate(&self, members: &HashMap<String, String>) -> Option<String> {
+        if let Some(error) = self.errors.iter().find(|e| e.crashed) {
+            let name = members.get(&error.package_id).unwrap_or(&error.crate_name);
+            return Some(name.clone());
+        }
+        // A panic that escaped the diagnostic machinery only shows up as raw
+        // stderr; Cargo then names the unit in "could not compile `crate`".
+        if !self.stderr.contains("panicked at") {
+            return None;
+        }
+        self.stderr.lines().find_map(|line| {
+            let rest = line.strip_prefix("error: could not compile `")?;
+            Some(rest.split('`').next()?.to_owned())
+        })
+    }
+
+    /// Maps each reported workspace unit to the facts file the driver wrote for
+    /// it and keeps one unit per (package, target, test harness).
+    fn units(
+        &self,
+        plan: &WorkspacePlan,
+        members: &HashMap<String, String>,
+        target_dir: &Path,
+        requested_target: Option<&str>,
+    ) -> Result<Vec<Unit>, String> {
+        let ws_root = Path::new(&plan.workspace_root);
+        let mut chosen: BTreeMap<(String, String, bool), Unit> = BTreeMap::new();
+        for artifact in &self.artifacts {
+            let Some(package) = members.get(&artifact.package_id) else {
+                continue;
+            };
+            let Ok(src) = fs::canonicalize(&artifact.target.src_path) else {
+                continue;
+            };
+            let crate_name = artifact.target.name.replace('-', "_");
+            let in_package =
+                |t: &&TargetInfo| t.package == *package && Path::new(&t.src_path) == src;
+            let Some(target) = plan
+                .targets
+                .iter()
+                .filter(in_package)
+                .find(|t| t.crate_name == crate_name)
+                .or_else(|| plan.targets.iter().find(in_package))
+            else {
+                continue;
+            };
+            let facts_file = artifact
+                .filenames
+                .first()
+                .and_then(|f| facts_file(&target.crate_name, f))
+                .ok_or_else(|| {
+                    format!(
+                        "cannot identify the cargo unit of `{}`",
+                        artifact.target.name
+                    )
+                })?;
+            let unit = Unit {
+                package: package.clone(),
+                target_src: relative(ws_root, &src),
+                crate_name: target.crate_name.clone(),
+                test: artifact.test,
+                facts_file,
+                filenames: artifact.filenames.clone(),
+                rank: unit_rank(artifact, target_dir, requested_target),
+            };
+            let key = (unit.package.clone(), unit.target_src.clone(), unit.test);
+            match chosen.get(&key) {
+                Some(current)
+                    if (&current.rank, &current.facts_file) >= (&unit.rank, &unit.facts_file) => {}
+                _ => {
+                    chosen.insert(key, unit);
+                }
+            }
+        }
+        Ok(chosen.into_values().collect())
+    }
+}
+
+/// One compiled workspace unit and the facts file its driver run wrote.
+pub(super) struct Unit {
+    package: String,
+    pub(super) target_src: String,
+    pub(super) crate_name: String,
+    test: bool,
+    facts_file: String,
+    filenames: Vec<PathBuf>,
+    rank: (bool, usize, usize),
+}
+
+impl Unit {
+    /// Removes the unit's outputs, which makes Cargo compile it (and so run
+    /// the driver) again on the next `cargo check`.
+    pub(super) fn invalidate(&self, target_dir: &Path) -> Result<(), String> {
+        for file in &self.filenames {
+            if !file.starts_with(target_dir) || !file.is_file() {
+                continue;
+            }
+            fs::remove_file(file)
+                .map_err(|e| format!("failed to remove stale output `{}`: {e}", file.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// The preference among units of the same target, highest first. A target is
+/// compiled twice when it is needed both for the host (build scripts,
+/// proc-macros) and for `--target`, or as a build-dependency with other
+/// features than as a normal dependency. The rule, compared in order:
+/// 1. outputs under the requested `--target` triple's directory;
+/// 2. deeper output paths: Cargo puts units for an explicit target (also one
+///    set by `build.target` in `.cargo/config.toml`) under `<triple>/`, while
+///    host units live directly in the profile directory;
+/// 3. more enabled features, as a normal dependency usually enables a superset
+///    of what a build script needs;
+/// 4. the facts file name, so that the choice is deterministic.
+fn unit_rank(
+    artifact: &Artifact,
+    target_dir: &Path,
+    requested_target: Option<&str>,
+) -> (bool, usize, usize) {
+    let relative = artifact
+        .filenames
+        .first()
+        .and_then(|f| f.strip_prefix(target_dir).ok());
+    let requested = match (relative, requested_target) {
+        (Some(relative), Some(triple)) => relative.starts_with(triple),
+        _ => false,
+    };
+    let depth = relative.map_or(0, |r| r.components().count());
+    (requested, depth, artifact.features.len())
+}
+
+/// The facts file the driver wrote for the unit that produced `artifact`, see
+/// [`facts_file_name`]: `libapp-1a2b3c4d5e6f7a8b.rmeta` ends with its
+/// `-C extra-filename`, a build script (`build_script_build`) has none.
+fn facts_file(crate_name: &str, artifact: &Path) -> Option<String> {
+    let out_dir = artifact.parent()?;
+    let stem = artifact.file_name()?.to_str()?.split('.').next()?;
+    let extra = stem
+        .rsplit_once('-')
+        .map(|(_, suffix)| suffix)
+        .filter(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or("");
+    Some(facts_file_name(crate_name, out_dir, extra))
+}
+
+pub(super) struct Facts {
+    pub(super) crates: Vec<CrateFacts>,
+    pub(super) stale: Vec<Unit>,
+    files: HashSet<String>,
+}
+
+impl Facts {
+    /// Deletes facts files that belong to no unit of this run, such as those of
+    /// units whose features changed or of an older korsai.
+    pub(super) fn prune(&self, facts_dir: &Path) {
+        let Ok(entries) = fs::read_dir(facts_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let is_json = path.extension().is_some_and(|ext| ext == "json");
+            if !is_json || name == "plan.json" || self.files.contains(name) {
+                continue;
+            }
+            if let Err(error) = fs::remove_file(&path) {
+                eprintln!("korsai: failed to remove stale facts `{name}`: {error}");
+            }
+        }
+    }
+}
+
+fn read_facts(units: Vec<Unit>, facts_dir: &Path) -> Facts {
+    let mut facts = Facts {
+        crates: Vec::new(),
+        stale: Vec::new(),
+        files: units.iter().map(|unit| unit.facts_file.clone()).collect(),
+    };
+    for unit in units {
+        match read_unit_facts(&unit, facts_dir) {
+            Some(crate_facts) => facts.crates.push(crate_facts),
+            None => facts.stale.push(unit),
+        }
+    }
+    facts
+}
+
+/// Reads a unit's facts, or `None` when they are missing, unreadable, from
+/// another wire version or about another target: Cargo considered the unit
+/// fresh, but korsai has nothing it can trust for it.
+fn read_unit_facts(unit: &Unit, facts_dir: &Path) -> Option<CrateFacts> {
+    let bytes = fs::read(facts_dir.join(&unit.facts_file)).ok()?;
+    let facts: CrateFacts = serde_json::from_slice(&bytes).ok()?;
+    (facts.wire_version == WIRE_VERSION
+        && facts.package == unit.package
+        && facts.target_src == unit.target_src
+        && facts.is_test_harness == unit.test)
+        .then_some(facts)
+}
+
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).map_or_else(
+        |_| path.to_string_lossy().into_owned(),
+        |p| p.to_string_lossy().replace('\\', "/"),
+    )
+}
+
+/// The target triple of an `E0463 can't find crate for core/std` error, or
+/// an empty string when rustc names none: korsai's sysroot lacks that std.
+fn missing_std(diagnostic: &RustcDiagnostic) -> Option<String> {
+    let code = diagnostic.code.as_ref().map(|c| c.code.as_str());
+    let missing = code == Some("E0463")
+        && ["can't find crate for `core`", "can't find crate for `std`"]
+            .iter()
+            .any(|m| diagnostic.message.contains(m));
+    if !missing {
+        return None;
+    }
+    let triple = diagnostic.children.iter().find_map(|child| {
+        let rest = child.message.strip_prefix("the `")?;
+        let (triple, tail) = rest.split_once('`')?;
+        tail.contains("target may not be installed")
+            .then(|| triple.to_owned())
+    });
+    Some(triple.unwrap_or_default())
+}
+
+/// Cargo's own error output, without status lines (`Compiling`, `Checking`),
+/// warnings and backtrace frames (a crash report file keeps those).
+fn cargo_errors(stderr: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut in_warning = false;
+    for line in stderr.lines() {
+        if line.starts_with("warning:") {
+            in_warning = true;
+            continue;
+        }
+        if !line.starts_with(' ') && !line.is_empty() {
+            in_warning = false;
+        }
+        if in_warning || is_status_line(line) || is_backtrace_frame(line) {
+            continue;
+        }
+        lines.push(line);
+    }
+    lines.join("\n").trim().to_owned()
+}
+
+/// `  12:     0x1091dd7dc - symbol` and its `at file:line` continuation.
+fn is_backtrace_frame(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.len() == line.len() {
+        return false;
+    }
+    trimmed.starts_with("at ")
+        || trimmed.split_once(':').is_some_and(|(index, rest)| {
+            !index.is_empty()
+                && index.chars().all(|c| c.is_ascii_digit())
+                && rest.trim_start().starts_with("0x")
+        })
+}
+
+/// Cargo right-aligns the verb of a status line in 12 columns:
+/// `    Checking app v0.1.0`.
+fn is_status_line(line: &str) -> bool {
+    let Some((head, tail)) = line.split_at_checked(12) else {
+        return false;
+    };
+    let verb = head.trim_start();
+    verb.len() < head.len()
+        && verb.starts_with(|c: char| c.is_ascii_uppercase())
+        && verb.chars().all(|c| c.is_ascii_alphabetic())
+        && tail.starts_with(' ')
+}
+
+/// The package name in a Cargo package id: `registry+https://…#tokio@1.54.2`
+/// or `path+file:///…/app#0.1.0`.
+fn package_name(package_id: &str) -> Option<&str> {
+    let (source, version) = package_id.rsplit_once('#')?;
+    match version.split_once('@') {
+        Some((name, _)) => Some(name),
+        None => source.rsplit('/').next().filter(|name| !name.is_empty()),
+    }
+}
+
+/// A progress line on stderr while Cargo works, only when stderr is a terminal.
+struct Progress {
+    enabled: bool,
+    units: usize,
+    shown: bool,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            enabled: std::io::stderr().is_terminal(),
+            units: 0,
+            shown: false,
+        }
+    }
+
+    fn unit(&mut self, name: &str) {
+        self.units += 1;
+        if !self.enabled {
+            return;
+        }
+        let mut stderr = std::io::stderr().lock();
+        let units = self.units;
+        let written = write!(stderr, "\r\x1b[2Kkorsai: checking {name} ({units} units)")
+            .and_then(|()| stderr.flush());
+        self.shown = written.is_ok();
+        self.enabled = self.shown;
+    }
+
+    fn finish(&mut self) {
+        if self.shown {
+            let mut stderr = std::io::stderr().lock();
+            if write!(stderr, "\r\x1b[2K")
+                .and_then(|()| stderr.flush())
+                .is_err()
+            {
+                self.enabled = false;
+            }
+            self.shown = false;
+        }
+    }
+}
+
+fn toml_string(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}

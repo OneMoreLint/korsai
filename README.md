@@ -67,7 +67,7 @@ cd korsai
 cargo install --path .
 ```
 
-If you move the binary or run on a machine without the build-time sysroot, run `korsai setup` once to install the matching pinned nightly toolchain via `rustup`.
+If you move the binary or run on a machine without the build-time sysroot, run `korsai setup` once to install the matching pinned nightly toolchain via `rustup`. To analyze for a target other than the host, install its standard library once with `korsai setup --target <triple>`.
 
 </details>
 
@@ -99,6 +99,9 @@ korsai check --ignore silent-error
 korsai check . --all-features
 korsai check . -F serde,tokio --target x86_64-unknown-linux-gnu
 
+# Leave workspace packages out of the analysis
+korsai check . --exclude fuzz,xtask
+
 # Machine-readable output (`--json` is an alias for `--format json`)
 korsai check --format json
 korsai check --format sarif > korsai.sarif
@@ -108,7 +111,7 @@ korsai check --write-baseline korsai-baseline.json
 korsai check --baseline korsai-baseline.json
 ```
 
-`korsai` exits with **`0`** when clean, **`1`** when findings are reported, and **`2`** on build or CLI errors — ready for CI and coding-agent verification loops out of the box.
+`korsai` exits with **`0`** when clean, **`1`** when findings are reported, and **`2`** on build or CLI errors — ready for CI and coding-agent verification loops out of the box. The workspace must compile: when it does not, `korsai` prints rustc's errors and exits with `2`. It never modifies the workspace: its build cache and its copy of `Cargo.lock` live in `target/korsai`.
 
 ### 3. Configure with `korsai.toml`
 

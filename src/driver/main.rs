@@ -21,17 +21,26 @@ mod files;
 mod keys;
 mod types;
 
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rustc_driver::{Callbacks, Compilation};
-use rustc_interface::interface::Compiler;
+use rustc_interface::interface::{Compiler, Config};
 use rustc_middle::ty::TyCtxt;
+use rustc_session::Session;
+use rustc_span::Symbol;
 
-use korsai::wire::{TargetInfo, WorkspacePlan};
+use korsai::wire::{TargetInfo, WIRE_VERSION, WorkspacePlan};
+
+const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
+
+/// Environment variables `korsai` sets for every `cargo check`, recorded in each
+/// workspace unit's dep-info so that Cargo re-runs the driver when one changes.
+/// `KORSAI_DRIVER_STAMP` identifies the driver binary (version, size, mtime) and
+/// `KORSAI_PLAN_HASH` the content of the workspace plan; the plan file itself is
+/// rewritten on every run, so tracking it as a file would defeat caching.
+const TRACKED_ENV: [&str; 2] = ["KORSAI_DRIVER_STAMP", "KORSAI_PLAN_HASH"];
 
 struct DefaultCallbacks;
 
@@ -41,15 +50,38 @@ struct ExtractCallbacks {
     plan: WorkspacePlan,
     target: TargetInfo,
     is_test_harness: bool,
+    facts_file: String,
 }
 
 impl Callbacks for ExtractCallbacks {
+    fn config(&mut self, config: &mut Config) {
+        config.track_state = Some(Box::new(track_driver));
+    }
+
     fn after_analysis(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
-        let facts = extract::extract(tcx, &self.plan, &self.target, self.is_test_harness);
-        if let Err(error) = write_facts(&self.plan.facts_dir, &self.target, self.is_test_harness, &facts) {
-            eprintln!("korsai-driver: {error}");
+        let mut facts = extract::extract(tcx, &self.plan, &self.target, self.is_test_harness);
+        facts.wire_version = WIRE_VERSION;
+        if let Err(error) = write_facts(&self.plan.facts_dir, &self.facts_file, &facts) {
+            // Failing the unit keeps Cargo from recording it as fresh, so the
+            // next run extracts it again instead of trusting a missing file.
+            tcx.dcx().fatal(format!("korsai-driver: {error}"));
         }
         Compilation::Continue
+    }
+}
+
+/// Makes the driver part of Cargo's freshness check for this unit, the way
+/// `clippy-driver` tracks its own executable and `clippy.toml`.
+fn track_driver(sess: &Session) {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe) = exe.to_str()
+    {
+        sess.file_depinfo.lock().insert(Symbol::intern(exe));
+    }
+    let mut env_depinfo = sess.env_depinfo.lock();
+    for name in TRACKED_ENV {
+        let value = std::env::var(name).ok();
+        env_depinfo.insert((Symbol::intern(name), value.as_deref().map(Symbol::intern)));
     }
 }
 
@@ -70,11 +102,29 @@ fn main() -> ExitCode {
         rustc_args.push(sysroot);
     }
 
-    let plan_and_target = load_context(&rustc_args);
+    let plan_and_target = match load_context(&rustc_args) {
+        Ok(context) => context,
+        Err(error) => {
+            eprintln!("korsai-driver: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !is_probe(&rustc_args)
+        && std::env::var_os("KORSAI_PLAN").is_some()
+        && !has_cap_lints_arg(&rustc_args)
+    {
+        // `#![deny(warnings)]`, `-D warnings` or a lint new in korsai's nightly
+        // must not stop the analysis of code that compiles with the user's rustc.
+        // Cargo already caps the lints of registry dependencies; this covers
+        // workspace members, also excluded ones, and other path dependencies.
+        rustc_args.push("--cap-lints=warn".to_owned());
+    }
 
+    rustc_driver::install_ice_hook(BUG_REPORT_URL, |_| ());
     rustc_driver::catch_with_exit_code(|| {
         if let Some((plan, target, is_test_harness)) = plan_and_target {
             let mut callbacks = ExtractCallbacks {
+                facts_file: facts_file_name(&rustc_args, &target),
                 plan,
                 target,
                 is_test_harness,
@@ -87,21 +137,31 @@ fn main() -> ExitCode {
     })
 }
 
-fn load_context(args: &[String]) -> Option<(WorkspacePlan, TargetInfo, bool)> {
+fn load_context(args: &[String]) -> Result<Option<(WorkspacePlan, TargetInfo, bool)>, String> {
     // Skip Cargo probe calls (`rustc -vV`, `--print ...`, `--crate-name ___`).
     if is_probe(args) {
-        return None;
+        return Ok(None);
     }
-    let plan_path = std::env::var_os("KORSAI_PLAN")?;
-    let bytes = fs::read(&plan_path).ok()?;
-    let plan: WorkspacePlan = serde_json::from_slice(&bytes).ok()?;
+    let Some(plan_path) = std::env::var_os("KORSAI_PLAN") else {
+        return Ok(None);
+    };
+    let bytes = fs::read(&plan_path).map_err(|e| {
+        format!("failed to read workspace plan `{}`: {e}", Path::new(&plan_path).display())
+    })?;
+    let plan: WorkspacePlan = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("failed to parse workspace plan: {e}"))?;
 
     let is_test_harness = args.iter().any(|arg| arg == "--test");
     let crate_name = flag_value(args, "--crate-name");
-    let source_path = find_source_arg(args)?;
-    let canonical_src = fs::canonicalize(&source_path)
+    let Some(source_path) = find_source_arg(args) else {
+        return Ok(None);
+    };
+    let Some(canonical_src) = fs::canonicalize(&source_path)
         .ok()
-        .and_then(|p| p.to_str().map(str::to_owned))?;
+        .and_then(|p| p.to_str().map(str::to_owned))
+    else {
+        return Ok(None);
+    };
 
     let target = plan
         .targets
@@ -110,10 +170,15 @@ fn load_context(args: &[String]) -> Option<(WorkspacePlan, TargetInfo, bool)> {
             t.src_path == canonical_src
                 && crate_name.as_deref().is_none_or(|name| name == t.crate_name)
         })
-        .or_else(|| plan.targets.iter().find(|t| t.src_path == canonical_src))?
-        .clone();
+        .or_else(|| plan.targets.iter().find(|t| t.src_path == canonical_src))
+        .cloned();
 
-    Some((plan, target, is_test_harness))
+    Ok(target.map(|target| (plan, target, is_test_harness)))
+}
+
+fn has_cap_lints_arg(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg == "--cap-lints" || arg.starts_with("--cap-lints="))
 }
 
 fn has_sysroot_arg(args: &[String]) -> bool {
@@ -157,24 +222,46 @@ fn find_source_arg(args: &[String]) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn facts_file_name(args: &[String], target: &TargetInfo) -> String {
+    let out_dir = flag_value(args, "--out-dir").unwrap_or_default();
+    let extra = codegen_option(args, "extra-filename").unwrap_or_default();
+    korsai::wire::facts_file_name(
+        &target.crate_name,
+        Path::new(&out_dir),
+        extra.trim_start_matches('-'),
+    )
+}
+
+fn codegen_option(args: &[String], key: &str) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let option = if arg == "-C" || arg == "--codegen" {
+            iter.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("-C")
+                .or_else(|| arg.strip_prefix("--codegen="))
+        };
+        if let Some((name, value)) = option.and_then(|o| o.split_once('='))
+            && name == key
+        {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
 fn write_facts(
     facts_dir: &str,
-    target: &TargetInfo,
-    is_test_harness: bool,
+    facts_file: &str,
     facts: &korsai::wire::CrateFacts,
 ) -> Result<(), String> {
-    let mut hasher = DefaultHasher::new();
-    target.package.hash(&mut hasher);
-    target.src_path.hash(&mut hasher);
-    target.crate_name.hash(&mut hasher);
-    is_test_harness.hash(&mut hasher);
-    let hash = hasher.finish();
-    let filename = format!("{}-{hash:016x}.json", target.crate_name);
-    let path = Path::new(facts_dir).join(filename);
-    let tmp = Path::new(facts_dir).join(format!(".{hash:016x}-{}.tmp", std::process::id()));
+    let path = Path::new(facts_dir).join(facts_file);
+    let tmp = Path::new(facts_dir).join(format!(".{facts_file}-{}.tmp", std::process::id()));
     let bytes = serde_json::to_vec(facts)
         .map_err(|e| format!("failed to serialize facts: {e}"))?;
     fs::write(&tmp, bytes).map_err(|e| format!("failed to write `{}`: {e}", tmp.display()))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("failed to rename facts file: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| {
+        format!("failed to rename `{}` to `{}`: {e}", tmp.display(), path.display())
+    })?;
     Ok(())
 }

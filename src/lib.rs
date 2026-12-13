@@ -53,12 +53,13 @@ pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
 /// Returns an error when korsai.toml or the baseline is invalid, the baseline
 /// cannot be written, or Cargo or `korsai-driver` cannot analyze the workspace.
 pub fn check(configuration: &Configuration) -> Result<Report, Error> {
-    let settings = settings::Settings::load(configuration)?;
+    let located = facts::locate(configuration)?;
+    let settings = settings::Settings::load(configuration, located.workspace_root())?;
     let mut known = match &configuration.baseline {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
     };
-    let program = facts::analyze(configuration)?;
+    let program = facts::analyze(located, configuration)?;
     let mut diagnostics = lints::check(&program);
     diagnostics.retain(|diagnostic| {
         settings.selected().contains(&diagnostic.lint)
@@ -90,13 +91,15 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
 }
 
 /// Ensures the pinned nightly `rustc-dev` toolchain is installed via `rustup`
-/// when running outside a standalone bundle.
+/// when running outside a standalone bundle, plus the standard library for
+/// `configuration.target` when one is given.
 ///
 /// # Errors
 ///
-/// Returns an error if `rustup` is unavailable or fails to install the toolchain.
-pub fn setup() -> Result<(), Error> {
-    facts::setup()
+/// Returns an error if `rustup` is unavailable or fails to install the toolchain,
+/// or the target's standard library cannot be installed.
+pub fn setup(configuration: &Configuration) -> Result<(), Error> {
+    facts::setup(configuration.target.as_deref())
 }
 
 #[must_use]
