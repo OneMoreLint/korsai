@@ -205,7 +205,7 @@ All 12 rules were tuned and validated across **12 real-world Rust repositories**
 
 Rules come in two profiles:
 
-- **`slop`** (default): `silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`, `error-source-erasure`. Precise checks for the mistakes coding agents make.
+- **`slop`** (default): `silent-error`, `stringly-error`, `blocking-in-async`, `unwired-code`, `single-impl-trait`, `time-in-test`, `error-source-erasure`, `detached-fallible-task`, `fake-implementation`. Precise checks for the mistakes coding agents make.
 - **`architecture`** (opt-in with `--profile architecture` or `--profile all`): `tangle`, `module-cycle`, `shallow-module`, `field-leak`, `wide-directory`, `long-file`, `log-and-swallow`. Design opinions that also fire on idiomatic code: on five gold-standard crates (`bstr`, `serde_json`, `regex-automata`, `clap_builder`, `jiff`) they reported 44 findings on deliberate designs, such as a 139-item tangle across 41 modules in `jiff` and `serde_json`'s `Value` ↔ `Map` ↔ `de`/`ser` cycle. The `slop` profile reports 22 findings on the same crates.
 
 | Category | Rule (profile) | What it catches |
@@ -224,6 +224,8 @@ Rules come in two profiles:
 | **Layout** | [`wide-directory`](docs/rules/wide-directory.md) (architecture) | Directories with more than 15 source files/subdirectories (excluding pure test/bench files, `src/bin/`, and directories like `crates/` whose members are different workspace packages). |
 | | [`long-file`](docs/rules/long-file.md) (architecture) | Non-generated production files exceeding 2,000 non-doc, non-test lines. |
 | **Tests** | [`time-in-test`](docs/rules/time-in-test.md) (slop) | Tests that sleep on the real clock, or assert on an elapsed-time measurement (`assert!(start.elapsed() < ..)`), without a fake/paused clock (`tokio::time::pause` / `start_paused = true`). |
+| **Async safety** | [`detached-fallible-task`](docs/rules/detached-fallible-task.md) (slop) | Tasks and threads spawned with `tokio::spawn`, `spawn_blocking`, `spawn_local`, `std::thread::spawn`, `thread::Builder::spawn`, `async_std::task::spawn` or `.detach()` whose output is a `Result` (judged from the `JoinHandle<T>` type) while the handle is dropped by `;`, `let _ =`, an unused `_handle` or `drop(..)`, so the task's error is never seen. |
+| **Dead & hollow layers** | [`fake-implementation`](docs/rules/fake-implementation.md) (slop) | Functions production reaches whose whole body is a constant success value (`Ok(())`, `Ok(vec![])`, `Ok(Default::default())`, `Ok(None)`, `Default::default()`, `true`, `0`, ...) while they ignore their parameters, under a comment that calls it a placeholder ("in a real implementation", "for now", "simulated", `TODO`, ...), which the finding quotes. Types and traits named as no-ops or test doubles (`Noop*`, `Mock*`, `Fake*`, ...), trait defaults and `#[cfg]` platform fallbacks are exempt. |
 
 <details>
 <summary><strong>When rules stay silent (built-in noise guards)</strong></summary>

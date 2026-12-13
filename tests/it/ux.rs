@@ -247,7 +247,7 @@ fn json_and_sarif_carry_rule_metadata() {
     let run = &sarif["runs"][0];
     assert_eq!(run["tool"]["driver"]["name"], "korsai");
     let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), 14);
+    assert_eq!(rules.len(), 16);
     assert!(rules.iter().all(|rule| rule["helpUri"] == format!("https://github.com/OneMoreLint/korsai/blob/main/docs/rules/{}.md", rule["id"].as_str().unwrap())));
     let results = run["results"].as_array().unwrap();
     assert_eq!(results.len(), 4);

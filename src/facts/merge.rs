@@ -4,12 +4,13 @@ use super::program::{
     BlockingCall, ClockUse, CrateAllow, FieldFacts, File, FileId, Gate, Item, ItemId, ItemKind,
     Program, Reference, Shape, SwallowedError, TraitImpl, TraitInfo, Wrapper,
 };
-use super::program::{LogSwallow, SourceErasure};
+use super::program::{DetachedTask, LogSwallow, SourceErasure, StubFn};
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
     CanonicalKey, CrateFacts, RawAccessor, RawForwarder, RawItem, Role, WireAccess,
     WireFieldFacts, WireItemKind, WireShape, intern_clock_call,
 };
+use crate::wire::TargetKind;
 
 type RefDedupKey = (
     FileId,
@@ -206,6 +207,14 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
     for raw in &mut krate.source_erasures {
         path(&mut raw.module);
         raw.holder.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.detached_tasks {
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.stub_fns {
+        path(&mut raw.module);
+        key(&mut raw.item);
     }
 }
 
@@ -636,6 +645,7 @@ fn merge_anti_slop_facts(
     merge_errors_and_blocking(crates, file_ids, key_to_id, program);
     merge_traits(crates, file_ids, key_to_id, program);
     merge_swallows(crates, file_ids, key_to_id, program);
+    merge_tasks_and_stubs(crates, file_ids, key_to_id, program);
 }
 
 fn merge_errors_and_blocking(
@@ -1055,6 +1065,73 @@ fn merge_swallows(
                     holds: raw.holds.clone(),
                 });
             }
+        }
+    }
+}
+
+/// Detached tasks and stub functions of production targets (not tests, benches or examples).
+fn merge_tasks_and_stubs(
+    crates: &[CrateFacts],
+    file_ids: &HashMap<String, FileId>,
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    let mut seen_tasks: HashSet<(FileId, u32, u32)> = HashSet::new();
+    let mut seen_stubs: HashSet<ItemId> = HashSet::new();
+    for krate in crates {
+        if krate.role.unwrap_or(Role::Normal) != Role::Normal
+            || krate.is_test_harness
+            || krate.target_kind == TargetKind::Example
+        {
+            continue;
+        }
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        for raw in &krate.detached_tasks {
+            let Some(&file) = file_ids.get(&raw.file) else {
+                continue;
+            };
+            let module = ensure_module(&mut program.tree, package, &raw.module);
+            let holder = raw
+                .holder
+                .as_ref()
+                .and_then(|key| key_to_id.get(key).copied());
+            let is_test = program.tree.is_test(module)
+                || holder.is_some_and(|h| program.item(h).is_test());
+            if !is_test && seen_tasks.insert((file, raw.line, raw.column)) {
+                program.detached_tasks.push(DetachedTask {
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                    holder,
+                    spawner: raw.spawner.clone(),
+                    output: raw.output.clone(),
+                    dropped: raw.dropped.clone(),
+                    runs: raw.runs.clone(),
+                    option_failure: raw.option_failure,
+                });
+            }
+        }
+        for raw in &krate.stub_fns {
+            let (Some(&file), Some(&item)) = (file_ids.get(&raw.file), key_to_id.get(&raw.item))
+            else {
+                continue;
+            };
+            let module = ensure_module(&mut program.tree, package, &raw.module);
+            if program.tree.is_test(module) || program.item(item).is_test() || !seen_stubs.insert(item) {
+                continue;
+            }
+            program.stub_fns.push(StubFn {
+                file,
+                line: raw.line,
+                column: raw.column,
+                item,
+                returns: raw.returns.clone(),
+                unused: raw.unused.clone(),
+                marker: raw.marker.clone(),
+                trait_impl: raw.trait_impl,
+            });
         }
     }
 }

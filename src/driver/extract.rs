@@ -59,5 +59,9 @@ pub fn extract(
     walker.walk_crate();
     walker.finish(&mut facts);
     super::swallow::extract(tcx, &keys, ws_root, &mut facts);
+    if target.role == Role::Normal && !is_test_harness {
+        facts.detached_tasks = super::tasks::collect(tcx, &keys, ws_root);
+        facts.stub_fns = super::stubs::collect(tcx, &keys, ws_root);
+    }
     facts
 }

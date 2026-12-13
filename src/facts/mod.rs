@@ -13,6 +13,7 @@ pub use program::{
     SwallowedError, Wrapper,
 };
 pub use program::{LogSwallow, SourceErasure};
+pub use program::{DetachedTask, StubFn};
 pub use tree::{NodeId, NodeKind, Tree};
 
 pub use load::Located;

@@ -26,6 +26,8 @@ mod paths;
 mod types;
 mod walk;
 mod swallow;
+mod tasks;
+mod stubs;
 
 use std::fs;
 use std::path::{Path, PathBuf};

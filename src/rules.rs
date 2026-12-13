@@ -118,6 +118,12 @@ rules! {
     ErrorSourceErasure => "error-source-erasure", Slop,
         "Errors converted to text (`to_string()`, `format!`, `anyhow!(\"{e}\")`) where the target error type could keep them as its source.",
         "keep the error as the source: `.context(..)` / `.with_context(..)` with anyhow, a `#[source]` / `#[from]` field, or pass it on (`std::io::Error::other(e)`)";
+    DetachedFallibleTask => "detached-fallible-task", Slop,
+        "Spawned tasks and threads whose `Result` output is lost because their handle is dropped.",
+        "keep the handle and `.await` or `.join()` it (or hold it in a `JoinSet`), or handle the error inside the task so its output is `()`";
+    FakeImplementation => "fake-implementation", Slop,
+        "Reachable functions whose body is a placeholder: a constant success value that ignores the parameters, under an \"in a real implementation\" / \"for now\" / TODO comment.",
+        "implement the function, or make the placeholder loud (`todo!()`, an error) until it is; a deliberate no-op says so in a comment or its name";
 }
 
 impl Lint {
