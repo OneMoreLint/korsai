@@ -139,8 +139,8 @@ fn diagnostic(
     others: &[String],
 ) -> Diagnostic {
     let tree = &program.tree;
-    let mut sites: BTreeMap<Location, String> = BTreeMap::new();
-    let mut places: BTreeMap<NodeId, BTreeSet<Location>> = BTreeMap::new();
+    let mut sites: BTreeMap<(String, u32), (u32, String)> = BTreeMap::new();
+    let mut places: BTreeMap<NodeId, BTreeSet<(String, u32)>> = BTreeMap::new();
     for usage in uses {
         let Some(reference) = program.references.get(usage.reference) else {
             continue;
@@ -155,12 +155,12 @@ fn diagnostic(
         let through = usage.through.map_or(String::new(), |wrapper| {
             format!(", through `{}`", program.item(wrapper).name)
         });
-        let at = Location {
-            file: program.file(reference.file).path.clone(),
-            line: reference.line,
-        };
-        places.entry(reference.from).or_default().insert(at.clone());
-        sites.entry(at).or_insert(format!("`{from}`{through}"));
+        // One place per line: the first reference on it gives the column.
+        let line = (program.file(reference.file).path.clone(), reference.line);
+        places.entry(reference.from).or_default().insert(line.clone());
+        sites
+            .entry(line)
+            .or_insert((reference.column, format!("`{from}`{through}")));
     }
     let home = tree.display(graph.thing(thing).home);
     let type_name = &program.item(owner_type).name;
@@ -168,7 +168,14 @@ fn diagnostic(
     let mut notes: Vec<String> = sites
         .iter()
         .take(HELD_IN_MIND)
-        .map(|(at, user)| format!("{}: {user}", clickable(at)))
+        .map(|((file, line), (column, user))| {
+            let at = Location {
+                file: file.clone(),
+                line: *line,
+                column: *column,
+            };
+            format!("{}: {user}", clickable(&at))
+        })
         .collect();
     if sites.len() > HELD_IN_MIND {
         notes.push(format!("and {}", counted(sites.len() - HELD_IN_MIND, "more place")));
@@ -182,7 +189,11 @@ fn diagnostic(
             counted(sites.len(), "place"),
             counted(places.len(), "module")
         ),
-        location: sites.keys().next().cloned(),
+        location: sites.iter().next().map(|((file, line), (column, _))| Location {
+            file: file.clone(),
+            line: *line,
+            column: *column,
+        }),
         notes,
     }
 }

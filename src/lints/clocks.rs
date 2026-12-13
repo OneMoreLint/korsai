@@ -24,10 +24,11 @@ fn report(program: &Program, file: FileId, holder: Option<ItemId>, mut uses: Vec
         }
         None => path.clone(),
     };
-    uses.sort_by_key(|clock| (clock.line, clock.call));
+    uses.sort_by_key(|clock| (clock.line, clock.column, clock.call));
     let site = |clock: &ClockUse| Location {
         file: path.clone(),
         line: clock.line,
+        column: clock.column,
     };
     let mut notes: Vec<String> = uses
         .iter()

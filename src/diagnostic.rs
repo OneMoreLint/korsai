@@ -4,6 +4,16 @@ pub use crate::rules::Lint;
 pub struct Location {
     pub file: String,
     pub line: u32,
+    /// 1-based character column.
+    pub column: u32,
+}
+
+impl Location {
+    /// The first column of `line`, for findings about a whole file.
+    #[must_use]
+    pub fn start_of(file: String, line: u32) -> Location {
+        Location { file, line, column: 1 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

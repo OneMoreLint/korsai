@@ -10,15 +10,19 @@ pub const HELD_IN_MIND: usize = 7;
 pub struct Tie {
     items: BTreeSet<ItemId>,
     holders: BTreeSet<ItemId>,
-    sites: BTreeSet<(String, u32)>,
-    written: BTreeMap<NodeId, (String, u32)>,
+    sites: BTreeSet<(String, u32, u32)>,
+    written: BTreeMap<NodeId, (String, u32, u32)>,
 }
 
 impl Tie {
     pub fn add(&mut self, program: &Program, item: ItemId, reference: &Reference, module: NodeId) {
         self.items.insert(item);
         self.holders.extend(reference.holder);
-        let site = (program.file(reference.file).path.clone(), reference.line);
+        let site = (
+            program.file(reference.file).path.clone(),
+            reference.line,
+            reference.column,
+        );
         let first = self.written.entry(module).or_insert_with(|| site.clone());
         if site < *first {
             first.clone_from(&site);
@@ -31,22 +35,23 @@ impl Tie {
     }
 
     fn site(&self) -> Option<Location> {
-        self.sites.first().map(|(file, line)| Location {
+        self.sites.first().map(|(file, line, column)| Location {
             file: file.clone(),
             line: *line,
+            column: *column,
         })
     }
 
     fn note(&self, program: &Program, verb: &str, (from, to): &(String, String)) -> String {
         let site = self.site();
-        let firsts: BTreeSet<&(String, u32)> = self.written.values().collect();
+        let firsts: BTreeSet<&(String, u32, u32)> = self.written.values().collect();
         let elsewhere: Vec<String> = firsts
             .into_iter()
-            .filter(|(file, line)| {
+            .filter(|(file, line, _)| {
                 site.as_ref()
                     .is_none_or(|site| (file, *line) != (&site.file, site.line))
             })
-            .map(|(file, line)| format!("{file}:{line}:1"))
+            .map(|(file, line, column)| format!("{file}:{line}:{column}"))
             .collect();
         let also = if elsewhere.is_empty() {
             String::new()
@@ -124,7 +129,7 @@ fn shortest_circle<T>(ties: &[((String, String), T)]) -> Vec<usize> {
 }
 
 pub fn clickable(location: &Location) -> String {
-    format!("{}:{}:1", location.file, location.line)
+    format!("{}:{}:{}", location.file, location.line, location.column)
 }
 
 pub fn full_name(program: &Program, graph: &Graph, thing: ThingId) -> String {
@@ -175,8 +180,5 @@ pub fn module_location(program: &Program, module: NodeId) -> Option<Location> {
             };
             (rank, path)
         })
-        .map(|file| Location {
-            file: file.path.clone(),
-            line: 1,
-        })
+        .map(|file| Location::start_of(file.path.clone(), 1))
 }

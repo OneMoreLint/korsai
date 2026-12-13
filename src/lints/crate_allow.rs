@@ -52,6 +52,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             location: attr.file.clone().map(|file| Location {
                 file,
                 line: attr.line,
+                column: attr.column,
             }),
             notes,
         });

@@ -345,6 +345,7 @@ fn merge_items(
                 parent: None,
                 file,
                 line: item.line,
+                column: column(item.column),
                 trait_impl: item.trait_impl,
                 takes_self: item.takes_self,
                 exported: item.exported,
@@ -384,10 +385,16 @@ fn merge_items(
     key_to_id
 }
 
+/// A fact's 1-based column; facts written before columns have 0 and point at the line.
+fn column(raw: u32) -> u32 {
+    raw.max(1)
+}
+
 fn crate_allow(item: &RawItem) -> Option<CrateAllow> {
     item.crate_allow.as_ref().map(|raw| CrateAllow {
         file: raw.file.clone(),
         line: raw.line,
+        column: column(raw.column),
         lint: raw.lint.clone(),
     })
 }
@@ -506,6 +513,7 @@ fn merge_references_and_clocks<'a>(
             let reference = Reference {
                 file: file_id,
                 line: raw.line,
+                column: column(raw.column),
                 from,
                 holder,
                 item: item_id,
@@ -567,6 +575,7 @@ fn merge_crate_clocks(
             program.clock_uses.push(ClockUse {
                 file: file_id,
                 line: clock.line,
+                column: column(clock.column),
                 holder,
                 call,
             });
@@ -652,6 +661,7 @@ fn merge_errors_and_blocking(
                 program.swallowed_errors.push(SwallowedError {
                     file: file_id,
                     line: raw.line,
+                    column: column(raw.column),
                     holder,
                     kind: raw.kind.clone(),
                 });
@@ -675,6 +685,7 @@ fn merge_errors_and_blocking(
                 program.blocking_calls.push(BlockingCall {
                     file: file_id,
                     line: raw.line,
+                    column: column(raw.column),
                     holder,
                     call: raw.call.clone(),
                     in_async: raw.in_async,
@@ -724,6 +735,7 @@ fn merge_traits(
                 item,
                 file,
                 line: raw.line,
+                column: column(raw.column),
                 exported: raw.exported,
                 has_members: raw.has_members,
                 is_supertrait: raw.is_supertrait,

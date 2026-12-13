@@ -10,19 +10,21 @@ use crate::rules::{RULES, Rule, SEVERITY};
 /// Version of the JSON output's shape; bumped when a field changes meaning or goes away.
 const JSON_VERSION: u32 = 1;
 
-/// Findings grouped by file and sorted by line; findings without a location come last.
+/// Findings grouped by file and sorted by line and column; findings without a location come
+/// last.
 pub fn text(report: &Report) -> String {
     let mut diagnostics: Vec<&Diagnostic> = report.diagnostics.iter().collect();
     diagnostics.sort_by(|a, b| {
-        let place = |d: &Diagnostic| d.location.as_ref().map(|l| (l.file.clone(), l.line));
-        (place(a).is_none(), place(a), a.lint, &a.key).cmp(&(place(b).is_none(), place(b), b.lint, &b.key))
+        let place = |d: &Diagnostic| d.location.as_ref().map(|l| (l.file.clone(), l.line, l.column));
+        (place(a).is_none(), place(a), a.lint, &a.key, &a.message)
+            .cmp(&(place(b).is_none(), place(b), b.lint, &b.key, &b.message))
     });
     let mut out = String::new();
     for diagnostic in diagnostics {
         let rule = diagnostic.lint.rule();
         let _ = writeln!(out, "{}[{}]: {}", SEVERITY, rule.name, diagnostic.message);
         if let Some(location) = &diagnostic.location {
-            let _ = writeln!(out, "  --> {}:{}:1", location.file, location.line);
+            let _ = writeln!(out, "  --> {}:{}:{}", location.file, location.line, location.column);
         }
         for note in &diagnostic.notes {
             let _ = writeln!(out, "  = note: {note}");
@@ -83,7 +85,7 @@ pub fn json(report: &Report) -> String {
                 "location": diagnostic.location.as_ref().map(|location| json!({
                     "file": location.file,
                     "line": location.line,
-                    "column": null,
+                    "column": location.column,
                 })),
                 "notes": diagnostic.notes,
                 "help": rule.help,
@@ -126,10 +128,12 @@ pub fn sarif(report: &Report) -> String {
         .iter()
         .map(|diagnostic| {
             let rule = diagnostic.lint.rule();
-            let (file, line) = diagnostic
+            let (file, line, column) = diagnostic
                 .location
                 .as_ref()
-                .map_or(("Cargo.toml", 1), |location| (location.file.as_str(), location.line));
+                .map_or(("Cargo.toml", 1, 1), |location| {
+                    (location.file.as_str(), location.line, location.column)
+                });
             let mut text = diagnostic.message.clone();
             for note in &diagnostic.notes {
                 let _ = write!(text, "\nnote: {note}");
@@ -142,7 +146,7 @@ pub fn sarif(report: &Report) -> String {
                 "locations": [{
                     "physicalLocation": {
                         "artifactLocation": { "uri": file, "uriBaseId": "%SRCROOT%" },
-                        "region": { "startLine": line },
+                        "region": { "startLine": line, "startColumn": column },
                     },
                 }],
                 "partialFingerprints": { "korsai/v1": fingerprint(diagnostic) },

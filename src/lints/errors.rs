@@ -45,10 +45,11 @@ fn report_silent(
         Some(id) => item_display(program, id),
         None => path.clone(),
     };
-    sites.sort_by(|a, b| (a.line, &a.kind).cmp(&(b.line, &b.kind)));
+    sites.sort_by(|a, b| (a.line, a.column, &a.kind).cmp(&(b.line, b.column, &b.kind)));
     let site_loc = |entry: &SwallowedError| Location {
         file: path.clone(),
         line: entry.line,
+        column: entry.column,
     };
     let mut notes: Vec<String> = sites
         .iter()
@@ -98,6 +99,7 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
         let location = item.file.map(|f| Location {
             file: program.file(f).path.clone(),
             line: item.line,
+            column: item.column,
         });
         diagnostics.push(Diagnostic {
             lint: Lint::StringlyError,
