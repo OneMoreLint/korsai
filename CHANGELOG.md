@@ -8,6 +8,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
+- `single-impl-trait` option `self_scope`: `"trait-crate"` (the default, the behaviour so far) exempts a trait implemented for a type of another crate as an extension trait; `"workspace"` counts an implementation for a type of any workspace crate, so only a type outside the workspace exempts the trait.
 - `dependency-for-one-item` (`architecture`): a normal dependency on another workspace crate of which production code uses one item. A `use` through the dependency and a re-export of its items count as uses; a glob re-export exempts the dependency.
 - `test-only-api` (`slop`): a library item gated by a feature that only `[dev-dependencies]` entries switch on, or a `#[cfg(test)]` item that is not private and that tests of another module use. `unwired-code` no longer reports an item that is not private and that such a feature gates.
 - `pub-without-workspace-user` (`architecture`): a `pub` function, type or constant of a library with `publish = false` that no other workspace crate and no binary, test or example target of its package uses. The fix is `pub(crate)`.

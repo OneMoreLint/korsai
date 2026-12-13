@@ -2531,3 +2531,22 @@ fn dependency_for_one_item() {
         ),
     ]);
 }
+
+#[test]
+fn single_impl_trait_self_scope() {
+    check(&[
+        case(
+            "single_impl_trait_scope",
+            None,
+            &["single-impl-trait app::Summary"],
+        ),
+        case(
+            "single_impl_trait_scope",
+            Some("workspace"),
+            &[
+                "single-impl-trait app::Render",
+                "single-impl-trait app::Summary",
+            ],
+        ),
+    ]);
+}

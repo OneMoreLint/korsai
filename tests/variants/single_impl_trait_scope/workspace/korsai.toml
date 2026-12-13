@@ -1,0 +1,2 @@
+[rules.single-impl-trait]
+self_scope = "workspace"

@@ -832,6 +832,7 @@ fn merge_traits(
                 trait_item,
                 impl_item: key_to_id.get(&raw.impl_key).copied(),
                 self_in_trait_crate: raw.self_in_trait_crate,
+                self_key: raw.self_key.clone(),
                 is_blanket: raw.is_blanket,
                 test,
             });

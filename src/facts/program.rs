@@ -190,6 +190,8 @@ pub struct TraitImpl {
     /// The `impl` item itself, when its block was recorded.
     pub impl_item: Option<ItemId>,
     pub self_in_trait_crate: bool,
+    /// The `Self` type, when it is a type of the workspace.
+    pub self_key: Option<CanonicalKey>,
     pub is_blanket: bool,
     pub test: bool,
 }

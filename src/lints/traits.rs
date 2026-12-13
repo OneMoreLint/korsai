@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::report::{counted, item_display, legit};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{ItemId, Program};
-use crate::settings::SingleImplTraitOptions;
+use crate::settings::{SelfScope, SingleImplTraitOptions};
 
 #[derive(Clone, Copy, Default)]
 struct ImplStats {
@@ -16,10 +16,14 @@ struct ImplStats {
 pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnostic> {
     let mut stats: HashMap<ItemId, ImplStats> = HashMap::new();
     for imp in &program.trait_impls {
+        let foreign = match options.self_scope {
+            SelfScope::TraitCrate => !imp.self_in_trait_crate,
+            SelfScope::Workspace => imp.self_key.is_none(),
+        };
         let entry = stats.entry(imp.trait_item).or_default();
         if imp.is_blanket {
             entry.has_blanket = true;
-        } else if !imp.self_in_trait_crate {
+        } else if foreign {
             entry.has_foreign = true;
         }
         if imp.test {

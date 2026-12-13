@@ -60,6 +60,12 @@ code to read, dynamic dispatch or generics for nothing. Agents add
 # only production implementations count, so a trait with one production
 # implementation and a test double is reported too.
 count_test_impls = true
+# Where a `Self` type must be defined for its implementation to count.
+# "trait-crate" (the default): only types of the trait's own crate count, so a
+# trait for a type of another crate is an extension trait and is exempt.
+# "workspace": types of any workspace crate count, and only an implementation
+# for a type outside the workspace exempts the trait as an extension trait.
+self_scope = "trait-crate"
 ```
 
 ## When the finding is wrong

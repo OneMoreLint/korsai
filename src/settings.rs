@@ -65,14 +65,29 @@ pub struct ShimReexportOptions {
 pub struct SingleImplTraitOptions {
     /// A test double counts as a second implementation that justifies the trait.
     pub count_test_impls: bool,
+    /// Where a `Self` type must be defined for its implementation to count.
+    pub self_scope: SelfScope,
 }
 
 impl Default for SingleImplTraitOptions {
     fn default() -> Self {
         SingleImplTraitOptions {
             count_test_impls: true,
+            self_scope: SelfScope::default(),
         }
     }
+}
+
+/// The types whose implementations of a trait the rule counts; an implementation for any
+/// other type exempts the trait as an extension trait.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SelfScope {
+    /// Types of the crate that defines the trait.
+    #[default]
+    TraitCrate,
+    /// Types of any workspace crate.
+    Workspace,
 }
 
 /// The keys of a `[rules.<name>]` table for a rule without options.
