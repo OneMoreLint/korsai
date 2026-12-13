@@ -5,8 +5,8 @@ use rustc_span::Span;
 
 use korsai::wire::{CrateFacts, RawSwallowedError};
 
-use super::errors;
-use super::walk::{Collector, Cx};
+use crate::errors;
+use crate::walk::{Collector, Cx};
 
 #[derive(Default)]
 pub struct SwallowedErrors {
@@ -22,7 +22,7 @@ impl SwallowedErrors {
     }
 
     fn record(&mut self, cx: &mut Cx<'_, '_>, span: Span, kind: &'static str) {
-        let Some(site) = cx.sites.position(span, cx.scope) else {
+        let Some(site) = cx.position(span) else {
             return;
         };
         self.swallowed.push(RawSwallowedError {

@@ -10,9 +10,9 @@ use rustc_span::{ExpnKind, MacroKind, Symbol};
 
 use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo};
 
-use super::files::{file_stats, relative_path, span_file_path, span_line_count};
-use super::keys::KeyBuilder;
-use super::types;
+use crate::files::{file_stats, relative_path, span_file_path, span_line_count};
+use crate::keys::KeyBuilder;
+use crate::types;
 
 /// What the walk needs to know about the whole crate before it visits the first item: which
 /// items the test harness generated, which functions are tests, which traits are supertraits,

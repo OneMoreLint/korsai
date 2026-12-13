@@ -4,10 +4,7 @@ use rustc_hir::{self as hir, Expr, ExprKind};
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 
-use korsai::wire::{CrateFacts, RawBlockingCall};
-
 use super::paths;
-use super::walk::{Call, Collector, Cx};
 
 const BLOCKING_TABLE: &[&str] = &[
     "std::thread::sleep",
@@ -253,47 +250,5 @@ impl<'tcx> Visitor<'tcx> for AsyncBlockFinder<'tcx> {
             return;
         }
         intravisit::walk_expr(self, expr);
-    }
-}
-
-/// Calls that block the thread, outside test code and off-executor offloads.
-#[derive(Default)]
-pub struct BlockingCalls {
-    calls: Vec<RawBlockingCall>,
-}
-
-impl<'tcx> Collector<'tcx> for BlockingCalls {
-    fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
-        let scope = cx.scope;
-        if scope.test
-            || scope.in_offload
-            || cx.sites.written_by_another_package(call.span)
-            || cx.keys.is_workspace_def(call.def_id)
-        {
-            return;
-        }
-        let Some(name) = blocking_call(cx.tcx, call.def_id)
-            .map(str::to_owned)
-            .or_else(|| call.receiver.and_then(|ty| blocking_file_io(cx.tcx, call.def_id, ty)))
-        else {
-            return;
-        };
-        let Some(site) = cx.sites.position(call.span, scope) else {
-            return;
-        };
-        self.calls.push(RawBlockingCall {
-            file: site.file,
-            line: site.line,
-            column: site.column,
-            module: scope.module(),
-            holder: scope.holder(),
-            call: name,
-            in_async: scope.in_async,
-            in_test: scope.test,
-        });
-    }
-
-    fn finish(self: Box<Self>, facts: &mut CrateFacts) {
-        facts.blocking_calls = self.calls;
     }
 }

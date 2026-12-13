@@ -6,8 +6,7 @@ use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::RawFile;
 
-use super::files::{file_name_to_path, file_stats, relative_path, span_file_path};
-use super::walk::Scope;
+use crate::files::{file_name_to_path, file_stats, relative_path, span_file_path};
 
 /// A place in the workspace: a path relative to the workspace root, a 1-based line and a
 /// 1-based character column.
@@ -46,8 +45,8 @@ impl<'tcx> Sites<'tcx> {
 
     /// Where code at `span` is written: an `include!`d workspace file keeps its own place,
     /// other macro expansions point at their call site. `None` outside the workspace. A file
-    /// seen for the first time is recorded under the module and test flag of `scope`.
-    pub fn position(&mut self, span: Span, scope: &Scope<'_>) -> Option<Site> {
+    /// seen for the first time is recorded under `module`, as test code or not.
+    pub fn position(&mut self, span: Span, module: &[String], test: bool) -> Option<Site> {
         let source_map = self.tcx.sess.source_map();
         let keeps_own_place = !span.from_expansion()
             || (is_include(span)
@@ -64,8 +63,8 @@ impl<'tcx> Sites<'tcx> {
             let (lines, generated) = file_stats(&abs);
             self.included.push(RawFile {
                 path: rel.clone(),
-                module: scope.module(),
-                test: scope.test,
+                module: module.to_vec(),
+                test,
                 lines,
                 generated,
             });

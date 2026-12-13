@@ -15,16 +15,12 @@ mod access;
 mod blocking;
 mod body;
 mod clock;
+mod collect;
 mod errors;
 mod extract;
 mod files;
-mod items;
 mod keys;
 mod paths;
-mod refs;
-mod scan;
-mod sites;
-mod swallowed;
 mod types;
 mod walk;
 

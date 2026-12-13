@@ -3,6 +3,9 @@
 //! statement, an expression, a resolved call, a reference to a definition) to the
 //! [`Collector`]s, which turn them into facts.
 
+pub mod scan;
+pub mod sites;
+
 use std::rc::Rc;
 
 use rustc_hir::def::{DefKind, Res};
@@ -17,13 +20,14 @@ use rustc_span::Span;
 
 use korsai::wire::{CanonicalKey, CrateFacts, WireAccess};
 
-use super::access;
-use super::blocking;
-use super::errors;
-use super::keys::KeyBuilder;
-use super::scan::{self, CrateScan};
-use super::sites::Sites;
-use super::types;
+use self::scan::CrateScan;
+use self::sites::{Site, Sites};
+
+use crate::access;
+use crate::blocking;
+use crate::errors;
+use crate::keys::KeyBuilder;
+use crate::types;
 
 /// The context of the code being walked.
 #[allow(clippy::struct_excessive_bools)]
@@ -71,6 +75,13 @@ pub struct Cx<'c, 'tcx> {
     pub keys: &'c KeyBuilder<'c, 'tcx>,
     pub scope: &'c Scope<'tcx>,
     pub sites: &'c mut Sites<'tcx>,
+}
+
+impl Cx<'_, '_> {
+    /// Where code at `span` is written (see [`Sites::position`]), for a fact of this scope.
+    pub fn position(&mut self, span: Span) -> Option<Site> {
+        self.sites.position(span, &self.scope.module, self.scope.test)
+    }
 }
 
 /// Where a function with a body is defined.
@@ -170,6 +181,8 @@ pub struct Walker<'a, 'tcx> {
     scan: &'a CrateScan,
     /// Whether the crate is test code as a whole (a test or bench target).
     test_target: bool,
+    crate_scope: Scope<'tcx>,
+    /// Scopes entered inside the crate scope, innermost last.
     scopes: Vec<Scope<'tcx>>,
     sites: Sites<'tcx>,
     collectors: Vec<Box<dyn Collector<'tcx> + 'a>>,
@@ -199,7 +212,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             keys,
             scan,
             test_target,
-            scopes: vec![crate_scope],
+            crate_scope,
+            scopes: Vec::new(),
             sites,
             collectors: Vec::new(),
         }
@@ -263,8 +277,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
     }
 
     fn scope(&self) -> &Scope<'tcx> {
-        // The crate scope is pushed first and never popped.
-        &self.scopes[self.scopes.len() - 1]
+        self.scopes.last().unwrap_or(&self.crate_scope)
     }
 
     fn within(&mut self, scope: Scope<'tcx>, walk: impl FnOnce(&mut Self)) {
@@ -275,7 +288,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
 
     /// Hands an event to the collectors that read code of the current scope's kind.
     fn each(&mut self, mut hook: impl FnMut(&mut dyn Collector<'tcx>, &mut Cx<'_, 'tcx>)) {
-        let scope = &self.scopes[self.scopes.len() - 1];
+        let scope = self.scopes.last().unwrap_or(&self.crate_scope);
         let mut cx = Cx {
             tcx: self.tcx,
             keys: self.keys,

@@ -4,17 +4,17 @@ use rustc_middle::ty::TyCtxt;
 
 use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan};
 
-use super::blocking::BlockingCalls;
-use super::body::WrapperFns;
-use super::clock::Clocks;
-use super::files::relative_path;
-use super::items::Definitions;
-use super::keys::KeyBuilder;
-use super::refs::{MacroUses, References};
-use super::scan::CrateScan;
-use super::sites::Sites;
-use super::swallowed::SwallowedErrors;
-use super::walk::Walker;
+use crate::collect::blocking::BlockingCalls;
+use crate::collect::clocks::Clocks;
+use crate::collect::items::Definitions;
+use crate::collect::refs::{MacroUses, References};
+use crate::collect::swallowed::SwallowedErrors;
+use crate::collect::wrappers::WrapperFns;
+use crate::files::relative_path;
+use crate::keys::KeyBuilder;
+use crate::walk::Walker;
+use crate::walk::scan::CrateScan;
+use crate::walk::sites::Sites;
 
 pub fn extract(
     tcx: TyCtxt<'_>,

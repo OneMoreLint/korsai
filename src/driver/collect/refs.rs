@@ -7,7 +7,7 @@ use rustc_hir::def_id::DefId;
 
 use korsai::wire::{CanonicalKey, CrateFacts, RawRef};
 
-use super::walk::{Collector, Cx, RefSite, Reference};
+use crate::walk::{Collector, Cx, RefSite, Reference};
 
 #[derive(Default)]
 pub struct References {
@@ -32,7 +32,7 @@ impl<'tcx> Collector<'tcx> for References {
         } else {
             reference.span
         };
-        let Some(site) = cx.sites.position(span, cx.scope) else {
+        let Some(site) = cx.position(span) else {
             return;
         };
         self.references.push(RawRef {

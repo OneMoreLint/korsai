@@ -11,13 +11,13 @@ use korsai::wire::{
     CanonicalKey, CrateFacts, RawCrateAllow, RawItem, RawTraitImpl, RawTraitInfo, WireFieldFacts,
 };
 
-use super::blocking;
-use super::errors;
-use super::keys::KeyBuilder;
-use super::scan::{self, CrateScan};
-use super::sites::Sites;
-use super::types;
-use super::walk::{Collector, Cx};
+use crate::blocking;
+use crate::errors;
+use crate::keys::KeyBuilder;
+use crate::walk::scan::{self, CrateScan};
+use crate::walk::sites::Sites;
+use crate::types;
+use crate::walk::{Collector, Cx};
 
 pub struct Definitions<'a> {
     scan: &'a CrateScan,
