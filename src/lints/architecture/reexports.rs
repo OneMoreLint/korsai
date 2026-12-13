@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::diagnostic::Location;
-use crate::facts::{ItemId, NodeId, Program, Reexport, ReexportKind, TargetKind};
+use crate::facts::{Item, ItemId, NodeId, Program, Reexport, ReexportKind, TargetKind};
 use crate::lints::report::{clickable, item_display, item_location, key_path, legit};
 use crate::lints::{Diagnostic, Lint};
 use crate::settings::ShimReexportOptions;
@@ -23,9 +23,12 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
         let Some(package) = program.tree.package_of(reexport.owner) else {
             continue;
         };
-        if facades.contains(&program.tree.node(package).name)
+        if program
+            .tree
+            .node(package)
+            .is_some_and(|node| facades.contains(&node.name))
             || program.tree.is_test(reexport.owner)
-            || program.item(target).is_test()
+            || program.item(target).is_none_or(Item::is_test)
         {
             continue;
         }
@@ -39,7 +42,7 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
                 target,
                 package,
             };
-            diagnostics.push(shim.diagnostic(program, unused, two_paths.then_some(&paths)));
+            diagnostics.extend(shim.diagnostic(program, unused, two_paths.then_some(&paths)));
         }
     }
     diagnostics
@@ -58,11 +61,11 @@ impl Shim<'_> {
         program: &Program,
         unused: bool,
         paths: Option<&BTreeMap<NodeId, Site>>,
-    ) -> Diagnostic {
+    ) -> Option<Diagnostic> {
         let tree = &program.tree;
-        let here = &tree.node(self.package).name;
-        let target_path = item_display(program, self.target);
-        let name = &program.item(self.target).name;
+        let here = &tree.node(self.package)?.name;
+        let target_path = item_display(program, self.target)?;
+        let name = &program.item(self.target)?.name;
         let mut evidence = vec![item_location(program, self.target).map_or_else(
             || format!("the item is `{target_path}`"),
             |at| format!("the item is `{target_path}` at {}", clickable(&at)),
@@ -84,7 +87,7 @@ impl Shim<'_> {
             }
             reasons.push("callers import it through more than one path".to_owned());
         }
-        Diagnostic {
+        Some(Diagnostic {
             lint: Lint::ShimReexport,
             key: self.alias.clone(),
             message: format!(
@@ -108,15 +111,17 @@ impl Shim<'_> {
                     "`{here}` gathers the API of its dependencies for its users on purpose (list it under `facades` in `[rules.shim-reexport]` to exempt the whole package)"
                 ),
             ),
-        }
+        })
     }
 
     fn location(&self, program: &Program) -> Option<Location> {
-        self.reexport.file.map(|file| Location {
-            file: program.file(file).path.clone(),
-            line: self.reexport.line,
-            column: self.reexport.column,
-            end: None,
+        self.reexport.file.and_then(|file| {
+            Some(Location {
+                file: program.file(file)?.path.clone(),
+                line: self.reexport.line,
+                column: self.reexport.column,
+                end: None,
+            })
         })
     }
 }
@@ -126,7 +131,9 @@ impl Shim<'_> {
 fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
     let mut called_outside: HashSet<ItemId> = HashSet::new();
     for reference in program.references.iter().filter(|r| !r.test) {
-        let owner = program.item(reference.item).owner;
+        let Some(owner) = program.item(reference.item).map(|item| item.owner) else {
+            continue;
+        };
         if reference.unit != TargetKind::Lib
             || program.tree.package_of(reference.from) != program.tree.package_of(owner)
         {
@@ -141,7 +148,10 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
         if !called_outside.contains(&id) {
             continue;
         }
-        let Some(package) = program.tree.package_of(program.item(id).owner) else {
+        let Some(package) = program
+            .item(id)
+            .and_then(|item| program.tree.package_of(item.owner))
+        else {
             continue;
         };
         for key in &function.sig_types {
@@ -168,13 +178,13 @@ fn import_paths(program: &Program, target: ItemId, package: NodeId) -> BTreeMap<
         {
             continue;
         }
-        let Some(file) = import.file else {
+        let Some(file) = import.file.and_then(|file| program.file(file)) else {
             continue;
         };
         paths.entry(import.via).or_insert_with(|| Site {
             written: import.written.join("::"),
             location: Location {
-                file: program.file(file).path.clone(),
+                file: file.path.clone(),
                 line: import.line,
                 column: import.column,
                 end: None,

@@ -86,7 +86,7 @@ macro_rules! rules {
             $($lint),*
         }
 
-        /// Every rule, in `Lint` order, so `RULES[lint as usize]` is `lint`'s entry.
+        /// Every rule, in `Lint` order.
         pub const RULES: &[Rule] = &[$(Rule {
             lint: Lint::$lint,
             name: $name,
@@ -95,6 +95,22 @@ macro_rules! rules {
             summary: $summary,
             help: $help,
         }),*];
+
+        impl Lint {
+            #[must_use]
+            pub fn rule(self) -> &'static Rule {
+                match self {
+                    $(Lint::$lint => &Rule {
+                        lint: Lint::$lint,
+                        name: $name,
+                        profile: Profile::$profile,
+                        category: $category,
+                        summary: $summary,
+                        help: $help,
+                    },)*
+                }
+            }
+        }
     };
 }
 
@@ -196,11 +212,6 @@ rules! {
 }
 
 impl Lint {
-    #[must_use]
-    pub fn rule(self) -> &'static Rule {
-        &RULES[self as usize]
-    }
-
     #[must_use]
     pub fn name(self) -> &'static str {
         self.rule().name

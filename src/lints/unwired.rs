@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::report::{HELD_IN_MIND, counted, item_display, item_location};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ItemId, ItemKind, Program, Visibility};
+use crate::facts::{Item, ItemId, ItemKind, Program, Visibility};
 
 const MAX_ANCESTOR_DEPTH: usize = 8;
 
@@ -32,10 +32,8 @@ impl Liveness {
             program
                 .items
                 .iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    item.crate_allow.is_some() && judged_all[index] && !alive_all[index]
-                })
+                .zip(judged_all.iter().zip(&alive_all))
+                .map(|(item, (&judged, &alive))| item.crate_allow.is_some() && judged && !alive)
                 .collect()
         } else {
             Vec::new()
@@ -49,7 +47,7 @@ impl Liveness {
     }
 
     pub fn is_reachable(&self, id: ItemId) -> bool {
-        self.alive.get(id.index()).copied().unwrap_or(false)
+        is_set(&self.alive, id)
     }
 
     pub fn has_hidden_by_crate_allow(&self) -> bool {
@@ -57,10 +55,7 @@ impl Liveness {
     }
 
     pub fn is_hidden_by_crate_allow(&self, id: ItemId) -> bool {
-        self.hidden_by_crate_allow
-            .get(id.index())
-            .copied()
-            .unwrap_or(false)
+        is_set(&self.hidden_by_crate_allow, id)
     }
 }
 
@@ -75,7 +70,7 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         ..
     } = liveness;
 
-    let dead = |id: ItemId| judged[id.index()] && !alive[id.index()];
+    let dead = |id: ItemId| is_set(judged, id) && !is_set(alive, id);
     let mut diagnostics = Vec::new();
     let mut groups = Groups::new(program.items.len());
     for (index, item) in program.items.iter().enumerate() {
@@ -84,12 +79,14 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
             continue;
         }
         if item.allow_dead_code {
-            diagnostics.push(report_suppressed(program, id));
+            diagnostics.extend(report_suppressed(program, id));
             continue;
         }
         if let Some(parent) = nearest_judged_ancestor(program, judged, id)
             && dead(parent)
-            && !program.item(parent).allow_dead_code
+            && program
+                .item(parent)
+                .is_some_and(|parent| !parent.allow_dead_code)
         {
             groups.join(id, parent);
         }
@@ -98,7 +95,7 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
     // variants and trait impl members speak for the nearest judged item that holds them.
     for (holder, used) in refs.uses.iter().enumerate() {
         let holder = ItemId::new(holder);
-        if alive[holder.index()] || program.item(holder).is_test() {
+        if is_set(alive, holder) || program.item(holder).is_none_or(Item::is_test) {
             continue;
         }
         let Some(from) = anchor(program, judged, holder).filter(|&a| groupable(program, a, &dead))
@@ -174,16 +171,19 @@ fn collect_refs(program: &Program) -> Refs {
         let is_prod = !reference.test
             && reference
                 .holder
-                .is_none_or(|holder| !program.item(holder).is_test());
+                .is_none_or(|holder| program.item(holder).is_some_and(|item| !item.is_test()));
         if !is_prod {
             mark_with_parents(program, &mut refs.test, reference.item);
             continue;
         }
         // Production references without a holder come from `impl` headers: naming a type
         // in `impl Trait for Type` does not make the type used.
-        if let Some(holder) = reference.holder {
-            refs.uses[holder.index()].push(reference.item);
-            refs.prod[reference.item.index()] += 1;
+        if let Some(holder) = reference.holder
+            && let Some(used) = refs.uses.get_mut(holder.index())
+            && let Some(count) = refs.prod.get_mut(reference.item.index())
+        {
+            used.push(reference.item);
+            *count += 1;
         }
     }
     for used in &mut refs.uses {
@@ -201,7 +201,9 @@ fn is_judged(
     id: ItemId,
     policy: CrateAllowPolicy,
 ) -> bool {
-    let item = program.item(id);
+    let Some(item) = program.item(id) else {
+        return false;
+    };
     if item.is_test()
         || !matches!(
             item.kind,
@@ -212,11 +214,12 @@ fn is_judged(
     {
         return false;
     }
-    let Some(file) = item.file else {
-        // Generated outside the workspace (`include!(concat!(env!("OUT_DIR"), ..))`).
-        return false;
-    };
-    if program.file(file).generated || program.file(file).test {
+    // Generated outside the workspace (`include!(concat!(env!("OUT_DIR"), ..))`).
+    if item
+        .file
+        .and_then(|file| program.file(file))
+        .is_none_or(|file| file.generated || file.test)
+    {
         return false;
     }
     let judge_crate_allowed = policy == CrateAllowPolicy::Judge;
@@ -245,8 +248,10 @@ fn is_judged(
 }
 
 fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
-    let item = program.item(id);
-    if item.is_test() || judged[id.index()] {
+    let Some(item) = program.item(id) else {
+        return false;
+    };
+    if item.is_test() || is_set(judged, id) {
         return false;
     }
     match item.kind {
@@ -264,8 +269,10 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
     let count = program.items.len();
     let mut children: Vec<Vec<ItemId>> = vec![Vec::new(); count];
     for (index, item) in program.items.iter().enumerate() {
-        if let Some(parent) = item.parent {
-            children[parent.index()].push(ItemId::new(index));
+        if let Some(parent) = item.parent
+            && let Some(siblings) = children.get_mut(parent.index())
+        {
+            siblings.push(ItemId::new(index));
         }
     }
     let mut alive = vec![false; count];
@@ -275,43 +282,53 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
         .chain(program.derive_used.iter().copied())
         .collect();
     while let Some(id) = stack.pop() {
-        if std::mem::replace(&mut alive[id.index()], true) {
+        let Some(seen) = alive.get_mut(id.index()) else {
+            continue;
+        };
+        if std::mem::replace(seen, true) {
             continue;
         }
-        let item = program.item(id);
+        let Some(item) = program.item(id) else {
+            continue;
+        };
         // A used member keeps its type; a live type keeps its fields, variants and trait
         // impls, but not its inherent methods: those need their own production uses.
         stack.extend(item.parent);
-        stack.extend(refs.uses[id.index()].iter().copied());
-        stack.extend(children[id.index()].iter().copied().filter(|&child| {
-            let child = program.item(child);
-            matches!(child.kind, ItemKind::Field | ItemKind::Variant) || child.trait_impl
-        }));
+        if let Some(used) = refs.uses.get(id.index()) {
+            stack.extend(used.iter().copied());
+        }
+        if let Some(members) = children.get(id.index()) {
+            stack.extend(members.iter().copied().filter(|&child| {
+                program.item(child).is_some_and(|child| {
+                    matches!(child.kind, ItemKind::Field | ItemKind::Variant) || child.trait_impl
+                })
+            }));
+        }
     }
     alive
 }
 
 fn groupable(program: &Program, id: ItemId, dead: &impl Fn(ItemId) -> bool) -> bool {
-    dead(id) && !program.item(id).allow_dead_code
+    dead(id) && program.item(id).is_some_and(|item| !item.allow_dead_code)
 }
 
 /// The judged item that speaks for `id`: itself, or its nearest judged ancestor.
 fn anchor(program: &Program, judged: &[bool], id: ItemId) -> Option<ItemId> {
-    if judged[id.index()] {
+    if is_set(judged, id) {
         return Some(id);
     }
     nearest_judged_ancestor(program, judged, id)
 }
 
 fn strict_ancestors(program: &Program, id: ItemId) -> impl Iterator<Item = ItemId> + '_ {
-    std::iter::successors(program.item(id).parent, |&parent| {
-        program.item(parent).parent
+    std::iter::successors(program.item(id).and_then(|item| item.parent), |&parent| {
+        program.item(parent)?.parent
     })
     .take(MAX_ANCESTOR_DEPTH)
 }
 
 fn nearest_judged_ancestor(program: &Program, judged: &[bool], id: ItemId) -> Option<ItemId> {
-    strict_ancestors(program, id).find(|&parent| judged[parent.index()])
+    strict_ancestors(program, id).find(|&parent| is_set(judged, parent))
 }
 
 struct Groups {
@@ -326,24 +343,33 @@ impl Groups {
     }
 
     fn find(&mut self, id: ItemId) -> ItemId {
-        let mut at = id.index();
-        while self.parent[at] != at {
-            self.parent[at] = self.parent[self.parent[at]];
-            at = self.parent[at];
+        let mut root = id.index();
+        while let Some(&up) = self.parent.get(root)
+            && up != root
+        {
+            root = up;
         }
-        ItemId::new(at)
+        let mut at = id.index();
+        while let Some(up) = self.parent.get_mut(at)
+            && *up != root
+        {
+            at = std::mem::replace(up, root);
+        }
+        ItemId::new(root)
     }
 
     fn join(&mut self, a: ItemId, b: ItemId) {
         let (a, b) = (self.find(a), self.find(b));
         let (low, high) = if a <= b { (a, b) } else { (b, a) };
-        self.parent[high.index()] = low.index();
+        if let Some(up) = self.parent.get_mut(high.index()) {
+            *up = low.index();
+        }
     }
 }
 
-fn report_suppressed(program: &Program, id: ItemId) -> Diagnostic {
-    let name = item_display(program, id);
-    Diagnostic {
+fn report_suppressed(program: &Program, id: ItemId) -> Option<Diagnostic> {
+    let name = item_display(program, id)?;
+    Some(Diagnostic {
         lint: Lint::UnwiredCode,
         message: format!(
             "`{name}` is unused in production and suppressed with `#[allow(dead_code)]`"
@@ -356,7 +382,7 @@ fn report_suppressed(program: &Program, id: ItemId) -> Diagnostic {
         fix: format!("delete `{name}`, or call it from production code and drop the allow"),
         legit_if: kept_on_purpose(&format!("`{name}`")),
         key: name,
-    }
+    })
 }
 
 /// When unused items are fine: korsai cannot see every use.
@@ -378,7 +404,7 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
     let in_group: HashSet<ItemId> = group.iter().copied().collect();
     let mut entered: HashSet<ItemId> = HashSet::new();
     for &holder in group {
-        for &target in &refs.uses[holder.index()] {
+        for &target in refs.uses.get(holder.index()).into_iter().flatten() {
             if in_group.contains(&target) {
                 entered.insert(target);
             }
@@ -386,16 +412,19 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
     }
     let mut members: Vec<(ItemId, MemberPlace<'_>)> = group
         .iter()
-        .map(|&id| {
-            let item = program.item(id);
-            let path = item.file.map_or("", |f| program.file(f).path.as_str());
+        .filter_map(|&id| {
+            let item = program.item(id)?;
+            let path = item
+                .file
+                .and_then(|file| program.file(file))
+                .map_or("", |file| file.path.as_str());
             let place = MemberPlace {
                 path,
                 line: item.line,
-                name: item_display(program, id),
+                name: item_display(program, id)?,
                 column: item.column,
             };
-            (id, place)
+            Some((id, place))
         })
         .collect();
     members.sort_by(|(_, a), (_, b)| a.cmp(b));
@@ -404,12 +433,17 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
     let &(lead, ref lead_place) = members.iter().min_by_key(|&&(id, _)| {
         (
             entered.contains(&id),
-            program.item(id).kind != ItemKind::Type,
+            program
+                .item(id)
+                .is_none_or(|item| item.kind != ItemKind::Type),
         )
     })?;
     let name = lead_place.name.clone();
     let location = item_location(program, lead);
-    let test_count: usize = group.iter().map(|id| refs.test[id.index()]).sum();
+    let test_count: usize = group
+        .iter()
+        .filter_map(|id| refs.test.get(id.index()))
+        .sum();
 
     if let [(only, _)] = members.as_slice() {
         return Some(report_single(refs, *only, name, location, test_count));
@@ -428,7 +462,7 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
         .iter()
         .take(HELD_IN_MIND)
         .map(|(id, place)| {
-            let tests = refs.test[id.index()];
+            let tests = refs.test.get(id.index()).copied().unwrap_or_default();
             let tested = if tests > 0 {
                 format!(" ({})", counted(tests, "test reference"))
             } else {
@@ -485,7 +519,7 @@ fn report_single(
     } else {
         format!("delete `{name}`, or call it from production code")
     };
-    let unreachable = refs.prod[only.index()];
+    let unreachable = refs.prod.get(only.index()).copied().unwrap_or_default();
     let (message, evidence) = if test_count > 0 {
         (
             format!(
@@ -535,4 +569,8 @@ fn mark_with_parents(program: &Program, bucket: &mut [usize], start: ItemId) {
 
 fn is_ancestor(program: &Program, child: ItemId, candidate: ItemId) -> bool {
     strict_ancestors(program, child).any(|parent| parent == candidate)
+}
+
+fn is_set(flags: &[bool], id: ItemId) -> bool {
+    flags.get(id.index()).copied().unwrap_or(false)
 }

@@ -9,21 +9,22 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .log_swallows
         .iter()
         .filter(|site| production(program, site.file))
-        .map(|site| report_swallow(program, site))
+        .filter_map(|site| report_swallow(program, site))
         .collect();
     diagnostics.extend(
         program
             .source_erasures
             .iter()
             .filter(|site| production(program, site.file))
-            .map(|site| report_erasure(program, site)),
+            .filter_map(|site| report_erasure(program, site)),
     );
     diagnostics
 }
 
 fn production(program: &Program, file: FileId) -> bool {
-    let file = program.file(file);
-    !file.generated && !file.test
+    program
+        .file(file)
+        .is_some_and(|file| !file.generated && !file.test)
 }
 
 /// "the `std::io::Error` from `std::fs::read`", or "the `E` in `result`" for a local.
@@ -35,16 +36,16 @@ fn origin(error: &str, call: Option<&str>) -> String {
     }
 }
 
-fn report_swallow(program: &Program, site: &LogSwallow) -> Diagnostic {
-    let subject = subject(program, site.file, site.holder);
+fn report_swallow(program: &Program, site: &LogSwallow) -> Option<Diagnostic> {
+    let subject = subject(program, site.file, site.holder)?;
     let location = Location {
-        file: program.file(site.file).path.clone(),
+        file: program.file(site.file)?.path.clone(),
         line: site.line,
         column: site.column,
         end: Some(site.end),
     };
     let what = site.call.as_deref().unwrap_or(&site.error);
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::LogAndSwallow,
         key: format!("{subject} {}", what.trim_matches('`')),
         message: format!(
@@ -68,13 +69,13 @@ fn report_swallow(program: &Program, site: &LogSwallow) -> Diagnostic {
             site.shape
         ),
         location: Some(location),
-    }
+    })
 }
 
-fn report_erasure(program: &Program, site: &SourceErasure) -> Diagnostic {
-    let subject = subject(program, site.file, site.holder);
+fn report_erasure(program: &Program, site: &SourceErasure) -> Option<Diagnostic> {
+    let subject = subject(program, site.file, site.holder)?;
     let location = Location {
-        file: program.file(site.file).path.clone(),
+        file: program.file(site.file)?.path.clone(),
         line: site.line,
         column: site.column,
         end: Some(site.end),
@@ -101,7 +102,7 @@ fn report_erasure(program: &Program, site: &SourceErasure) -> Diagnostic {
             ),
         )
     };
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::ErrorSourceErasure,
         key: format!("{subject} {}", what.trim_matches('`')),
         message,
@@ -115,5 +116,5 @@ fn report_erasure(program: &Program, site: &SourceErasure) -> Diagnostic {
             "the error crosses a boundary where its cause must not leak, such as a message sent to a client",
         ),
         location: Some(location),
-    }
+    })
 }

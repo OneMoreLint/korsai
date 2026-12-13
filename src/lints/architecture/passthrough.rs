@@ -175,7 +175,10 @@ fn forwarding_wrappers(
         {
             built.push("`From`".to_owned());
         }
-        if program.item(field).visibility != Visibility::Private {
+        if program
+            .item(field)
+            .is_some_and(|field| field.visibility != Visibility::Private)
+        {
             built.push("the visible field".to_owned());
         }
         if built.is_empty() {
@@ -226,10 +229,10 @@ impl<'a> Methods<'a> {
             match self.forwarders.get(&item) {
                 Some(forwarder)
                     if forwarder.fields.first() == Some(&field)
-                        && !program.item(item).from_macro =>
+                        && program.item(item).is_some_and(|item| !item.from_macro) =>
                 {
                     let callee = match &forwarder.target {
-                        Callee::Workspace(target) => program.item(*target).name.clone(),
+                        Callee::Workspace(target) => program.item(*target)?.name.clone(),
                         Callee::External(path) => path.clone(),
                     };
                     pairs.push(format!("`{}` → `{callee}`", function.item.name));

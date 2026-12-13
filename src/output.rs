@@ -434,15 +434,19 @@ impl<'a> Sources<'a> {
 /// attribute up to its `]`, a name or path (`tokio::spawn`), or else one character.
 fn token_width(line: &str, column: u32) -> usize {
     let start = usize::try_from(column.saturating_sub(1)).unwrap_or(usize::MAX);
-    let Some((at, _)) = line.char_indices().nth(start) else {
+    let Some(rest) = line
+        .char_indices()
+        .nth(start)
+        .and_then(|(at, _)| line.get(at..))
+    else {
         return 1;
     };
-    let rest = &line[at..];
     let width = if rest.starts_with("//") {
         rest.trim_end().chars().count()
     } else if rest.starts_with('#') {
         rest.find(']')
-            .map_or(1, |close| rest[..=close].chars().count())
+            .and_then(|close| rest.get(..=close))
+            .map_or(1, |attribute| attribute.chars().count())
     } else {
         path_width(rest)
     };
@@ -457,10 +461,11 @@ fn path_width(text: &str) -> usize {
     loop {
         let name = rest.chars().take_while(|&c| is_name(c)).count();
         width += name;
-        let after: &str = &rest[rest
+        let after = rest
             .char_indices()
             .nth(name)
-            .map_or(rest.len(), |(at, _)| at)..];
+            .and_then(|(at, _)| rest.get(at..))
+            .unwrap_or_default();
         match after.strip_prefix("::") {
             Some(next) if name > 0 && next.starts_with(is_name) => {
                 width += 2;

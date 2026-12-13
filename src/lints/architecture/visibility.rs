@@ -10,7 +10,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let uses = Uses::collect(program);
     let traits: HashSet<ItemId> = program.traits.iter().map(|info| info.item).collect();
     let candidate = |id: ItemId| {
-        let item = program.item(id);
+        let Some(item) = program.item(id) else {
+            return false;
+        };
         item.visibility == Visibility::Public
             && item.in_lib
             && !item.trait_impl
@@ -21,7 +23,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             )
             && handwritten(program, item)
             && item.parent.is_none_or(|parent| {
-                !traits.contains(&parent) && program.item(parent).visibility == Visibility::Public
+                !traits.contains(&parent)
+                    && program
+                        .item(parent)
+                        .is_some_and(|parent| parent.visibility == Visibility::Public)
             })
             && program
                 .tree
@@ -31,13 +36,12 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             && !uses.outside.contains(&id)
     };
     let mut diagnostics = Vec::new();
-    for index in 0..program.items.len() {
+    for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
-        let item = program.item(id);
         if !candidate(id) || item.parent.is_some_and(candidate) {
             continue;
         }
-        diagnostics.push(diagnostic(program, id, uses.inside.get(&id)));
+        diagnostics.extend(diagnostic(program, id, uses.inside.get(&id)));
     }
     diagnostics
 }
@@ -55,17 +59,20 @@ impl Uses {
     fn collect(program: &Program) -> Uses {
         let mut uses = Uses::default();
         for reference in &program.references {
-            let owner = program.item(reference.item).owner;
+            let Some(owner) = program.item(reference.item).map(|item| item.owner) else {
+                continue;
+            };
             let foreign = reference.unit != TargetKind::Lib
                 || program.tree.package_of(reference.from) != program.tree.package_of(owner);
             if foreign {
                 uses.mark_outside(program, reference.item);
             } else if let Some(holder) = reference.holder
                 && !reference.test
-                && !program.item(holder).is_test()
+                && program.item(holder).is_some_and(|holder| !holder.is_test())
+                && let Some(file) = program.file(reference.file)
             {
                 let location = Location {
-                    file: program.file(reference.file).path.clone(),
+                    file: file.path.clone(),
                     line: reference.line,
                     column: reference.column,
                     end: None,
@@ -105,8 +112,9 @@ impl Uses {
             .iter()
             .filter_map(|reference| Some((reference.holder?, reference.item)))
             .filter(|&(holder, _)| {
-                let field = program.item(holder);
-                field.kind == ItemKind::Field && field.visibility == Visibility::Public
+                program.item(holder).is_some_and(|field| {
+                    field.kind == ItemKind::Field && field.visibility == Visibility::Public
+                })
             })
             .collect();
         let mut changed = true;
@@ -130,16 +138,17 @@ impl Uses {
 
 /// The item and the items it is a member of.
 fn lineage(program: &Program, id: ItemId) -> impl Iterator<Item = ItemId> + '_ {
-    std::iter::successors(Some(id), |&id| program.item(id).parent)
+    std::iter::successors(Some(id), |&id| program.item(id)?.parent)
 }
 
-fn diagnostic(program: &Program, id: ItemId, first_use: Option<&Location>) -> Diagnostic {
-    let item = program.item(id);
-    let path = item_display(program, id);
+fn diagnostic(program: &Program, id: ItemId, first_use: Option<&Location>) -> Option<Diagnostic> {
+    let item = program.item(id)?;
+    let path = item_display(program, id)?;
     let package = program
         .tree
         .package_of(item.owner)
-        .map_or_else(String::new, |pkg| program.tree.node(pkg).name.clone());
+        .and_then(|pkg| program.tree.node(pkg))
+        .map_or_else(String::new, |node| node.name.clone());
     let mut evidence = vec![format!(
         "`{package}` sets `publish = false`, so no crate outside the workspace can use `{}`",
         item.name
@@ -151,7 +160,7 @@ fn diagnostic(program: &Program, id: ItemId, first_use: Option<&Location>) -> Di
         "no other workspace crate and no binary, test or example target uses `{}` or its members",
         item.name
     ));
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::PubWithoutWorkspaceUser,
         key: path.clone(),
         message: format!("`{path}` is `pub`, but only its own library uses it"),
@@ -165,5 +174,5 @@ fn diagnostic(program: &Program, id: ItemId, first_use: Option<&Location>) -> Di
             Lint::PubWithoutWorkspaceUser,
             &format!("`{package}` is used outside this workspace, for example as a git dependency"),
         ),
-    }
+    })
 }

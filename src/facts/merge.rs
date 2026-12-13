@@ -174,8 +174,10 @@ fn fold_targets(crates: &mut [CrateFacts]) {
 }
 
 fn unsegment_path(path: &mut Vec<String>, segment: &str) {
-    if path.first().is_some_and(|first| first == segment) {
-        path.remove(0);
+    if let Some((first, rest)) = path.split_first()
+        && first == segment
+    {
+        *path = rest.to_vec();
     }
 }
 
@@ -398,7 +400,11 @@ fn merge_modules_and_files(
 
     for node in program.tree.ids() {
         let passes = module_passes.get(&node).copied().unwrap_or_default();
-        if program.tree.node(node).kind == NodeKind::Module {
+        if program
+            .tree
+            .node(node)
+            .is_some_and(|node| node.kind == NodeKind::Module)
+        {
             program.tree.set_test(node, passes.is_test_only());
         }
     }
@@ -410,7 +416,7 @@ fn merge_modules_and_files(
 
     // Subtract top-level inline `#[cfg(test)]` module lines from each file's `prod_lines`.
     for (node, (file_path, span_lines)) in inline_mods {
-        let is_top_level_test_mod = program.tree.node(node).test
+        let is_top_level_test_mod = program.tree.node(node).is_some_and(|node| node.test)
             && program
                 .tree
                 .parent(node)
@@ -536,35 +542,44 @@ fn settle_item_gates(program: &mut Program, gate_facts: &[ItemGateFacts<'_>]) {
     let item_count = program.items.len();
     let mut initial_test = vec![false; item_count];
     let mut scope_test_flags = vec![false; item_count];
-    for (index, facts) in gate_facts.iter().enumerate() {
-        let owner = program.items[index].owner;
-        let scope_test = program.tree.is_test(owner) || !facts.in_normal_role;
-        let own_test = facts.own_test || !facts.in_prod_pass;
-        scope_test_flags[index] = scope_test;
-        initial_test[index] = own_test || scope_test;
+    for (((item, facts), scope_test), initial) in program
+        .items
+        .iter()
+        .zip(gate_facts)
+        .zip(&mut scope_test_flags)
+        .zip(&mut initial_test)
+    {
+        *scope_test = program.tree.is_test(item.owner) || !facts.in_normal_role;
+        *initial = facts.own_test || !facts.in_prod_pass || *scope_test;
     }
-    for index in 0..item_count {
-        let mut parent_test = false;
-        let mut cursor = program.items[index].parent;
-        for _ in 0..16 {
-            let Some(parent) = cursor else {
-                break;
-            };
-            if initial_test.get(parent.index()).copied().unwrap_or(false) {
-                parent_test = true;
-                break;
+    let gates: Vec<Gate> = program
+        .items
+        .iter()
+        .zip(scope_test_flags.iter().zip(&initial_test))
+        .map(|(item, (&scope_test, &initial))| {
+            let mut parent_test = false;
+            let mut cursor = item.parent;
+            for _ in 0..16 {
+                let Some(parent) = cursor else {
+                    break;
+                };
+                if initial_test.get(parent.index()).copied().unwrap_or(false) {
+                    parent_test = true;
+                    break;
+                }
+                cursor = program.items.get(parent.index()).and_then(|p| p.parent);
             }
-            cursor = program.items.get(parent.index()).and_then(|p| p.parent);
-        }
-        let scope_test = scope_test_flags[index];
-        let test = initial_test[index] || parent_test;
-        program.items[index].gate = if scope_test {
-            Gate::TestScope
-        } else if test {
-            Gate::TestItem
-        } else {
-            Gate::Production
-        };
+            if scope_test {
+                Gate::TestScope
+            } else if initial || parent_test {
+                Gate::TestItem
+            } else {
+                Gate::Production
+            }
+        })
+        .collect();
+    for (item, gate) in program.items.iter_mut().zip(gates) {
+        item.gate = gate;
     }
 }
 
@@ -625,7 +640,9 @@ fn merge_references_and_clocks<'a>(
                 || (krate.is_test_harness && has_prod_pass)
                 || raw.test
                 || program.tree.is_test(from)
-                || holder.is_some_and(|h| program.item(h).is_test());
+                || holder
+                    .and_then(|h| program.item(h))
+                    .is_some_and(Item::is_test);
             if !test {
                 seen_prod_refs.insert(dedup_key);
             }
@@ -691,7 +708,9 @@ fn merge_crate_clocks(
         let is_test_clock = clock.in_test
             || role == Role::Test
             || program.tree.is_test(module)
-            || holder.is_some_and(|h| program.item(h).is_test());
+            || holder
+                .and_then(|h| program.item(h))
+                .is_some_and(Item::is_test);
         if !is_test_clock {
             continue;
         }
@@ -792,7 +811,11 @@ fn merge_bool_args(
                 .find_map(|prefix| param_name.strip_prefix(prefix))
                 .filter(|stem| !stem.is_empty())
                 .unwrap_or(param_name);
-            if param_name.is_empty() || program.item(callee).name.contains(stem) {
+            if param_name.is_empty()
+                || program
+                    .item(callee)
+                    .is_none_or(|item| item.name.contains(stem))
+            {
                 continue;
             }
             let site = production_site(
@@ -909,7 +932,7 @@ fn merge_errors_and_blocking(
             ) else {
                 continue;
             };
-            if program.item(producer).is_test() {
+            if program.item(producer).is_none_or(Item::is_test) {
                 continue;
             }
             if seen_text_matches.insert((file_id, raw.line, raw.column, producer)) {
@@ -1162,7 +1185,10 @@ fn reaches(wrappers: &HashMap<ItemId, Wrapper>, from: ItemId, to: ItemId) -> boo
 }
 
 fn field_copies(program: &Program, field: ItemId, access: WireAccess) -> bool {
-    program.item(field).kind == ItemKind::Field && fields_copy(program, &[field], access)
+    program
+        .item(field)
+        .is_some_and(|item| item.kind == ItemKind::Field)
+        && fields_copy(program, &[field], access)
 }
 
 fn fields_copy(program: &Program, fields: &[ItemId], access: WireAccess) -> bool {
@@ -1215,7 +1241,10 @@ fn production_site(
     let &file = file_ids.get(file)?;
     let module = ensure_module(&mut program.tree, package, module);
     let holder = holder.and_then(|key| key_to_id.get(key).copied());
-    let test = program.tree.is_test(module) || holder.is_some_and(|h| program.item(h).is_test());
+    let test = program.tree.is_test(module)
+        || holder
+            .and_then(|h| program.item(h))
+            .is_some_and(Item::is_test);
     (!test).then_some((file, holder))
 }
 
@@ -1344,7 +1373,7 @@ fn merge_tasks_and_stubs(
             };
             let module = ensure_module(&mut program.tree, package, &raw.module);
             if program.tree.is_test(module)
-                || program.item(item).is_test()
+                || program.item(item).is_none_or(Item::is_test)
                 || !seen_stubs.insert(item)
             {
                 continue;

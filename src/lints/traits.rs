@@ -38,13 +38,16 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
         if !info.has_members || info.is_supertrait {
             continue;
         }
-        let item = program.item(info.item);
+        let Some(item) = program.item(info.item) else {
+            continue;
+        };
         if item.is_test() {
             continue;
         }
         if info
             .file
-            .is_some_and(|f| program.file(f).generated || program.file(f).test)
+            .and_then(|f| program.file(f))
+            .is_some_and(|file| file.generated || file.test)
         {
             continue;
         }
@@ -68,10 +71,13 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
         if !matches!((trait_stats.prod_impls, doubles), (0, _) | (1, 0)) {
             continue;
         }
-        let name = item_display(program, info.item);
+        let Some(name) = item_display(program, info.item) else {
+            continue;
+        };
         let location = info
             .file
-            .map(|f| Location::at(program.file(f).path.clone(), info.line, info.column));
+            .and_then(|f| program.file(f))
+            .map(|file| Location::at(file.path.clone(), info.line, info.column));
         let (message, evidence, fix, legit_if) = advice(&name, trait_stats);
         diagnostics.push(Diagnostic {
             lint: Lint::SingleImplTrait,

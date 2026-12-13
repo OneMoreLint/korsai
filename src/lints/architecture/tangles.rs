@@ -18,13 +18,17 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         .map(|members| Written {
             modules: members
                 .iter()
-                .map(|&member| graph.thing(member).home)
+                .filter_map(|&member| graph.thing(member))
+                .map(|thing| thing.home)
                 .collect(),
             ties: BTreeMap::new(),
         })
         .collect();
     for usage in &graph.uses {
-        if program.item(usage.item).kind == ItemKind::Type {
+        if program
+            .item(usage.item)
+            .is_none_or(|item| item.kind == ItemKind::Type)
+        {
             continue;
         }
         let Some(from) = usage.user else { continue };
@@ -85,19 +89,26 @@ fn is_single_module_recursion(
 ) -> bool {
     modules.len() == 1
         && members.iter().all(|&member| {
-            let item_id = graph.thing(member).item;
-            let kind = program.item(item_id).kind;
-            matches!(kind, ItemKind::Function | ItemKind::Constant)
-                || (kind == ItemKind::Type && trait_ids.contains(&item_id))
+            let Some(item_id) = graph.thing(member).map(|thing| thing.item) else {
+                return false;
+            };
+            program.item(item_id).is_some_and(|item| {
+                matches!(item.kind, ItemKind::Function | ItemKind::Constant)
+                    || (item.kind == ItemKind::Type && trait_ids.contains(&item_id))
+            })
         })
 }
 
 fn is_static_lookup_table(program: &Program, graph: &Graph, members: &[ThingId]) -> bool {
     let mut types = 0usize;
     for &member in members {
-        match program.item(graph.thing(member).item).kind {
-            ItemKind::Type => types += 1,
-            ItemKind::Constant => {}
+        match graph
+            .thing(member)
+            .and_then(|thing| program.item(thing.item))
+            .map(|item| item.kind)
+        {
+            Some(ItemKind::Type) => types += 1,
+            Some(ItemKind::Constant) => {}
             _ => return false,
         }
     }
@@ -112,18 +123,18 @@ fn diagnostic(
 ) -> Diagnostic {
     let mut names: Vec<String> = members
         .iter()
-        .map(|&member| full_name(program, graph, member))
+        .filter_map(|&member| full_name(program, graph, member))
         .collect();
     names.sort();
     let ties = written
         .ties
         .iter()
-        .map(|(&(from, to), tie)| {
+        .filter_map(|(&(from, to), tie)| {
             let names = (
-                full_name(program, graph, from),
-                full_name(program, graph, to),
+                full_name(program, graph, from)?,
+                full_name(program, graph, to)?,
             );
-            (names, tie)
+            Some((names, tie))
         })
         .collect();
     let circle = circle_report(program, "knows", ties);

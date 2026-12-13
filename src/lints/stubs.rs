@@ -13,10 +13,12 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         .stub_fns
         .iter()
         .filter(|stub| {
-            let file = program.file(stub.file);
-            !file.generated && !file.test && liveness.is_reachable(stub.item)
+            program
+                .file(stub.file)
+                .is_some_and(|file| !file.generated && !file.test)
+                && liveness.is_reachable(stub.item)
         })
-        .map(|stub| report(program, stub))
+        .filter_map(|stub| report(program, stub))
         .collect()
 }
 
@@ -29,8 +31,8 @@ fn and_list(names: &[String]) -> String {
     }
 }
 
-fn report(program: &Program, stub: &StubFn) -> Diagnostic {
-    let name = item_display(program, stub.item);
+fn report(program: &Program, stub: &StubFn) -> Option<Diagnostic> {
+    let name = item_display(program, stub.item)?;
     let unused: Vec<String> = stub
         .unused
         .iter()
@@ -43,7 +45,7 @@ fn report(program: &Program, stub: &StubFn) -> Diagnostic {
     if stub.trait_impl {
         evidence.push("it implements a trait method that has no default body".to_owned());
     }
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::FakeImplementation,
         key: name.clone(),
         message: format!(
@@ -52,7 +54,7 @@ fn report(program: &Program, stub: &StubFn) -> Diagnostic {
             stub.returns
         ),
         location: Some(Location::at(
-            program.file(stub.file).path.clone(),
+            program.file(stub.file)?.path.clone(),
             stub.line,
             stub.column,
         )),
@@ -65,5 +67,5 @@ fn report(program: &Program, stub: &StubFn) -> Diagnostic {
             "returning `{}` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder",
             stub.returns
         ),
-    }
+    })
 }

@@ -12,10 +12,7 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         if item.kind != ItemKind::Field || program.field(id).holds_nothing() {
             continue;
         }
-        let Some(owner_type) = item
-            .parent
-            .filter(|&parent| program.item(parent).kind == ItemKind::Type)
-        else {
+        let Some(owner_type) = item.parent.filter(|&parent| is_type(program, parent)) else {
             continue;
         };
         let Some(thing) = graph.thing_of(id) else {
@@ -30,7 +27,9 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     let mut outside: HashMap<ItemId, Vec<&Use>> = HashMap::new();
     let mut working: HashSet<ItemId> = HashSet::new();
     for usage in &graph.uses {
-        let field = program.item(usage.item);
+        let Some(field) = program.item(usage.item) else {
+            continue;
+        };
         if field.kind != ItemKind::Field {
             continue;
         }
@@ -45,16 +44,14 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
             outside.entry(usage.item).or_default().push(usage);
         } else if usage.user == Some(owner)
             && works(program, usage)
-            && let Some(declaring) = field
-                .parent
-                .filter(|&parent| program.item(parent).kind == ItemKind::Type)
+            && let Some(declaring) = field.parent.filter(|&parent| is_type(program, parent))
         {
             working.insert(declaring);
         }
     }
     let mut diagnostics = Vec::new();
     for (owner_type, (thing, type_fields)) in fields_by_type {
-        if program.item(owner_type).is_cli_dto {
+        if program.item(owner_type).is_none_or(|item| item.is_cli_dto) {
             continue;
         }
         let kept = type_fields
@@ -63,7 +60,9 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         if !kept || !working.contains(&owner_type) {
             continue;
         }
-        let owner_home = graph.thing(thing).home;
+        let Some(owner_home) = graph.thing(thing).map(|thing| thing.home) else {
+            continue;
+        };
         for &field in &type_fields {
             let field_private = !program.field(field).may_escape;
             let uses: Vec<&Use> = outside
@@ -77,7 +76,7 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
                 continue;
             }
             let others = others(program, field, &type_fields, &outside);
-            diagnostics.push(diagnostic(
+            diagnostics.extend(diagnostic(
                 program, graph, owner_type, thing, field, &uses, &others,
             ));
         }
@@ -105,8 +104,8 @@ fn is_benign_access(
 fn is_wrapper_adapter(program: &Program, usage: &Use) -> bool {
     usage.through.is_some_and(|wrapper| {
         matches!(
-            bare_name(program, wrapper).as_str(),
-            "get_mut" | "into_inner"
+            bare_name(program, wrapper).as_deref(),
+            Some("get_mut" | "into_inner")
         )
     })
 }
@@ -125,7 +124,7 @@ fn works(program: &Program, usage: &Use) -> bool {
         .references
         .get(usage.reference)
         .and_then(|reference| reference.holder)
-        .map(|holder| program.item(holder))
+        .and_then(|holder| program.item(holder))
         .is_some_and(|holder| holder.kind == ItemKind::Function && holder.takes_self)
 }
 
@@ -138,9 +137,9 @@ fn others(
     let (mut known, mut kept) = (Vec::new(), Vec::new());
     for &other in fields.iter().filter(|&&other| other != field) {
         match outside.get(&other) {
-            None if !program.field(other).may_escape => kept.push(bare_name(program, other)),
+            None if !program.field(other).may_escape => kept.extend(bare_name(program, other)),
             Some(uses) if uses.iter().any(|usage| !usage.copies) => {
-                known.push(bare_name(program, other));
+                known.extend(bare_name(program, other));
             }
             None | Some(_) => {}
         }
@@ -155,9 +154,15 @@ fn others(
     others
 }
 
-fn bare_name(program: &Program, field: ItemId) -> String {
-    let name = &program.item(field).name;
-    name.rsplit("::").next().unwrap_or(name).to_owned()
+fn bare_name(program: &Program, field: ItemId) -> Option<String> {
+    let name = &program.item(field)?.name;
+    Some(name.rsplit("::").next().unwrap_or(name).to_owned())
+}
+
+fn is_type(program: &Program, id: ItemId) -> bool {
+    program
+        .item(id)
+        .is_some_and(|item| item.kind == ItemKind::Type)
 }
 
 fn diagnostic(
@@ -168,7 +173,7 @@ fn diagnostic(
     field: ItemId,
     uses: &[&Use],
     others: &[String],
-) -> Diagnostic {
+) -> Option<Diagnostic> {
     let tree = &program.tree;
     let mut sites: BTreeMap<(String, u32), (u32, String)> = BTreeMap::new();
     let mut places: BTreeMap<NodeId, BTreeSet<(String, u32)>> = BTreeMap::new();
@@ -178,13 +183,25 @@ fn diagnostic(
         };
         let from = match reference.holder {
             Some(holder) => item_display(program, holder),
-            None => tree.display(reference.from),
+            None => Some(tree.display(reference.from)),
         };
-        let through = usage.through.map_or(String::new(), |wrapper| {
-            format!(", through `{}`", program.item(wrapper).name)
-        });
+        let Some(from) = from else {
+            continue;
+        };
+        let through = match usage.through {
+            Some(wrapper) => {
+                let Some(wrapper) = program.item(wrapper) else {
+                    continue;
+                };
+                format!(", through `{}`", wrapper.name)
+            }
+            None => String::new(),
+        };
+        let Some(file) = program.file(reference.file) else {
+            continue;
+        };
         // One place per line: the first reference on it gives the column.
-        let site_key = (program.file(reference.file).path.clone(), reference.line);
+        let site_key = (file.path.clone(), reference.line);
         places
             .entry(reference.from)
             .or_default()
@@ -193,9 +210,9 @@ fn diagnostic(
             .entry(site_key)
             .or_insert((reference.column, format!("`{from}`{through}")));
     }
-    let home = tree.display(graph.thing(thing).home);
-    let type_name = &program.item(owner_type).name;
-    let field_name = &program.item(field).name;
+    let home = tree.display(graph.thing(thing)?.home);
+    let type_name = &program.item(owner_type)?.name;
+    let field_name = &program.item(field)?.name;
     // The first place is the finding's location, so it needs none of its own.
     let mut evidence: Vec<String> = sites
         .iter()
@@ -223,7 +240,7 @@ fn diagnostic(
         .collect();
     outsiders.sort_unstable();
     outsiders.dedup();
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::FieldLeak,
         key: format!("{home}::{field_name}"),
         message: format!(
@@ -245,5 +262,5 @@ fn diagnostic(
                 "`{type_name}` is plain data with no invariant tying `{field_name}` to its other fields"
             ),
         ),
-    }
+    })
 }

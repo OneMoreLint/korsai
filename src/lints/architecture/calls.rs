@@ -17,7 +17,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 fn bool_literal_arguments(program: &Program) -> Vec<Diagnostic> {
     let mut by_param: BTreeMap<(ItemId, u32), Vec<&BoolArg>> = BTreeMap::new();
     for arg in &program.bool_args {
-        if program.file(arg.file).generated {
+        if program.file(arg.file).is_none_or(|file| file.generated) {
             continue;
         }
         by_param
@@ -34,14 +34,20 @@ fn bool_literal_arguments(program: &Program) -> Vec<Diagnostic> {
 fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagnostic> {
     let first = args.first()?;
     let callee = first.callee;
-    if !handwritten(program, program.item(callee)) {
+    if !handwritten(program, program.item(callee)?) {
         return None;
     }
     let location = item_location(program, callee)?;
-    let name = item_display(program, callee);
+    let name = item_display(program, callee)?;
     let param = first.param_name.clone();
     args.sort_by(|a, b| {
-        let at = |arg: &BoolArg| (program.file(arg.file).path.as_str(), arg.line, arg.column);
+        let at = |arg: &BoolArg| {
+            (
+                program.file(arg.file).map(|file| file.path.as_str()),
+                arg.line,
+                arg.column,
+            )
+        };
         at(a).cmp(&at(b))
     });
     let mut codes: Vec<String> = args.iter().map(|arg| format!("`{}`", arg.code)).collect();
@@ -50,19 +56,19 @@ fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagno
     let mut evidence: Vec<String> = args
         .iter()
         .take(HELD_IN_MIND)
-        .map(|arg| {
+        .filter_map(|arg| {
             let what = match arg.via {
                 BoolArgVia::Literal => "",
                 BoolArgVia::Local => ", a local bound to a literal",
                 BoolArgVia::Const => ", a constant set to a literal",
             };
-            format!(
+            Some(format!(
                 "{}:{}:{}: passes `{}`{what}",
-                program.file(arg.file).path,
+                program.file(arg.file)?.path,
                 arg.line,
                 arg.column,
                 arg.code
-            )
+            ))
         })
         .collect();
     if args.len() > HELD_IN_MIND {
@@ -94,7 +100,7 @@ fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagno
 fn tuple_returns_indexed(program: &Program) -> Vec<Diagnostic> {
     let mut by_callee: BTreeMap<ItemId, Vec<&TupleIndex>> = BTreeMap::new();
     for read in &program.tuple_indexes {
-        if program.file(read.file).generated {
+        if program.file(read.file).is_none_or(|file| file.generated) {
             continue;
         }
         by_callee.entry(read.callee).or_default().push(read);
@@ -107,15 +113,15 @@ fn tuple_returns_indexed(program: &Program) -> Vec<Diagnostic> {
 
 fn report_tuple_indexes(program: &Program, mut reads: Vec<&TupleIndex>) -> Option<Diagnostic> {
     let callee = reads.first()?.callee;
-    if !handwritten(program, program.item(callee)) {
+    if !handwritten(program, program.item(callee)?) {
         return None;
     }
     let location = item_location(program, callee)?;
-    let name = item_display(program, callee);
+    let name = item_display(program, callee)?;
     reads.sort_by(|a, b| {
         let at = |read: &TupleIndex| {
             (
-                program.file(read.file).path.as_str(),
+                program.file(read.file).map(|file| file.path.as_str()),
                 read.line,
                 read.column,
             )
@@ -129,14 +135,14 @@ fn report_tuple_indexes(program: &Program, mut reads: Vec<&TupleIndex>) -> Optio
     let mut evidence: Vec<String> = reads
         .iter()
         .take(HELD_IN_MIND)
-        .map(|read| {
-            format!(
+        .filter_map(|read| {
+            Some(format!(
                 "{}:{}:{}: reads `.{}`",
-                program.file(read.file).path,
+                program.file(read.file)?.path,
                 read.line,
                 read.column,
                 read.index
-            )
+            ))
         })
         .collect();
     if reads.len() > HELD_IN_MIND {

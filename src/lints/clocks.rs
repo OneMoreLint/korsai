@@ -14,7 +14,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     }
     tests
         .into_iter()
-        .map(|((file, holder), uses)| report(program, file, holder, uses))
+        .filter_map(|((file, holder), uses)| report(program, file, holder, uses))
         .collect()
 }
 
@@ -23,9 +23,9 @@ fn report(
     file: FileId,
     holder: Option<ItemId>,
     uses: Vec<&ClockUse>,
-) -> Diagnostic {
-    let path = &program.file(file).path;
-    let test = subject(program, file, holder);
+) -> Option<Diagnostic> {
+    let path = &program.file(file)?.path;
+    let test = subject(program, file, holder)?;
     let waits = uses.iter().any(|clock| !clock.call.ends_with("::now"));
     let reads = uses.iter().any(|clock| clock.call.ends_with("::now"));
     let fix = fix(&test, waits, reads);
@@ -50,7 +50,7 @@ fn report(
         })
         .collect();
     let summary = summarize_sites(path, sites, "more call");
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::TimeInTest,
         message: format!("`{test}` uses the real clock: {}", summary.labels),
         key: test,
@@ -61,7 +61,7 @@ fn report(
             Lint::TimeInTest,
             "the test measures real time on purpose, such as a timeout guard, and its margin is wide enough that a slow machine cannot fail it",
         ),
-    }
+    })
 }
 
 fn fix(test: &str, waits: bool, reads: bool) -> String {

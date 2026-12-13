@@ -5,7 +5,7 @@ use super::report::{
     summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{BlockingCall, FileId, ItemId, ItemKind, Program};
+use crate::facts::{BlockingCall, FileId, Item, ItemId, ItemKind, Program};
 
 const MAX_TRANSITIVE_DEPTH: usize = 4;
 
@@ -15,13 +15,16 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut sync_blocking: HashMap<ItemId, Vec<&BlockingCall>> = HashMap::new();
 
     for call in &program.blocking_calls {
-        let file = program.file(call.file);
+        let Some(file) = program.file(call.file) else {
+            continue;
+        };
         if file.generated || file.test {
             continue;
         }
         if call
             .holder
-            .is_some_and(|holder| program.item(holder).is_test())
+            .and_then(|holder| program.item(holder))
+            .is_some_and(Item::is_test)
         {
             continue;
         }
@@ -40,7 +43,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 
     let mut diagnostics: Vec<Diagnostic> = direct
         .into_iter()
-        .map(|((file, holder), calls)| report_direct(program, file, holder, calls))
+        .filter_map(|((file, holder), calls)| report_direct(program, file, holder, calls))
         .collect();
 
     if sync_blocking.is_empty() {
@@ -59,12 +62,13 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         }
         if item
             .file
-            .is_some_and(|f| program.file(f).generated || program.file(f).test)
+            .and_then(|f| program.file(f))
+            .is_some_and(|file| file.generated || file.test)
         {
             continue;
         }
         if let Some((chain, calls)) = find_transitive_blocking(id, &callees_of, &sync_blocking) {
-            diagnostics.push(report_transitive(program, id, &chain, calls));
+            diagnostics.extend(report_transitive(program, id, &chain, calls));
         }
     }
 
@@ -83,8 +87,10 @@ fn build_sync_call_graph(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
         if holder == reference.item {
             continue;
         }
-        let source = program.item(holder);
-        let target = program.item(reference.item);
+        let (Some(source), Some(target)) = (program.item(holder), program.item(reference.item))
+        else {
+            continue;
+        };
         if source.is_test()
             || target.is_test()
             || source.kind != ItemKind::Function
@@ -144,13 +150,13 @@ fn report_direct(
     file: FileId,
     holder: Option<ItemId>,
     calls: Vec<&BlockingCall>,
-) -> Diagnostic {
-    let path = &program.file(file).path;
-    let subject = subject(program, file, holder);
-    let runs = holder.map_or_else(
-        || format!("async code in `{subject}`"),
-        |id| runs_async(program, id),
-    );
+) -> Option<Diagnostic> {
+    let path = &program.file(file)?.path;
+    let subject = subject(program, file, holder)?;
+    let runs = match holder {
+        Some(id) => runs_async(program, id)?,
+        None => format!("async code in `{subject}`"),
+    };
     let fix = format!(
         "in `{subject}`, {}",
         offload(calls.iter().map(|call| call.call.as_str()))
@@ -174,7 +180,7 @@ fn report_direct(
         .notes
         .extend(holder.and_then(|id| startup_note(program, id)));
 
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::BlockingInAsync,
         key: subject,
         message: format!(
@@ -185,7 +191,7 @@ fn report_direct(
         evidence: summary.notes,
         fix,
         legit_if,
-    }
+    })
 }
 
 fn report_transitive(
@@ -193,23 +199,22 @@ fn report_transitive(
     async_fn: ItemId,
     chain: &[ItemId],
     calls: &[&BlockingCall],
-) -> Diagnostic {
-    let subject = item_display(program, async_fn);
+) -> Option<Diagnostic> {
+    let subject = item_display(program, async_fn)?;
     let location = item_location(program, async_fn);
     let mut sorted_calls: Vec<&BlockingCall> = calls.to_vec();
     sorted_calls.sort_by(|a, b| (a.line, a.column, &a.call).cmp(&(b.line, b.column, &b.call)));
     let chain_str = chain
         .iter()
         .map(|&id| item_display(program, id))
-        .collect::<Vec<_>>()
+        .collect::<Option<Vec<_>>>()?
         .join(" -> ");
     let mut evidence = vec![format!("call chain: {chain_str}")];
     for entry in sorted_calls.iter().take(HELD_IN_MIND) {
-        let loc = Location::at(
-            program.file(entry.file).path.clone(),
-            entry.line,
-            entry.column,
-        );
+        let Some(file) = program.file(entry.file) else {
+            continue;
+        };
+        let loc = Location::at(file.path.clone(), entry.line, entry.column);
         evidence.push(format!("{}: `{}`", clickable(&loc), entry.call));
     }
     let mut unique_calls: Vec<String> = sorted_calls
@@ -219,27 +224,28 @@ fn report_transitive(
     unique_calls.sort();
     unique_calls.dedup();
     evidence.extend(startup_note(program, async_fn));
-    let blocking_fn = chain
-        .last()
-        .map_or_else(|| subject.clone(), |&id| item_display(program, id));
+    let blocking_fn = match chain.last() {
+        Some(&id) => item_display(program, id)?,
+        None => subject.clone(),
+    };
     let fix = format!(
         "call `{blocking_fn}` through `tokio::task::spawn_blocking` from `{subject}`; or make `{blocking_fn}` async and, in it, {}",
         offload(sorted_calls.iter().map(|call| call.call.as_str()))
     );
 
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::BlockingInAsync,
         key: subject.clone(),
         message: format!(
             "{} transitively calls blocking operations: {}",
-            runs_async(program, async_fn),
+            runs_async(program, async_fn)?,
             listed(&unique_calls)
         ),
         location,
         evidence,
         fix,
         legit_if: legit_if(program, Some(async_fn)),
-    }
+    })
 }
 
 /// How to take `calls` off the executor: their async versions where korsai knows them, else
@@ -277,10 +283,7 @@ fn async_version(call: &str) -> Option<String> {
 }
 
 fn legit_if(program: &Program, holder: Option<ItemId>) -> String {
-    let in_main = holder.is_some_and(|id| {
-        let item = program.item(id);
-        item.is_entry_or_ffi && item.name == "main"
-    });
+    let in_main = holder.is_some_and(|id| is_main(program, id));
     let condition = if in_main {
         "this is one-off setup in `main` that finishes before the runtime does other work"
     } else {
@@ -291,25 +294,30 @@ fn legit_if(program: &Program, holder: Option<ItemId>) -> String {
 
 /// How the subject runs on the executor: an `async fn`, a function returning a future
 /// built from an `async` block, or a plain function holding async blocks.
-fn runs_async(program: &Program, id: ItemId) -> String {
-    let item = program.item(id);
-    let name = item_display(program, id);
-    if item.is_async {
+fn runs_async(program: &Program, id: ItemId) -> Option<String> {
+    let item = program.item(id)?;
+    let name = item_display(program, id)?;
+    Some(if item.is_async {
         format!("async `{name}`")
     } else if item.async_like {
         format!("`{name}` runs on the async executor and")
     } else {
         format!("async code in `{name}`")
-    }
+    })
 }
 
 /// `#[tokio::main] async fn main` blocking before it spawns anything stalls only startup;
 /// it is still reported, but marked so it can be told apart from request-path blocking.
 fn startup_note(program: &Program, id: ItemId) -> Option<String> {
-    let item = program.item(id);
-    (item.is_entry_or_ffi && item.name == "main").then(|| {
+    is_main(program, id).then(|| {
         "startup code in `main`: it blocks the runtime before anything else runs; \
          move it before the runtime starts or offload it if it is not one-off setup"
             .to_owned()
     })
+}
+
+fn is_main(program: &Program, id: ItemId) -> bool {
+    program
+        .item(id)
+        .is_some_and(|item| item.is_entry_or_ffi && item.name == "main")
 }

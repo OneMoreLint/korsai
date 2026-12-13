@@ -23,16 +23,19 @@ fn impls_away(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagno
         if item.kind != ItemKind::Impl || !handwritten(program, item) {
             continue;
         }
-        let Some(self_type) = item
-            .parent
-            .filter(|&parent| program.item(parent).kind == ItemKind::Type)
-        else {
+        let Some(self_type) = item.parent.filter(|&parent| {
+            program
+                .item(parent)
+                .is_some_and(|item| item.kind == ItemKind::Type)
+        }) else {
             continue;
         };
         if item_location(program, self_type).is_some_and(|at| generated(&at.file)) {
             continue;
         }
-        let type_home = program.item(self_type).owner;
+        let Some(type_home) = program.item(self_type).map(|item| item.owner) else {
+            continue;
+        };
         if item.owner == type_home {
             continue;
         }
@@ -40,14 +43,17 @@ fn impls_away(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagno
             let Some(&trait_item) = local_traits.get(&id) else {
                 continue;
             };
-            if item.owner == program.item(trait_item).owner {
+            if program
+                .item(trait_item)
+                .is_none_or(|trait_def| trait_def.owner == item.owner)
+            {
                 continue;
             }
             Some(trait_item)
         } else {
             None
         };
-        diagnostics.push(diagnostic(program, id, self_type, trait_item));
+        diagnostics.extend(diagnostic(program, id, self_type, trait_item));
     }
     diagnostics
 }
@@ -57,20 +63,22 @@ fn diagnostic(
     impl_item: ItemId,
     self_type: ItemId,
     trait_item: Option<ItemId>,
-) -> Diagnostic {
+) -> Option<Diagnostic> {
     let tree = &program.tree;
-    let item = program.item(impl_item);
+    let item = program.item(impl_item)?;
     let here = tree.display(item.owner);
-    let type_name = &program.item(self_type).name;
+    let self_def = program.item(self_type)?;
+    let type_name = &self_def.name;
     let defined = |id: ItemId| {
-        item_location(program, id).map_or_else(
-            || format!("`{}`", item_display(program, id)),
-            |at| format!("`{}` at {}", item_display(program, id), clickable(&at)),
-        )
+        let path = item_display(program, id)?;
+        Some(item_location(program, id).map_or_else(
+            || format!("`{path}`"),
+            |at| format!("`{path}` at {}", clickable(&at)),
+        ))
     };
-    let type_path = item_display(program, self_type);
-    let type_home_path = tree.display(program.item(self_type).owner);
-    let mut evidence = vec![format!("the type is {}", defined(self_type))];
+    let type_path = item_display(program, self_type)?;
+    let type_home_path = tree.display(self_def.owner);
+    let mut evidence = vec![format!("the type is {}", defined(self_type)?)];
     let (message, fix, legit_if) = match trait_item {
         None => (
             format!(
@@ -89,18 +97,17 @@ fn diagnostic(
             ),
         ),
         Some(trait_item) => {
-            evidence.push(format!("the trait is {}", defined(trait_item)));
-            let trait_home_path = tree.display(program.item(trait_item).owner);
+            evidence.push(format!("the trait is {}", defined(trait_item)?));
+            let trait_def = program.item(trait_item)?;
+            let trait_home_path = tree.display(trait_def.owner);
             (
                 format!(
                     "`{}` is written in `{here}`, a module of neither the type `{type_name}` nor the trait `{}`",
-                    item.name,
-                    program.item(trait_item).name
+                    item.name, trait_def.name
                 ),
                 format!(
                     "move `{}` into `{type_home_path}` beside `{type_name}`, or into `{trait_home_path}` beside `{}`",
-                    item.name,
-                    program.item(trait_item).name
+                    item.name, trait_def.name
                 ),
                 legit(
                     Lint::ImplAwayFromType,
@@ -111,15 +118,15 @@ fn diagnostic(
             )
         }
     };
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::ImplAwayFromType,
-        key: item_display(program, impl_item),
+        key: item_display(program, impl_item)?,
         message,
         location: item_location(program, impl_item),
         evidence,
         fix,
         legit_if,
-    }
+    })
 }
 
 /// Pure getters that hand out a field which reaches at least as far as the getter itself.
@@ -138,7 +145,9 @@ fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
         if lent.len() + copied.len() != 1 {
             continue;
         }
-        let accessor = program.item(accessor_id);
+        let Some(accessor) = program.item(accessor_id) else {
+            continue;
+        };
         if !handwritten(program, accessor) {
             continue;
         }
@@ -148,7 +157,9 @@ fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
             .copied()
             .filter(|&field| {
                 program.field(field).may_escape
-                    && (program.item(field).exported || !accessor.exported)
+                    && program
+                        .item(field)
+                        .is_some_and(|field| field.exported || !accessor.exported)
             })
             .collect();
         if open.is_empty() {
@@ -156,24 +167,26 @@ fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
         }
         let names: Vec<String> = open
             .iter()
-            .map(|&field| {
-                let name = &program.item(field).name;
-                format!("`{}`", name.rsplit("::").next().unwrap_or(name))
+            .filter_map(|&field| {
+                let name = &program.item(field)?.name;
+                Some(format!("`{}`", name.rsplit("::").next().unwrap_or(name)))
             })
             .collect();
         let evidence = open
             .iter()
-            .map(|&field| {
+            .filter_map(|&field| {
                 let at = item_location(program, field)
                     .map_or_else(String::new, |at| format!(" at {}", clickable(&at)));
-                format!(
+                Some(format!(
                     "the field `{}`{at} is not private, so callers reach it without `{}`",
-                    program.item(field).name,
+                    program.item(field)?.name,
                     accessor.name
-                )
+                ))
             })
             .collect();
-        let accessor_path = item_display(program, accessor_id);
+        let Some(accessor_path) = item_display(program, accessor_id) else {
+            continue;
+        };
         diagnostics.push(Diagnostic {
             lint: Lint::AccessorBesidePubField,
             key: accessor_path.clone(),

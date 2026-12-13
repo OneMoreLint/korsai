@@ -35,13 +35,17 @@ impl Graph {
         let uses = uses(program, &thing_of);
         let mut knows: Vec<Vec<usize>> = vec![Vec::new(); things.len()];
         for usage in &uses {
-            if program.item(usage.item).kind == ItemKind::Type {
+            if program
+                .item(usage.item)
+                .is_none_or(|item| item.kind == ItemKind::Type)
+            {
                 continue;
             }
-            if let (Some(user), Some(used)) = (usage.user, thing_of[usage.item.index()])
+            if let (Some(user), Some(used)) = (usage.user, thing_in(&thing_of, usage.item))
                 && user != used
+                && let Some(known) = knows.get_mut(user.index())
             {
-                knows[user.index()].push(used.index());
+                known.push(used.index());
             }
         }
         let tangles: Vec<Vec<ThingId>> = circles(&knows)
@@ -51,7 +55,9 @@ impl Graph {
         let mut tangle_of = vec![None; things.len()];
         for (index, members) in tangles.iter().enumerate() {
             for member in members {
-                tangle_of[member.index()] = Some(TangleId::new(index));
+                if let Some(slot) = tangle_of.get_mut(member.index()) {
+                    *slot = Some(TangleId::new(index));
+                }
             }
         }
         Graph {
@@ -63,12 +69,12 @@ impl Graph {
         }
     }
 
-    pub fn thing(&self, id: ThingId) -> &Thing {
-        &self.things[id.index()]
+    pub fn thing(&self, id: ThingId) -> Option<&Thing> {
+        self.things.get(id.index())
     }
 
     pub fn thing_of(&self, item: ItemId) -> Option<ThingId> {
-        self.thing_of.get(item.index()).copied().flatten()
+        thing_in(&self.thing_of, item)
     }
 
     pub fn tangle_of(&self, thing: ThingId) -> Option<TangleId> {
@@ -84,20 +90,25 @@ fn things(program: &Program) -> (Vec<Thing>, Vec<Option<ThingId>>) {
         let id = ItemId::new(index);
         let mut root = id;
         for _ in 0..64 {
-            match program.item(root).parent {
+            match program.item(root).and_then(|item| item.parent) {
                 Some(parent) => root = parent,
                 None => break,
             }
         }
-        let item = program.item(root);
+        let (Some(part_item), Some(item)) = (program.item(id), program.item(root)) else {
+            continue;
+        };
         let is_thing = matches!(
             item.kind,
             ItemKind::Type | ItemKind::Function | ItemKind::Constant
         );
-        if !is_thing || program.item(id).in_test_scope() || item.in_test_scope() {
+        if !is_thing || part_item.in_test_scope() || item.in_test_scope() {
             continue;
         }
-        let thing = *of_root[root.index()].get_or_insert_with(|| {
+        let Some(slot) = of_root.get_mut(root.index()) else {
+            continue;
+        };
+        let thing = *slot.get_or_insert_with(|| {
             things.push(Thing {
                 item: root,
                 home: item.owner,
@@ -116,10 +127,12 @@ fn uses(program: &Program, thing_of: &[Option<ThingId>]) -> Vec<Use> {
         if reference.test || reference.foreign_macro || reference.holder.is_some_and(is_wrapper) {
             continue;
         }
-        let from = reference.holder.and_then(|holder| thing_of[holder.index()]);
+        let from = reference
+            .holder
+            .and_then(|holder| thing_in(thing_of, holder));
         let through = Some(reference.item).filter(|&item| is_wrapper(item));
         for (item, copies) in behind(program, reference) {
-            if thing_of[item.index()].is_some() {
+            if thing_in(thing_of, item).is_some() {
                 uses.push(Use {
                     reference: index,
                     user: from,
@@ -131,6 +144,10 @@ fn uses(program: &Program, thing_of: &[Option<ThingId>]) -> Vec<Use> {
         }
     }
     uses
+}
+
+fn thing_in(thing_of: &[Option<ThingId>], item: ItemId) -> Option<ThingId> {
+    thing_of.get(item.index()).copied().flatten()
 }
 
 fn behind(program: &Program, reference: &Reference) -> Vec<(ItemId, bool)> {
@@ -156,47 +173,42 @@ fn behind(program: &Program, reference: &Reference) -> Vec<(ItemId, bool)> {
 }
 
 pub fn circles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    const UNSEEN: usize = usize::MAX;
-    let count = edges.len();
-    let mut index = vec![UNSEEN; count];
-    let mut low = vec![0; count];
-    let mut on_stack = vec![false; count];
+    let mut visits: Vec<Option<Visit>> = vec![None; edges.len()];
     let mut stack = Vec::new();
     let mut next = 0;
     let mut found = Vec::new();
-    for start in 0..count {
-        if index[start] != UNSEEN {
+    for start in 0..edges.len() {
+        if !matches!(visits.get(start), Some(None)) {
             continue;
         }
         let mut work = vec![(start, 0)];
-        index[start] = next;
-        low[start] = next;
-        next += 1;
-        stack.push(start);
-        on_stack[start] = true;
+        enter(&mut visits, &mut stack, &mut next, start);
         while let Some(&mut (node, ref mut edge)) = work.last_mut() {
-            if let Some(&to) = edges[node].get(*edge) {
+            if let Some(&to) = edges.get(node).and_then(|out| out.get(*edge)) {
                 *edge += 1;
-                if index[to] == UNSEEN {
-                    index[to] = next;
-                    low[to] = next;
-                    next += 1;
-                    stack.push(to);
-                    on_stack[to] = true;
-                    work.push((to, 0));
-                } else if on_stack[to] {
-                    low[node] = low[node].min(index[to]);
+                match visits.get(to).copied().flatten() {
+                    None => {
+                        enter(&mut visits, &mut stack, &mut next, to);
+                        work.push((to, 0));
+                    }
+                    Some(seen) if seen.on_stack => lower(&mut visits, node, seen.order),
+                    Some(_) => {}
                 }
                 continue;
             }
             work.pop();
+            let Some(visit) = visits.get(node).copied().flatten() else {
+                continue;
+            };
             if let Some(&(parent, _)) = work.last() {
-                low[parent] = low[parent].min(low[node]);
+                lower(&mut visits, parent, visit.low);
             }
-            if low[node] == index[node] {
+            if visit.low == visit.order {
                 let mut component = Vec::new();
                 while let Some(member) = stack.pop() {
-                    on_stack[member] = false;
+                    if let Some(Some(seen)) = visits.get_mut(member) {
+                        seen.on_stack = false;
+                    }
                     component.push(member);
                     if member == node {
                         break;
@@ -211,6 +223,32 @@ pub fn circles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     }
     found.sort();
     found
+}
+
+/// Where the search of `circles` met a node, and the earliest node it reaches.
+#[derive(Clone, Copy)]
+struct Visit {
+    order: usize,
+    low: usize,
+    on_stack: bool,
+}
+
+fn enter(visits: &mut [Option<Visit>], stack: &mut Vec<usize>, next: &mut usize, node: usize) {
+    if let Some(slot) = visits.get_mut(node) {
+        *slot = Some(Visit {
+            order: *next,
+            low: *next,
+            on_stack: true,
+        });
+        *next += 1;
+        stack.push(node);
+    }
+}
+
+fn lower(visits: &mut [Option<Visit>], node: usize, reached: usize) {
+    if let Some(Some(visit)) = visits.get_mut(node) {
+        visit.low = visit.low.min(reached);
+    }
 }
 
 impl ThingId {

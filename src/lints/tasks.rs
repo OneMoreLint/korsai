@@ -8,16 +8,17 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .detached_tasks
         .iter()
         .filter(|task| {
-            let file = program.file(task.file);
-            !file.generated && !file.test
+            program
+                .file(task.file)
+                .is_some_and(|file| !file.generated && !file.test)
         })
-        .map(|task| report(program, task))
+        .filter_map(|task| report(program, task))
         .collect()
 }
 
-fn report(program: &Program, task: &DetachedTask) -> Diagnostic {
-    let path = &program.file(task.file).path;
-    let subject = subject(program, task.file, task.holder);
+fn report(program: &Program, task: &DetachedTask) -> Option<Diagnostic> {
+    let path = &program.file(task.file)?.path;
+    let subject = subject(program, task.file, task.holder)?;
     let mut evidence = Vec::new();
     if let Some(runs) = &task.runs {
         evidence.push(format!(
@@ -47,7 +48,7 @@ fn report(program: &Program, task: &DetachedTask) -> Diagnostic {
             task.spawner
         )
     };
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::DetachedFallibleTask,
         key: subject.clone(),
         message: format!(
@@ -69,5 +70,5 @@ fn report(program: &Program, task: &DetachedTask) -> Diagnostic {
                 task.output
             ),
         ),
-    }
+    })
 }

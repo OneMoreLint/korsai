@@ -9,12 +9,15 @@ use crate::facts::{Gate, ItemId, ItemKind, Program, Visibility};
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let reached = reached_from_other_modules(program);
     let finding = |id: ItemId| -> Option<Finding<'_>> {
-        let item = program.item(id);
+        let item = program.item(id)?;
         if item.visibility == Visibility::Private
             || item.trait_impl
             || item.kind == ItemKind::Impl
             || item.from_macro
-            || item.file.is_none_or(|file| program.file(file).generated)
+            || item
+                .file
+                .and_then(|file| program.file(file))
+                .is_none_or(|file| file.generated)
             || program
                 .tree
                 .package_of(item.owner)
@@ -31,15 +34,15 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         None
     };
     let mut diagnostics = Vec::new();
-    for index in 0..program.items.len() {
+    for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
         let Some(found) = finding(id) else {
             continue;
         };
-        if program.item(id).parent.and_then(finding).is_some() {
+        if item.parent.and_then(finding).is_some() {
             continue;
         }
-        diagnostics.push(diagnostic(program, id, &found));
+        diagnostics.extend(diagnostic(program, id, &found));
     }
     diagnostics
 }
@@ -53,12 +56,17 @@ enum Finding<'a> {
 fn reached_from_other_modules(program: &Program) -> HashMap<ItemId, Location> {
     let mut reached = HashMap::new();
     for reference in &program.references {
-        let item = program.item(reference.item);
+        let Some(item) = program.item(reference.item) else {
+            continue;
+        };
         if item.gate != Gate::TestItem || program.tree.is_within(reference.from, item.owner) {
             continue;
         }
+        let Some(file) = program.file(reference.file) else {
+            continue;
+        };
         reached.entry(reference.item).or_insert_with(|| Location {
-            file: program.file(reference.file).path.clone(),
+            file: file.path.clone(),
             line: reference.line,
             column: reference.column,
             end: None,
@@ -67,14 +75,15 @@ fn reached_from_other_modules(program: &Program) -> HashMap<ItemId, Location> {
     reached
 }
 
-fn diagnostic(program: &Program, id: ItemId, found: &Finding<'_>) -> Diagnostic {
-    let item = program.item(id);
-    let path = item_display(program, id);
+fn diagnostic(program: &Program, id: ItemId, found: &Finding<'_>) -> Option<Diagnostic> {
+    let item = program.item(id)?;
+    let path = item_display(program, id)?;
     let name = &item.name;
     let package = program
         .tree
         .package_of(item.owner)
-        .map_or_else(String::new, |pkg| program.tree.node(pkg).name.clone());
+        .and_then(|pkg| program.tree.node(pkg))
+        .map_or_else(String::new, |node| node.name.clone());
     let (message, evidence, fix, legit_if) = match found {
         Finding::Feature(feature) => (
             format!(
@@ -105,7 +114,7 @@ fn diagnostic(program: &Program, id: ItemId, found: &Finding<'_>) -> Diagnostic 
             format!("`{name}` is a fixture that the tests of several modules share on purpose"),
         ),
     };
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::TestOnlyApi,
         key: path,
         message,
@@ -113,5 +122,5 @@ fn diagnostic(program: &Program, id: ItemId, found: &Finding<'_>) -> Diagnostic 
         evidence,
         fix,
         legit_if: legit(Lint::TestOnlyApi, &legit_if),
-    }
+    })
 }

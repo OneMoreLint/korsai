@@ -17,7 +17,9 @@ pub struct Tie {
 impl Tie {
     pub fn add(&mut self, program: &Program, item: ItemId, reference: &Reference, module: NodeId) {
         self.items.insert(item);
-        let path = &program.file(reference.file).path;
+        let Some(path) = program.file(reference.file).map(|file| &file.path) else {
+            return;
+        };
         let candidate = (path.as_str(), reference.line, reference.column);
         match self.written.entry(module) {
             Entry::Vacant(entry) => {
@@ -84,7 +86,8 @@ impl Tie {
 fn names(program: &Program, items: &BTreeSet<ItemId>) -> Vec<String> {
     items
         .iter()
-        .map(|&item| program.item(item).name.clone())
+        .filter_map(|&item| program.item(item))
+        .map(|item| item.name.clone())
         .collect()
 }
 
@@ -178,20 +181,25 @@ pub fn handwritten(program: &Program, item: &Item) -> bool {
         && !item.from_macro
         && item
             .file
-            .is_some_and(|file| !program.file(file).generated && !program.file(file).test)
+            .and_then(|file| program.file(file))
+            .is_some_and(|file| !file.generated && !file.test)
 }
 
 /// `module::name` of an item.
-pub fn item_display(program: &Program, id: ItemId) -> String {
-    let item = program.item(id);
-    format!("{}::{}", program.tree.display(item.owner), item.name)
+pub fn item_display(program: &Program, id: ItemId) -> Option<String> {
+    let item = program.item(id)?;
+    Some(format!(
+        "{}::{}",
+        program.tree.display(item.owner),
+        item.name
+    ))
 }
 
 /// What a site is reported under: its holder, else its file.
-pub fn subject(program: &Program, file: FileId, holder: Option<ItemId>) -> String {
+pub fn subject(program: &Program, file: FileId, holder: Option<ItemId>) -> Option<String> {
     match holder {
         Some(id) => item_display(program, id),
-        None => program.file(file).path.clone(),
+        None => program.file(file).map(|file| file.path.clone()),
     }
 }
 
@@ -209,9 +217,9 @@ pub fn clickable(location: &Location) -> String {
 }
 
 pub fn item_location(program: &Program, id: ItemId) -> Option<Location> {
-    let item = program.item(id);
-    item.file
-        .map(|f| Location::at(program.file(f).path.clone(), item.line, item.column))
+    let item = program.item(id)?;
+    let file = program.file(item.file?)?;
+    Some(Location::at(file.path.clone(), item.line, item.column))
 }
 
 pub struct Site<'a> {
@@ -278,17 +286,17 @@ pub fn summarize_sites(path: &str, mut sites: Vec<Site<'_>>, more_noun: &str) ->
     }
 }
 
-pub fn full_name(program: &Program, graph: &Graph, thing: ThingId) -> String {
-    let thing = graph.thing(thing);
-    format!(
+pub fn full_name(program: &Program, graph: &Graph, thing: ThingId) -> Option<String> {
+    let thing = graph.thing(thing)?;
+    Some(format!(
         "{}::{}",
         program.tree.display(thing.home),
-        program.item(thing.item).name
-    )
+        program.item(thing.item)?.name
+    ))
 }
 
 pub fn listed(names: &[String]) -> String {
-    let shown = names[..names.len().min(HELD_IN_MIND)].join(", ");
+    let shown = names.get(..HELD_IN_MIND).unwrap_or(names).join(", ");
     match names.len().saturating_sub(HELD_IN_MIND) {
         0 => shown,
         more => format!("{shown}, +{more} more"),

@@ -25,10 +25,10 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         else {
             continue;
         };
-        hidden
-            .entry(allow)
-            .or_default()
-            .push(item_display(program, id));
+        let Some(name) = item_display(program, id) else {
+            continue;
+        };
+        hidden.entry(allow).or_default().push(name);
     }
 
     let mut diagnostics = Vec::new();

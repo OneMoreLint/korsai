@@ -385,21 +385,23 @@ pub struct TupleIndex {
 }
 
 impl Program {
-    pub fn item(&self, id: ItemId) -> &Item {
-        &self.items[id.index()]
+    pub fn item(&self, id: ItemId) -> Option<&Item> {
+        self.items.get(id.index())
     }
 
-    pub fn file(&self, id: FileId) -> &File {
-        &self.files[id.index()]
+    pub fn file(&self, id: FileId) -> Option<&File> {
+        self.files.get(id.index())
     }
 
     pub fn field(&self, id: ItemId) -> FieldFacts {
-        self.item(id).field.unwrap_or_default()
+        self.item(id)
+            .and_then(|item| item.field)
+            .unwrap_or_default()
     }
 
     /// The feature that gates an item and that only dev-dependency edges switch on.
     pub fn dev_only_gate(&self, id: ItemId) -> Option<&str> {
-        let item = self.item(id);
+        let item = self.item(id)?;
         let features = self
             .dev_only_features
             .get(&self.tree.package_of(item.owner)?)?;

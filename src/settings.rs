@@ -264,13 +264,18 @@ fn matches_path(pattern: &str, path: &str) -> bool {
         .filter(|s| !s.is_empty())
         .collect();
     let path: Vec<&str> = path.split('/').collect();
-    (1..=path.len()).any(|end| segments(&pattern, &path[..end]))
+    (1..=path.len()).any(|end| {
+        path.get(..end)
+            .is_some_and(|ancestor| segments(&pattern, ancestor))
+    })
 }
 
 fn segments(pattern: &[&str], path: &[&str]) -> bool {
     match pattern.split_first() {
         None => path.is_empty(),
-        Some((&"**", rest)) => (0..=path.len()).any(|skip| segments(rest, &path[skip..])),
+        Some((&"**", rest)) => {
+            (0..=path.len()).any(|skip| path.get(skip..).is_some_and(|tail| segments(rest, tail)))
+        }
         Some((first, rest)) => path.split_first().is_some_and(|(segment, others)| {
             glob(first.as_bytes(), segment.as_bytes()) && segments(rest, others)
         }),
@@ -280,7 +285,9 @@ fn segments(pattern: &[&str], path: &[&str]) -> bool {
 fn glob(pattern: &[u8], text: &[u8]) -> bool {
     match pattern.split_first() {
         None => text.is_empty(),
-        Some((b'*', rest)) => (0..=text.len()).any(|skip| glob(rest, &text[skip..])),
+        Some((b'*', rest)) => {
+            (0..=text.len()).any(|skip| text.get(skip..).is_some_and(|tail| glob(rest, tail)))
+        }
         Some((&expected, rest)) => text.split_first().is_some_and(|(&actual, others)| {
             (expected == b'?' || expected == actual) && glob(rest, others)
         }),

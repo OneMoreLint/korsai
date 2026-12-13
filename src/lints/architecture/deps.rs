@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::diagnostic::Location;
@@ -23,7 +24,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             if items.len() == 1
                 && let Some((&item, first)) = items.iter().next()
             {
-                diagnostics.push(diagnostic(program, package, dep, item, first, &uses));
+                diagnostics.extend(diagnostic(program, package, dep, item, first, &uses));
             }
         }
     }
@@ -44,11 +45,13 @@ impl Uses {
     fn collect(program: &Program) -> Uses {
         let mut uses = Uses::default();
         let tree = &program.tree;
-        let at = |file: FileId, line: u32, column: u32| Location {
-            file: program.file(file).path.clone(),
-            line,
-            column,
-            end: None,
+        let at = |file: FileId, line: u32, column: u32| {
+            Some(Location {
+                file: program.file(file)?.path.clone(),
+                line,
+                column,
+                end: None,
+            })
         };
         for reference in &program.references {
             if reference.test || tree.is_test(reference.from) {
@@ -56,7 +59,9 @@ impl Uses {
             }
             if let (Some(from), Some(dep)) = (
                 tree.package_of(reference.from),
-                tree.package_of(program.item(reference.item).owner),
+                program
+                    .item(reference.item)
+                    .and_then(|item| tree.package_of(item.owner)),
             ) && from != dep
             {
                 uses.add((from, dep), reference.item, || {
@@ -89,13 +94,13 @@ impl Uses {
         uses
     }
 
-    fn add(&mut self, pair: (NodeId, NodeId), item: ItemId, at: impl FnOnce() -> Location) {
+    fn add(&mut self, pair: (NodeId, NodeId), item: ItemId, at: impl FnOnce() -> Option<Location>) {
         self.users.entry(item).or_default().insert(pair.0);
-        self.items
-            .entry(pair)
-            .or_default()
-            .entry(item)
-            .or_insert_with(at);
+        if let Entry::Vacant(slot) = self.items.entry(pair).or_default().entry(item)
+            && let Some(location) = at()
+        {
+            slot.insert(location);
+        }
     }
 }
 
@@ -106,11 +111,11 @@ fn diagnostic(
     item: ItemId,
     first: &Location,
     uses: &Uses,
-) -> Diagnostic {
+) -> Option<Diagnostic> {
     let tree = &program.tree;
-    let here = &tree.node(package).name;
-    let there = &tree.node(dep).name;
-    let path = item_display(program, item);
+    let here = &tree.node(package)?.name;
+    let there = &tree.node(dep)?.name;
+    let path = item_display(program, item)?;
     let mut evidence = vec![format!(
         "the only item of `{there}` that production code of `{here}` uses is `{path}`"
     )];
@@ -123,7 +128,7 @@ fn diagnostic(
         .into_iter()
         .flatten()
         .filter(|&&user| user != package)
-        .map(|&user| tree.node(user).name.as_str())
+        .filter_map(|&user| tree.node(user).map(|node| node.name.as_str()))
         .collect();
     let fix = if others.is_empty() {
         evidence.push(format!("no other workspace crate uses `{path}`"));
@@ -139,7 +144,7 @@ fn diagnostic(
             "move `{path}` into a crate that `{here}` and its other users already depend on, and remove `{there}` from the `[dependencies]` of `{here}`"
         )
     };
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::DependencyForOneItem,
         key: format!("{here} -> {there}"),
         message: format!("`{here}` depends on `{there}` for one item, `{path}`"),
@@ -152,5 +157,5 @@ fn diagnostic(
                 "`{there}` is a small crate that owns `{path}`, and `{here}` depends on it on purpose"
             ),
         ),
-    }
+    })
 }

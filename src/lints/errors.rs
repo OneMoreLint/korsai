@@ -5,7 +5,7 @@ use super::report::{
     summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ErrorTextMatch, FileId, ItemId, Program, SwallowedError};
+use crate::facts::{ErrorTextMatch, FileId, Item, ItemId, Program, SwallowedError};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = check_silent_errors(program);
@@ -17,13 +17,16 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 fn check_silent_errors(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<(FileId, Option<ItemId>), Vec<&SwallowedError>> = BTreeMap::new();
     for swallowed in &program.swallowed_errors {
-        let file = program.file(swallowed.file);
+        let Some(file) = program.file(swallowed.file) else {
+            continue;
+        };
         if file.generated || file.test {
             continue;
         }
         if swallowed
             .holder
-            .is_some_and(|holder| program.item(holder).is_test())
+            .and_then(|holder| program.item(holder))
+            .is_some_and(Item::is_test)
         {
             continue;
         }
@@ -34,7 +37,7 @@ fn check_silent_errors(program: &Program) -> Vec<Diagnostic> {
     }
     grouped
         .into_iter()
-        .map(|((file, holder), sites)| report_silent(program, file, holder, sites))
+        .filter_map(|((file, holder), sites)| report_silent(program, file, holder, sites))
         .collect()
 }
 
@@ -43,9 +46,9 @@ fn report_silent(
     file: FileId,
     holder: Option<ItemId>,
     sites: Vec<&SwallowedError>,
-) -> Diagnostic {
-    let path = &program.file(file).path;
-    let subject = subject(program, file, holder);
+) -> Option<Diagnostic> {
+    let path = &program.file(file)?.path;
+    let subject = subject(program, file, holder)?;
     let sites = sites
         .into_iter()
         .map(|entry| Site {
@@ -61,7 +64,7 @@ fn report_silent(
         .collect();
     let summary = summarize_sites(path, sites, "more site");
 
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::SilentError,
         message: format!("`{subject}` silently discards errors: {}", summary.labels),
         location: summary.location,
@@ -75,7 +78,7 @@ fn report_silent(
             "every error dropped here cannot happen or does not matter, such as best-effort cleanup",
         ),
         key: subject,
-    }
+    })
 }
 
 fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
@@ -86,12 +89,15 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
         }
         if item
             .file
-            .is_some_and(|f| program.file(f).generated || program.file(f).test)
+            .and_then(|f| program.file(f))
+            .is_some_and(|file| file.generated || file.test)
         {
             continue;
         }
         let id = ItemId::new(index);
-        let name = item_display(program, id);
+        let Some(name) = item_display(program, id) else {
+            continue;
+        };
         diagnostics.push(Diagnostic {
             lint: Lint::StringlyError,
             message: format!(
@@ -117,7 +123,9 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
 fn check_matched_texts(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<ItemId, Vec<&ErrorTextMatch>> = BTreeMap::new();
     for found in &program.error_text_matches {
-        let file = program.file(found.file);
+        let Some(file) = program.file(found.file) else {
+            continue;
+        };
         if file.generated || file.test {
             continue;
         }
@@ -125,7 +133,7 @@ fn check_matched_texts(program: &Program) -> Vec<Diagnostic> {
     }
     grouped
         .into_iter()
-        .map(|(producer, sites)| report_matched(program, producer, sites))
+        .filter_map(|(producer, sites)| report_matched(program, producer, sites))
         .collect()
 }
 
@@ -133,30 +141,30 @@ fn report_matched(
     program: &Program,
     producer: ItemId,
     mut sites: Vec<&ErrorTextMatch>,
-) -> Diagnostic {
-    sites.sort_by(|a, b| {
-        (&program.file(a.file).path, a.line, a.column).cmp(&(
-            &program.file(b.file).path,
-            b.line,
-            b.column,
-        ))
+) -> Option<Diagnostic> {
+    sites.sort_by_key(|site| {
+        (
+            program.file(site.file).map(|file| file.path.as_str()),
+            site.line,
+            site.column,
+        )
     });
-    let name = item_display(program, producer);
+    let name = item_display(program, producer)?;
     let error = sites.first().map_or("", |site| site.error.as_str());
     let mut evidence: Vec<String> = sites
         .iter()
         .take(HELD_IN_MIND)
         .enumerate()
-        .map(|(index, site)| {
+        .filter_map(|(index, site)| {
             let read = format!(
                 "`{}` reads the text of the `{}` that `{name}` returns",
                 site.code, site.error
             );
             if index == 0 {
-                read
+                Some(read)
             } else {
-                let path = &program.file(site.file).path;
-                format!("{path}:{}:{}: {read}", site.line, site.column)
+                let path = &program.file(site.file)?.path;
+                Some(format!("{path}:{}:{}: {read}", site.line, site.column))
             }
         })
         .collect();
@@ -168,11 +176,13 @@ fn report_matched(
     }
     let checks: BTreeSet<&str> = sites.iter().map(|site| site.method.as_str()).collect();
     let checks: Vec<String> = checks.iter().map(|check| format!("`{check}`")).collect();
-    let location = sites.first().map(|site| Location {
-        file: program.file(site.file).path.clone(),
-        line: site.line,
-        column: site.column,
-        end: Some(site.end),
+    let location = sites.first().and_then(|site| {
+        Some(Location {
+            file: program.file(site.file)?.path.clone(),
+            line: site.line,
+            column: site.column,
+            end: Some(site.end),
+        })
     });
     let fix = if is_text_type(error) {
         format!(
@@ -183,7 +193,7 @@ fn report_matched(
             "match on the variants of `{error}` instead of its text; add a variant to `{error}` for a failure that has none"
         )
     };
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::StringlyMatchedError,
         message: format!(
             "callers tell the errors of `{name}` apart by their text with {}",
@@ -197,7 +207,7 @@ fn report_matched(
             "the text comes from outside the program and has no structure to match, such as the message of a remote peer",
         ),
         key: name,
-    }
+    })
 }
 
 fn is_text_type(error: &str) -> bool {

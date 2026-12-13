@@ -161,7 +161,8 @@ fn comment(line: &str) -> Option<Comment<'_>> {
         .into_iter()
         .filter_map(|marker| line.find(marker))
         .min()?;
-    let before = line[..at].trim_end();
+    let (before, body) = line.split_at_checked(at)?;
+    let before = before.trim_end();
     let (code, opener) = ["//!", "///", "//"]
         .into_iter()
         .find_map(|opener| before.strip_suffix(opener).map(|code| (code, opener)))?;
@@ -170,7 +171,7 @@ fn comment(line: &str) -> Option<Comment<'_>> {
         return None;
     }
     Some(Comment {
-        body: &line[at..],
+        body,
         column: u32::try_from(code.chars().count() + 1).unwrap_or(u32::MAX),
         inner: opener == "//!",
         after_code: !code.trim().is_empty(),
@@ -233,7 +234,9 @@ fn covered_lines(lines: &[&str], after_code: bool, line: u32) -> (u32, u32) {
         text.is_empty() || text.starts_with("//") || text.starts_with("/*") || text.starts_with('*')
     };
     let below = usize::try_from(line).unwrap_or(usize::MAX);
-    let Some(first) = (below..lines.len()).find(|&index| !blank_or_comment(lines[index])) else {
+    let Some(first) = (below..lines.len())
+        .find(|&index| lines.get(index).is_some_and(|text| !blank_or_comment(text)))
+    else {
         return (line, line);
     };
     // Attributes may span lines (`#[derive(\n  Debug,\n)]`): track their brackets.

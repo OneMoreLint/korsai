@@ -31,7 +31,7 @@ fn getter_reading(program: &Program, getter: ItemId) -> Option<(ItemId, ItemId, 
         ([], [field]) => (*field, Reading::Copy),
         _ => return None,
     };
-    let owner = program.item(getter).parent?;
+    let owner = program.item(getter)?.parent?;
     stored.is_empty().then_some((owner, field, reading))
 }
 
@@ -41,7 +41,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut getters: BTreeMap<(ItemId, ItemId, Reading), Vec<ItemId>> = BTreeMap::new();
     for &getter in program.wrappers.keys() {
         if let Some(reading) = getter_reading(program, getter)
-            && handwritten(program, program.item(getter))
+            && program
+                .item(getter)
+                .is_some_and(|item| handwritten(program, item))
         {
             getters.entry(reading).or_default().push(getter);
         }
@@ -49,9 +51,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics: Vec<Diagnostic> = getters
         .into_iter()
         .filter(|(_, getters)| getters.len() > 1)
-        .map(|((owner, field, _), getters)| {
-            let owner_name = item_display(program, owner);
-            let field = bare_name(program, field);
+        .filter_map(|((owner, field, _), getters)| {
+            let owner_name = item_display(program, owner)?;
+            let field = bare_name(program, field)?;
             let shared = Shared {
                 act: format!("read the field `{field}`"),
                 does: format!("reads `{field}`"),
@@ -77,14 +79,15 @@ type Call<'a> = (Option<ItemId>, &'a Callee, u64, &'a [u32], &'a [ItemId]);
 fn forwarders(program: &Program) -> Vec<Diagnostic> {
     let mut calls: BTreeMap<Call<'_>, Vec<ItemId>> = BTreeMap::new();
     for forwarder in &program.forwarders {
-        if getter_reading(program, forwarder.item).is_some()
-            || !handwritten(program, program.item(forwarder.item))
-        {
+        let Some(item) = program.item(forwarder.item) else {
+            continue;
+        };
+        if getter_reading(program, forwarder.item).is_some() || !handwritten(program, item) {
             continue;
         }
         calls
             .entry((
-                program.item(forwarder.item).parent,
+                item.parent,
                 &forwarder.target,
                 forwarder.instance,
                 &forwarder.arg_map,
@@ -96,10 +99,10 @@ fn forwarders(program: &Program) -> Vec<Diagnostic> {
     calls
         .into_iter()
         .filter(|(_, callers)| callers.len() > 1)
-        .map(|((_, target, _, _, fields), callers)| {
+        .filter_map(|((_, target, _, _, fields), callers)| {
             let (target, keep) = match target {
                 Callee::Workspace(item) => {
-                    let target = item_display(program, *item);
+                    let target = item_display(program, *item)?;
                     let keep = format!(
                         ", or call `{target}` directly; change the callers of the others and delete them"
                     );
@@ -113,7 +116,7 @@ fn forwarders(program: &Program) -> Vec<Diagnostic> {
             let through: Vec<&str> = fields
                 .iter()
                 .map(|&field| bare_name(program, field))
-                .collect();
+                .collect::<Option<_>>()?;
             let on = if through.is_empty() {
                 String::new()
             } else {
@@ -157,7 +160,7 @@ struct Shared {
     legit: String,
 }
 
-fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Diagnostic {
+fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Option<Diagnostic> {
     let Shared { act, does, .. } = shared;
     let mut placed: Vec<(Option<Location>, ItemId)> = members
         .into_iter()
@@ -166,12 +169,12 @@ fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Diagn
     placed.sort();
     let bare: BTreeSet<&str> = placed
         .iter()
-        .map(|&(_, member)| program.item(member).name.as_str())
-        .collect();
+        .map(|&(_, member)| Some(program.item(member)?.name.as_str()))
+        .collect::<Option<_>>()?;
     // Free functions of one name in two modules are told apart by their module.
     let name_of = |member: ItemId| {
         if bare.len() == placed.len() {
-            program.item(member).name.clone()
+            Some(program.item(member)?.name.clone())
         } else {
             item_display(program, member)
         }
@@ -180,22 +183,22 @@ fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Diagn
         .iter()
         .map(|&(_, member)| {
             if shared.members == Members::OfOneType && bare.len() == placed.len() {
-                bare_name(program, member).to_owned()
+                bare_name(program, member).map(str::to_owned)
             } else {
                 item_display(program, member)
             }
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let quoted: Vec<String> = placed
         .iter()
-        .map(|&(_, member)| format!("`{}`", name_of(member)))
-        .collect();
+        .map(|&(_, member)| Some(format!("`{}`", name_of(member)?)))
+        .collect::<Option<_>>()?;
     // The first member is the finding's location, so it needs none of its own.
     let evidence = placed
         .iter()
         .enumerate()
         .filter_map(|(index, (at, member))| {
-            let name = name_of(*member);
+            let name = name_of(*member)?;
             at.as_ref().map(|at| {
                 if index == 0 {
                     format!("here: `{name}` {does}")
@@ -207,7 +210,7 @@ fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Diagn
         .collect();
     let location = placed.first().and_then(|(at, _)| at.clone());
     names.sort();
-    Diagnostic {
+    Some(Diagnostic {
         lint: Lint::SynonymFunction,
         key: format!("{}::{}", shared.scope, names.join(",")),
         message: format!("{} all {act} the same way", listed(&quoted)),
@@ -215,12 +218,12 @@ fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Diagn
         evidence,
         fix: format!("keep one of {}{}", listed(&quoted), shared.keep),
         legit_if: legit(Lint::SynonymFunction, &shared.legit),
-    }
+    })
 }
 
-fn bare_name(program: &Program, id: ItemId) -> &str {
-    let name = &program.item(id).name;
-    name.rsplit("::").next().unwrap_or(name)
+fn bare_name(program: &Program, id: ItemId) -> Option<&str> {
+    let name = &program.item(id)?.name;
+    Some(name.rsplit("::").next().unwrap_or(name))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,7 +237,11 @@ enum Likeness {
 pub fn bodies(program: &Program) -> Vec<Diagnostic> {
     let mut near: BTreeMap<u64, Vec<BodyHash>> = BTreeMap::new();
     for body in &program.body_hashes {
-        if body.size >= MIN_EXACT_SIZE && handwritten(program, program.item(body.item)) {
+        if body.size >= MIN_EXACT_SIZE
+            && program
+                .item(body.item)
+                .is_some_and(|item| handwritten(program, item))
+        {
             near.entry(body.near).or_default().push(*body);
         }
     }
@@ -267,7 +274,7 @@ pub fn bodies(program: &Program) -> Vec<Diagnostic> {
 }
 
 fn package(program: &Program, item: ItemId) -> Option<NodeId> {
-    program.tree.package_of(program.item(item).owner)
+    program.tree.package_of(program.item(item)?.owner)
 }
 
 fn packages(program: &Program, bodies: &[BodyHash]) -> BTreeSet<NodeId> {
@@ -315,17 +322,20 @@ fn body_diagnostic(
     let quoted = |items: &[ItemId]| -> Vec<String> {
         items
             .iter()
-            .map(|&item| format!("`{}`", item_display(program, item)))
+            .filter_map(|&item| Some(format!("`{}`", item_display(program, item)?)))
             .collect()
     };
-    let mut evidence = vec![format!("here: `{}`", item_display(program, first))];
+    let mut evidence = vec![format!("here: `{}`", item_display(program, first)?)];
     evidence.extend(
         placed
             .iter()
             .filter(|&&(_, item)| item != first)
             .filter_map(|(at, item)| {
-                at.as_ref()
-                    .map(|at| format!("{}: `{}`", clickable(at), item_display(program, *item)))
+                Some(format!(
+                    "{}: `{}`",
+                    clickable(at.as_ref()?),
+                    item_display(program, *item)?
+                ))
             }),
     );
     let same = match likeness {
@@ -336,12 +346,12 @@ fn body_diagnostic(
         (Some((original, callers)), Likeness::Identical) => format!(
             "delete {} and call `{}` from the dependency instead{}",
             listed(&quoted(callers)),
-            item_display(program, *original),
+            item_display(program, *original)?,
             exported_note(program, *original)
         ),
         (Some((original, callers)), Likeness::Near) => format!(
             "give `{}` parameters for the values that differ, then delete {} and call it{}",
-            item_display(program, *original),
+            item_display(program, *original)?,
             listed(&quoted(callers)),
             exported_note(program, *original)
         ),
@@ -352,7 +362,7 @@ fn body_diagnostic(
     };
     let mut names: Vec<String> = copies
         .iter()
-        .map(|&item| item_display(program, item))
+        .filter_map(|&item| item_display(program, item))
         .collect();
     names.sort();
     Some(Diagnostic {
@@ -370,7 +380,7 @@ fn body_diagnostic(
 }
 
 fn exported_note(program: &Program, original: ItemId) -> &'static str {
-    if program.item(original).exported {
+    if program.item(original).is_some_and(|item| item.exported) {
         ""
     } else {
         " (make it public first)"

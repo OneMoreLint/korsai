@@ -70,12 +70,14 @@ impl Tree {
         id
     }
 
-    pub fn node(&self, id: NodeId) -> &Node {
-        &self.nodes[id.index()]
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(id.index())
     }
 
     pub fn set_test(&mut self, id: NodeId, test: bool) {
-        self.nodes[id.index()].test = test;
+        if let Some(node) = self.nodes.get_mut(id.index()) {
+            node.test = test;
+        }
     }
 
     pub fn ids(&self) -> impl Iterator<Item = NodeId> + use<> {
@@ -83,7 +85,7 @@ impl Tree {
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
-        self.node(id).parent
+        self.node(id)?.parent
     }
 
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -102,19 +104,23 @@ impl Tree {
     }
 
     pub fn package_of(&self, id: NodeId) -> Option<NodeId> {
-        self.ancestors(id)
-            .find(|&a| self.node(a).kind == NodeKind::Package)
+        self.ancestors(id).find(|&a| {
+            self.node(a)
+                .is_some_and(|node| node.kind == NodeKind::Package)
+        })
     }
 
     pub fn is_test(&self, id: NodeId) -> bool {
-        self.ancestors(id).any(|a| self.node(a).test)
+        self.ancestors(id)
+            .any(|a| self.node(a).is_some_and(|node| node.test))
     }
 
     pub fn display(&self, id: NodeId) -> String {
         let mut names: Vec<&str> = self
             .ancestors(id)
-            .filter(|&node| self.node(node).kind != NodeKind::Workspace)
-            .map(|node| self.node(node).name.as_str())
+            .filter_map(|node| self.node(node))
+            .filter(|node| node.kind != NodeKind::Workspace)
+            .map(|node| node.name.as_str())
             .collect();
         if names.is_empty() {
             return ".".to_owned();
