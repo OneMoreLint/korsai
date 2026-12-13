@@ -2423,13 +2423,29 @@ fn impl_away_from_type() {
             ],
         ),
         case("impl_away_neg", None, &[]),
-        case("impl_away_cycle", None, &[]),
+        case(
+            "impl_away_cycle",
+            None,
+            &["impl-away-from-type fx::screens::impl Screen"],
+        ),
         case(
             "impl_away_evade",
             None,
             &["impl-away-from-type fx::consumer::deeper::impl State"],
         ),
     ]);
+}
+
+#[test]
+fn impl_away_from_type_names_the_circle() {
+    let found = diagnostics(workspace("impl_away_cycle", None));
+    let fix = &report(&found, "fx::screens::impl Screen").fix;
+    assert!(
+        fix.contains("`fx::screen` -> `fx::screens` -> `fx::screen`")
+            && fix.contains("wrong layering")
+            && !fix.starts_with("move `impl Screen` into"),
+        "{fix}"
+    );
 }
 
 #[test]

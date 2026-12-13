@@ -77,27 +77,48 @@ fn impls_away(
             })
         };
         let tangled = tangled_with_type(program, graph, self_type, in_block);
-        let closes = |destination| !tangled && move_closes_circle(program, destination, in_block);
+        let closes = |destination| {
+            if tangled {
+                None
+            } else {
+                move_closes_circle(program, destination, in_block)
+            }
+        };
+        let type_circle = closes(type_home);
         let trait_item = match trait_item {
-            None if closes(type_home) => continue,
             None => None,
             Some(trait_item) => {
                 let trait_home = program.item(trait_item).map(|trait_def| trait_def.owner);
-                match (
-                    closes(type_home),
-                    trait_home.is_none_or(|trait_home| {
-                        program.tree.package_of(trait_home) != program.tree.package_of(item.owner)
-                            || closes(trait_home)
-                    }),
-                ) {
-                    (true, true) => continue,
-                    (true, false) => Some((trait_item, Open::Trait)),
-                    (false, true) => Some((trait_item, Open::Type)),
-                    (false, false) => Some((trait_item, Open::Both)),
-                }
+                let trait_blocked = trait_home.is_none_or(|trait_home| {
+                    program.tree.package_of(trait_home) != program.tree.package_of(item.owner)
+                        || closes(trait_home).is_some()
+                });
+                let open = match (type_circle.is_some(), trait_blocked) {
+                    (true, true) => Open::Neither,
+                    (true, false) => Open::Trait,
+                    (false, true) => Open::Type,
+                    (false, false) => Open::Both,
+                };
+                Some((trait_item, open))
             }
         };
-        diagnostics.extend(diagnostic(program, id, self_type, trait_item));
+        let circle = type_circle.map(|modules| {
+            let mut names: Vec<String> = Vec::new();
+            for module in modules {
+                let name = format!("`{}`", program.tree.display(module));
+                if names.last() != Some(&name) {
+                    names.push(name);
+                }
+            }
+            names.join(" -> ")
+        });
+        diagnostics.extend(diagnostic(
+            program,
+            id,
+            self_type,
+            trait_item,
+            circle.as_deref(),
+        ));
     }
     diagnostics
 }
@@ -131,6 +152,7 @@ enum Open {
     Both,
     Type,
     Trait,
+    Neither,
 }
 
 fn diagnostic(
@@ -138,6 +160,7 @@ fn diagnostic(
     impl_item: ItemId,
     self_type: ItemId,
     trait_item: Option<(ItemId, Open)>,
+    circle: Option<&str>,
 ) -> Option<Diagnostic> {
     let tree = &program.tree;
     let item = program.item(impl_item)?;
@@ -160,10 +183,13 @@ fn diagnostic(
                 "`{}` is written in `{here}`, away from its type `{type_name}`",
                 item.name
             ),
-            format!(
-                "move `{}` into `{type_home_path}`, beside `{type_name}`; if its methods need items of `{here}`, write them there as functions that take `{type_name}` and use its public API",
-                item.name
-            ),
+            match circle {
+                Some(circle) => wrong_layering(circle, &item.name),
+                None => format!(
+                    "move `{}` into `{type_home_path}`, beside `{type_name}`; if its methods need items of `{here}`, write them there as functions that take `{type_name}` and use its public API",
+                    item.name
+                ),
+            },
             legit(
                 Lint::ImplAwayFromType,
                 &format!(
@@ -189,6 +215,7 @@ fn diagnostic(
                         "move `{}` into `{trait_home_path}` beside `{}`; the module of the type `{type_name}` would close a circle of modules",
                         item.name, trait_def.name
                     ),
+                    Open::Neither => wrong_layering(circle.unwrap_or_default(), &item.name),
                     Open::Both => format!(
                         "move `{}` into `{type_home_path}` beside `{type_name}`, or into `{trait_home_path}` beside `{}`",
                         item.name, trait_def.name
@@ -296,4 +323,10 @@ fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
         });
     }
     diagnostics
+}
+
+fn wrong_layering(circle: &str, impl_name: &str) -> String {
+    format!(
+        "moving `{impl_name}` beside its type would close the circle {circle}, so the impl and its type are in the wrong layering; resolve the dependency (move the code the impl uses down, split the module of the type, or move the type), and do not keep the impl away from its type"
+    )
 }

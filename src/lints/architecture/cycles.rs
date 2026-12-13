@@ -73,15 +73,16 @@ fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) ->
         && program.tree.package_of(parent.owner) == program.tree.package_of(user)
 }
 
-/// Whether moving the items of an `impl` block into `destination` closes a circle of sibling
-/// modules: a module that the items use reaches `destination` through the code that stays. A
+/// The circle of sibling modules that moving the items of an `impl` block into `destination`
+/// closes, from the module that holds `destination` back to it: a module that the items use
+/// reaches `destination` through the code that stays. A
 /// reference outside an item, such as a `use` line or the header of an `impl`, counts on neither
 /// side. An inherent method counts as code of its type's module, wherever it is written.
 pub(super) fn move_closes_circle(
     program: &Program,
     destination: NodeId,
     in_block: impl Fn(ItemId) -> bool,
-) -> bool {
+) -> Option<Vec<NodeId>> {
     let tree = &program.tree;
     let structural = |reference: &&Reference| {
         !reference.test
@@ -125,20 +126,30 @@ pub(super) fn move_closes_circle(
                 edges.entry(from).or_default().insert(to);
             }
         }
+        let mut came_from: BTreeMap<NodeId, NodeId> = BTreeMap::new();
         let mut seen = BTreeSet::from([start]);
         let mut queue = vec![start];
         while let Some(at) = queue.pop() {
             if at == target {
-                return true;
+                let mut circle = vec![target];
+                let mut back = at;
+                while let Some(&previous) = came_from.get(&back) {
+                    circle.push(previous);
+                    back = previous;
+                }
+                circle.reverse();
+                circle.insert(0, target);
+                return Some(circle);
             }
             for &next in edges.get(&at).into_iter().flatten() {
                 if seen.insert(next) {
+                    came_from.insert(next, at);
                     queue.push(next);
                 }
             }
         }
     }
-    false
+    None
 }
 
 fn home(program: &Program, item_id: ItemId) -> Option<NodeId> {
