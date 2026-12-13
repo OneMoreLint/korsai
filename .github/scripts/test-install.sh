@@ -56,8 +56,13 @@ fi
 
 python3 -I "$REPO_ROOT/.github/scripts/fake-release-server.py" "$WORK/releases" "$TAG" "$WORK/port" &
 server_pid=$!
-for _ in $(seq 50); do [ -s "$WORK/port" ] && break; sleep 0.1; done
-[ -s "$WORK/port" ] || { echo "fake release server did not start" >&2; exit 1; }
+# Cold CI runners (macos-15-intel) can take several seconds to start python3.
+for _ in $(seq 300); do
+  [ -s "$WORK/port" ] && break
+  kill -0 "$server_pid" 2>/dev/null || { echo "fake release server exited before it started" >&2; exit 1; }
+  sleep 0.1
+done
+[ -s "$WORK/port" ] || { echo "fake release server did not start within 30s" >&2; exit 1; }
 KORSAI_RELEASES_URL="http://127.0.0.1:$(cat "$WORK/port")"
 export KORSAI_RELEASES_URL
 
