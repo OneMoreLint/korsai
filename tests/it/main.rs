@@ -1775,3 +1775,37 @@ fn detached_fallible_task_follows_bound_moved_and_collected_handles() {
         ])
     );
 }
+
+#[test]
+fn fake_implementation_matches_marker_words_log_macros_empty_values_and_platform_cfgs() {
+    let found = reports(workspace("stub_shapes", None), "fake-implementation");
+    let returns: std::collections::BTreeMap<&str, &str> = found
+        .iter()
+        .map(|diagnostic| {
+            let returns = diagnostic.message.split_once("always returns ").unwrap().1;
+            (diagnostic.key.as_str(), returns)
+        })
+        .collect();
+    assert_eq!(
+        returns,
+        std::collections::BTreeMap::from([
+            ("stub_shapes::Feed::details", "`Value::Null`"),
+            ("stub_shapes::Feed::is_banned", "`Ok(false)`"),
+            ("stub_shapes::Feed::names", "`Ok(HashMap::new())`"),
+            ("stub_shapes::Feed::notify", "`Ok(())`"),
+            ("stub_shapes::Feed::price", "`Ok(0.0)`"),
+            ("stub_shapes::Feed::quote", "`Some(Quote::default())`"),
+            ("stub_shapes::Feed::settle", "`Ok(())`"),
+            ("stub_shapes::Feed::status", "`Ok(json!({}))`"),
+            ("stub_shapes::Feed::watched", "`BTreeSet::new()`"),
+        ])
+    );
+    assert_eq!(
+        report(&found, "stub_shapes::Feed::names").notes,
+        ["its comment calls it a placeholder: \"todo: batch lookup\""]
+    );
+    assert_eq!(
+        report(&found, "stub_shapes::Feed::details").notes,
+        ["its comment calls it a placeholder: \"In production this would call the explorer API.\""]
+    );
+}
