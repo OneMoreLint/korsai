@@ -1046,6 +1046,12 @@ fn merge_config_and_layers(crates: &[CrateFacts], publishable: &HashSet<String>,
     }
     program.config_fields = fields.into_values().collect();
     program.layer_fns = layer_fns.into_values().collect();
+    program.public_layer_fns = program
+        .layer_fns
+        .iter()
+        .filter(|raw| raw.exported && publishable.contains(&raw.item.package))
+        .map(|raw| raw.item.clone())
+        .collect();
     for raw in &program.layer_fns {
         let layers = std::iter::once(&raw.layer).chain(raw.target.as_ref().map(|(_, layer)| layer));
         for layer in layers {

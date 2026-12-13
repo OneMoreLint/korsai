@@ -29,6 +29,8 @@ pub struct Program {
     pub layer_types: HashMap<CanonicalKey, RawLayerType>,
     /// The tree node of every module layer.
     pub layer_modules: HashMap<WireLayer, NodeId>,
+    /// Layer functions exported by a publishable library.
+    pub public_layer_fns: HashSet<CanonicalKey>,
 }
 
 /// A bare crate-root `#![allow(dead_code)]` (no reason, not through `cfg_attr`).

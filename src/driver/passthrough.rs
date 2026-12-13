@@ -88,6 +88,7 @@ pub fn extract(
             item,
             layer,
             visible: visible(tcx, owner),
+            exported: tcx.effective_visibilities(()).is_reachable(owner),
             target,
             file,
             line,

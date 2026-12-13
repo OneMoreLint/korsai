@@ -400,6 +400,8 @@ pub struct RawLayerFn {
     pub layer: WireLayer,
     /// Visible outside its own module (`pub`, `pub(crate)`, `pub(super)`, ...).
     pub visible: bool,
+    /// Reachable from the crate's public API.
+    pub exported: bool,
     /// The workspace function its body only forwards to, with that function's layer.
     pub target: Option<(CanonicalKey, WireLayer)>,
     pub file: Option<String>,

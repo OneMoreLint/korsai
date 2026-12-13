@@ -60,6 +60,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
                 continue;
             }
         }
+        if is_facade(program, forwarders) {
+            continue;
+        }
         let name = display(layer);
         let target_name = display(target);
         let pairs: Vec<String> = forwarders
@@ -85,6 +88,19 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         });
     }
     diagnostics
+}
+
+/// A publishable library's public API over functions it keeps internal: the layer is what
+/// hides them.
+fn is_facade(program: &Program, forwarders: &[&RawLayerFn]) -> bool {
+    let public = &program.public_layer_fns;
+    forwarders.iter().all(|function| {
+        public.contains(&function.item)
+            && function.target.as_ref().is_some_and(|(callee, layer)| {
+                // Targets outside `layer_fns` (trait methods) count as public.
+                !matches!(layer, WireLayer::Trait(_)) && !public.contains(callee)
+            })
+    })
 }
 
 fn location(program: &Program, layer: &WireLayer, functions: &[&RawLayerFn]) -> Option<Location> {

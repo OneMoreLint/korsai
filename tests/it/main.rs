@@ -254,6 +254,12 @@ fn pass_through_layer() {
         ])
     );
     check(&[case("shallow", None, &[]), case("generic_bound", None, &[])]);
+    // A publishable library's public type over an internal one is a facade, not a layer.
+    assert_eq!(only("pass_facade", None, rule), BTreeSet::new());
+    assert_eq!(
+        only("pass_facade", Some("unpublished"), rule),
+        BTreeSet::from(["pass-through-layer dates::Parser".to_owned()])
+    );
 }
 
 #[test]
