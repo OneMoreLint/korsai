@@ -1,0 +1,32 @@
+name: "Feature request"
+description: "A change to the korsai command line, output, configuration or integrations"
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a new rule, use the missed slop form: it asks for the code the rule should catch.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: "What you are trying to do, and what gets in the way today."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: "The change you have in mind: a flag, an output field, a config key."
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: "Workarounds you use now, or other ways to solve it."
+    validations:
+      required: false

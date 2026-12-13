@@ -1,0 +1,72 @@
+name: "Bug report"
+description: "korsai crashes, exits with 2 on a project that builds, or prints broken output"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a finding you disagree with, use the false positive form instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: korsai version
+      description: "Output of `korsai --version`."
+      placeholder: "korsai 0.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: rust
+    attributes:
+      label: Rust toolchain
+      description: "Output of `rustc --version` in the project, if the project pins one."
+      placeholder: "rustc 1.92.0"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - "macOS (Apple Silicon)"
+        - "macOS (Intel)"
+        - "Linux (x64)"
+        - "Linux (arm64)"
+    validations:
+      required: true
+
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: "The exact command you ran."
+      placeholder: "korsai check . --format json"
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: "What it printed, stderr included. For a crash, the whole message."
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: "A link to a public repository and commit, or a minimal Cargo workspace that shows the problem. Put each file under a comment with its path (`// src/lib.rs`). Add `Cargo.toml` when a dependency, feature or workspace setting matters."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: "What you expected instead, if it is not obvious."
+    validations:
+      required: false

@@ -1,0 +1,53 @@
+name: "Missed slop"
+description: "korsai stays silent about code a rule should report, or slop that no rule covers yet"
+labels: ["false-negative"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this when korsai passes code that it should flag. Show the smallest code that slips through and say what is wrong with it.
+
+  - type: input
+    id: rule
+    attributes:
+      label: Rule
+      description: "The rule that should report it. Leave empty if no rule covers this kind of slop yet."
+      placeholder: "blocking-in-async"
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: korsai version
+      description: "Output of `korsai --version`."
+      placeholder: "korsai 0.0.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: "Minimal Rust code that korsai should report. Put each file under a comment with its path (`// src/lib.rs`). Add `Cargo.toml` when a dependency, feature or workspace setting matters."
+      render: rust
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: What is wrong with it
+      description: "What makes it slop, and what the code should look like instead. If you have seen it in real projects, say how often."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: "I reproduced this with the latest korsai release."
+          required: true
+        - label: "The code here is mine to share. Issues are public."
+          required: true

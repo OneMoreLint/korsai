@@ -1,0 +1,73 @@
+name: "False positive"
+description: "korsai reports code that is fine, or its fix would break correct code"
+labels: ["false-positive"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A small reproduction gets a false positive fixed fastest: the fewest files that still trigger the finding, with your own names replaced.
+
+        If the finding is right but your code needs the reported shape anyway, that is what `legit_if` and a `// korsai-ignore[<rule>]: <reason>` comment are for. The [rule docs](https://github.com/OneMoreLint/korsai/tree/main/docs/rules) describe both.
+
+  - type: input
+    id: rule
+    attributes:
+      label: Rule
+      description: "The rule in brackets, as in `error[blocking-in-async]`."
+      placeholder: "blocking-in-async"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: korsai version
+      description: "Output of `korsai --version`."
+      placeholder: "korsai 0.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: rust
+    attributes:
+      label: Rust toolchain
+      description: "Output of `rustc --version` in the project, if the project pins one."
+      placeholder: "rustc 1.92.0"
+    validations:
+      required: false
+
+  - type: textarea
+    id: code
+    attributes:
+      label: Reproduction
+      description: "Minimal Rust code that triggers the finding. Put each file under a comment with its path (`// src/lib.rs`). Add `Cargo.toml` when a dependency, feature or workspace setting matters."
+      render: rust
+    validations:
+      required: true
+
+  - type: textarea
+    id: finding
+    attributes:
+      label: Finding
+      description: "The finding as korsai prints it: the text block or the JSON object."
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is wrong
+      description: "Which `evidence` line is false, or what breaks when you apply the `fix`. If the code is fine for a reason `legit_if` does not cover, say what that reason is."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: "I reproduced this with the latest korsai release."
+          required: true
+        - label: "The code here is mine to share. Issues are public."
+          required: true
