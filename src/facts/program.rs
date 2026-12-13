@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
+use crate::wire::{CanonicalKey, RawConfigField, RawConfigUse, RawLayerFn, RawLayerType, WireLayer};
 
 #[derive(Debug, Default)]
 pub struct Program {
@@ -21,6 +22,19 @@ pub struct Program {
     pub source_erasures: Vec<SourceErasure>,
     pub detached_tasks: Vec<DetachedTask>,
     pub stub_fns: Vec<StubFn>,
+    /// Fields filled in by a derived `Deserialize` or clap parser, by field key.
+    pub config_fields: Vec<ConfigField>,
+    /// Reads of workspace fields outside derive-generated code, by field key.
+    pub field_reads: HashMap<CanonicalKey, FieldReads>,
+    /// Types production code deserializes (`false`) or serializes (`true`).
+    pub config_uses: HashSet<RawConfigUse>,
+    /// Production inherent methods and free functions, by item key.
+    pub layer_fns: Vec<RawLayerFn>,
+    pub layer_types: HashMap<CanonicalKey, RawLayerType>,
+    /// The tree node of every module layer.
+    pub layer_modules: HashMap<WireLayer, NodeId>,
+    /// Layer functions exported by a publishable library.
+    pub public_layer_fns: HashSet<CanonicalKey>,
 }
 
 /// A bare crate-root `#![allow(dead_code)]` (no reason, not through `cfg_attr`).
@@ -297,4 +311,18 @@ impl FileId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigField {
+    pub raw: RawConfigField,
+    /// The owner is exported by a publishable library: its users may read the field.
+    pub public_api: bool,
+}
+
+/// Where a field is first read: in production code, and in test code.
+#[derive(Debug, Clone, Default)]
+pub struct FieldReads {
+    pub production: Option<(String, u32, u32)>,
+    pub test: Option<(String, u32, u32)>,
 }

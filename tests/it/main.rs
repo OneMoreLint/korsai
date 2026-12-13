@@ -231,20 +231,79 @@ fn tangle_of_seven_in_one_module_passes() {
     assert_eq!(keys(root), BTreeSet::from([KERNEL_CYCLE.to_owned(), TASKS_AND_TIMERS.to_owned()]));
 }
 
+fn only(fixture: &str, variant: Option<&str>, rule: korsai::Lint) -> BTreeSet<String> {
+    configured_keys(&Configuration {
+        root: workspace(fixture, variant),
+        only: vec![rule],
+        ..Configuration::default()
+    })
+}
+
 #[test]
-fn shallow_module() {
-    let store = &["shallow-module inventory::store"];
-    check(&[
-        case("shallow", None, store),
-        case("shallow", Some("padded"), store),
-        case("shallow", Some("impls_moved"), store),
-        case("shallow", Some("pub_field"), store),
-        case("shallow", Some("private_modules"), store),
-        case("shallow", Some("some_free_functions"), store),
-        case("shallow", Some("free_functions"), store),
-        case("shallow", Some("deep"), &[]),
-        case("generic_bound", None, &["shallow-module rng"]),
-    ]);
+fn pass_through_layer() {
+    let rule = korsai::Lint::PassThroughLayer;
+    // Sync service over a repository, async service over a trait store, a module of free
+    // functions over the service; silent for a `Deref` adapter, a newtype exposing a subset, a
+    // layer that does work, a tiny one, private forwarders and trait impls.
+    assert_eq!(
+        only("pass_layer", None, rule),
+        BTreeSet::from([
+            "pass-through-layer shop::api".to_owned(),
+            "pass-through-layer shop::orders::OrderService".to_owned(),
+            "pass-through-layer shop::service::UserService".to_owned(),
+        ])
+    );
+    check(&[case("shallow", None, &[]), case("generic_bound", None, &[])]);
+    // A publishable library's public type over an internal one is a facade, not a layer.
+    assert_eq!(only("pass_facade", None, rule), BTreeSet::new());
+    assert_eq!(
+        only("pass_facade", Some("unpublished"), rule),
+        BTreeSet::from(["pass-through-layer dates::Parser".to_owned()])
+    );
+}
+
+#[test]
+fn inert_config_field() {
+    let rule = korsai::Lint::InertConfigField;
+    let inert = [
+        "inert-config-field svc::cli::Cli::dry_run",
+        "inert-config-field svc::cli::Command::Serve::workers",
+        "inert-config-field svc::config::Config::retry_backoff_ms",
+        "inert-config-field svc::config::Config::timeout_secs",
+        "inert-config-field svc::config::Config::verbose_logging",
+        "inert-config-field svc::config::DatabaseConfig::pool_size",
+        "inert-config-field svc::config::Extra::region",
+        "inert-config-field svc::protocol::Limits::max_bytes",
+    ];
+    assert_eq!(only("inert_config", None, rule), inert.map(str::to_owned).into());
+    // Printing the whole config serializes every field of it, nested ones included.
+    // `Quote` (read through `serde_json`, not named like configuration) is a protocol message.
+    let unserialized = [inert[0], inert[1], inert[7]];
+    assert_eq!(only("inert_config", Some("serialized"), rule), unserialized.map(str::to_owned).into());
+    // A publishable library's public config may be read by its users.
+    assert_eq!(only("inert_library", None, rule), BTreeSet::new());
+    assert_eq!(
+        only("inert_library", Some("unpublished"), rule),
+        BTreeSet::from(["inert-config-field settings::Settings::max_connections".to_owned()])
+    );
+    let notes: Vec<String> = run(&Configuration {
+        root: workspace("inert_config", None),
+        only: vec![rule],
+        ..Configuration::default()
+    })
+    .unwrap()
+    .into_iter()
+    .filter(|diagnostic| diagnostic.key.ends_with("verbose_logging"))
+    .flat_map(|diagnostic| diagnostic.notes)
+    .collect();
+    assert!(notes.iter().any(|note| note.starts_with("read only by tests, at src/config.rs:")), "{notes:?}");
+}
+
+#[test]
+fn shallow_module_is_removed() {
+    let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let error = korsai::parse(args("--only shallow-module")).unwrap_err().to_string();
+    assert!(error.contains("`shallow-module` was removed") && error.contains("pass-through-layer"), "{error}");
 }
 
 #[test]

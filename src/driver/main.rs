@@ -28,6 +28,8 @@ mod walk;
 mod swallow;
 mod tasks;
 mod stubs;
+mod config_fields;
+mod passthrough;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +68,8 @@ impl Callbacks for ExtractCallbacks {
 
     fn after_analysis(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
         let mut facts = extract::extract(tcx, &self.plan, &self.target, self.is_test_harness);
+        config_fields::extract(tcx, &self.plan, &self.target, self.is_test_harness, &mut facts);
+        passthrough::extract(tcx, &self.plan, &self.target, self.is_test_harness, &mut facts);
         facts.wire_version = WIRE_VERSION;
         if let Err(error) = write_facts(&self.plan.facts_dir, &self.facts_file, &facts) {
             // Failing the unit keeps Cargo from recording it as fresh, so the

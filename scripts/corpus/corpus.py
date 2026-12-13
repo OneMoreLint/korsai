@@ -30,7 +30,7 @@ DEFAULT_MANIFEST = HERE / "manifest.csv"
 # korsai's rule profiles (src/rules.rs). Rules a newer korsai reports that are not listed here
 # get their own columns after these, in name order.
 SLOP = ["blocking-in-async", "silent-error", "single-impl-trait", "stringly-error", "time-in-test", "unwired-code"]
-ARCHITECTURE = ["field-leak", "long-file", "module-cycle", "shallow-module", "tangle", "wide-directory"]
+ARCHITECTURE = ["field-leak", "long-file", "module-cycle", "pass-through-layer", "tangle", "wide-directory"]
 KNOWN_RULES = SLOP + ARCHITECTURE
 
 LABEL_COLUMNS = ["fingerprint", "repo", "corpus", "rule", "location", "key", "message", "label", "annotator", "note"]

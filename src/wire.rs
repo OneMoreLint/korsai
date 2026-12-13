@@ -204,6 +204,15 @@ pub struct CrateFacts {
     pub detached_tasks: Vec<RawDetachedTask>,
     #[serde(default)]
     pub stub_fns: Vec<RawStubFn>,
+    pub config_fields: Vec<RawConfigField>,
+    #[serde(default)]
+    pub field_reads: Vec<RawFieldRead>,
+    #[serde(default)]
+    pub config_uses: Vec<RawConfigUse>,
+    #[serde(default)]
+    pub layer_fns: Vec<RawLayerFn>,
+    #[serde(default)]
+    pub layer_types: Vec<RawLayerType>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -475,4 +484,94 @@ pub struct RawStubFn {
     pub marker: String,
     /// Implements a trait method.
     pub trait_impl: bool,
+}
+
+/// A named field of a struct or enum variant that a derived `serde::Deserialize` or clap
+/// parser fills in from user input.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawConfigField {
+    pub field: CanonicalKey,
+    /// The struct or enum the derive is on.
+    pub owner: CanonicalKey,
+    /// `Config` for a struct, `Command::Serve` for an enum variant.
+    pub owner_name: String,
+    pub source: ConfigSource,
+    pub file: Option<String>,
+    pub line: u32,
+    pub column: u32,
+    /// `#[serde(skip)]`, `#[serde(skip_deserializing)]` or `#[arg(skip)]`: not read from input.
+    pub skipped: bool,
+    /// `#[serde(flatten)]` or `#[command(flatten)]`: the nested type's own fields are judged.
+    pub flatten: bool,
+    /// `#[allow(dead_code)]`/`#[expect(dead_code)]` with a reason (or another justified allow).
+    pub justified: bool,
+    /// The owner is reachable from the crate's public API.
+    pub exported: bool,
+    /// Workspace types named in the field's type, which the derive deserializes too.
+    pub nested: Vec<CanonicalKey>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ConfigSource {
+    Deserialize,
+    Clap,
+}
+
+/// The first read of a workspace struct or variant field in one unit: a field projection
+/// (`x.field`) or a struct pattern, outside derive-generated code.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawFieldRead {
+    pub field: CanonicalKey,
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub test: bool,
+}
+
+/// A workspace type that production code deserializes (`Load`) or serializes (`Output`)
+/// through a callee bounded by a config or `Serialize` trait.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RawConfigUse {
+    pub owner: CanonicalKey,
+    pub output: bool,
+    /// The callee belongs to a configuration crate (`toml`, `config`, `figment`, `envy`, ...).
+    pub config_crate: bool,
+}
+
+/// Where a function lives for `pass-through-layer`: an inherent impl's self type, or a module.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WireLayer {
+    Type(CanonicalKey),
+    Trait(CanonicalKey),
+    Module { package: String, path: Vec<String> },
+}
+
+/// A production inherent method or free function with a body.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawLayerFn {
+    pub item: CanonicalKey,
+    pub layer: WireLayer,
+    /// Visible outside its own module (`pub`, `pub(crate)`, `pub(super)`, ...).
+    pub visible: bool,
+    /// Reachable from the crate's public API.
+    pub exported: bool,
+    /// The workspace function its body only forwards to, with that function's layer.
+    pub target: Option<(CanonicalKey, WireLayer)>,
+    pub file: Option<String>,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// A workspace struct or enum that holds inherent functions, as a `pass-through-layer` candidate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawLayerType {
+    pub key: CanonicalKey,
+    pub file: Option<String>,
+    pub line: u32,
+    pub column: u32,
+    /// A struct with exactly one field.
+    pub newtype: bool,
+    /// Implements `Deref` or `DerefMut`.
+    pub deref: bool,
 }

@@ -23,8 +23,6 @@ DELIBERATE = {
     "setter": ({"field-leak setter::guard::MoveGuard::pending_teleport"}, set()),
     # Macro bodies of the same package are expanded and read.
     "macros": (set(), {"field-leak macros::queue::Queue::spare"}),
-    # Methods called through a generic bound resolve to the trait.
-    "generic_bound": (set(), {"shallow-module rng"}),
     # A clock reached through a renamed re-export is still the real clock.
     "clock": (set(), {"time-in-test clock::reads_a_renamed_clock"}),
 }

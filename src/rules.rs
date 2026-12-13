@@ -85,9 +85,9 @@ rules! {
     FieldLeak => "field-leak", Architecture,
         "Struct internals mutated or leaked outside their owning type.",
         "make the field private and give the owning type an operation that does the work, instead of handing out the field or `&mut` to it";
-    ShallowModule => "shallow-module", Architecture,
-        "Modules that re-expose a large fraction of their internals.",
-        "narrow the module's interface: make helpers private or `pub(crate)` and expose a few deep entry points";
+    PassThroughLayer => "pass-through-layer", Architecture,
+        "Types and modules whose public functions mostly just forward to one other layer.",
+        "let callers use the layer underneath directly and delete the pass-through, or give the layer real work (validation, caching, transactions, error mapping)";
     WideDirectory => "wide-directory", Architecture,
         "Directories with more than 15 source files or subdirectories.",
         "group related files into submodules, or split the directory by responsibility";
@@ -124,6 +124,9 @@ rules! {
     FakeImplementation => "fake-implementation", Slop,
         "Reachable functions whose body is a placeholder: a constant success value that ignores the parameters, under an \"in a real implementation\" / \"for now\" / TODO comment.",
         "implement the function, or make the placeholder loud (`todo!()`, an error) until it is; a deliberate no-op says so in a comment or its name";
+    InertConfigField => "inert-config-field", Slop,
+        "Config fields that are deserialized or parsed from user input but never read.",
+        "use the setting where it should take effect, or delete the field (and its documentation) so users cannot set a knob that does nothing";
 }
 
 impl Lint {
@@ -155,8 +158,17 @@ pub fn known_rules() -> String {
 ///
 /// Returns a message naming the known rules when `name` is not one of them.
 pub fn parse_rule(name: &str) -> Result<Lint, Error> {
+    if let Some((_, replacement)) = REMOVED_RULES.iter().find(|(removed, _)| *removed == name) {
+        return Err(Error::new(format!(
+            "rule `{name}` was removed; `{replacement}` replaces it but judges something else, see {DOCS_BASE}/{replacement}.md"
+        )));
+    }
     Lint::parse(name).ok_or_else(|| Error::new(format!("unknown rule `{name}` (known rules: {})", known_rules())))
 }
+
+/// Removed rule names and the rule that replaced each. Configuration naming one is an error
+/// that points to the replacement; korsai does not map them, because the rules differ.
+pub const REMOVED_RULES: &[(&str, &str)] = &[("shallow-module", "pass-through-layer")];
 
 /// Reads one profile name, or explains which names exist.
 ///
