@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-14
+
 ### Changed
 
 - `single-instantiation-generic` counts a type that test code gives a parameter directly as a second type, so a generic that production fills with `f64` and the tests with `usize` is no longer reported. A fieldless fake in the tests still does not count
@@ -257,7 +259,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.8.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/OneMoreLint/korsai/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/OneMoreLint/korsai/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/OneMoreLint/korsai/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/OneMoreLint/korsai/compare/v0.5.0...v0.6.0
