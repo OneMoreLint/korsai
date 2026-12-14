@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
 ### Added
 
 - `korsai fix` makes the changes that findings ask for where they are mechanical: `pub` to `pub(crate)` for `pub-without-workspace-user`, a private field for `accessor-beside-pub-field`, deleting code that nothing references for `unwired-code`, deleting the re-export and rewriting the imports through it for `shim-reexport`, and keeping one of the synonym getters and pointing the callers of the others at it for `synonym-function`. It takes the same rule selection as `check`, edits only those words and lines, builds the workspace and puts back each change that breaks it, leaves alone changes to names that `#[cfg]`-gated code mentions (that code is not in the build it checks with), runs `cargo fmt` when the code was formatted before, and ends with the findings left for a person, by rule. It refuses uncommitted changes without `--allow-dirty`; `--dry-run` puts the files back. `korsai check` says how many findings `fix` can take. The facts format changed (`WIRE_VERSION` 37)
@@ -240,7 +242,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.7.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/OneMoreLint/korsai/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/OneMoreLint/korsai/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/OneMoreLint/korsai/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/OneMoreLint/korsai/compare/v0.4.0...v0.5.0
