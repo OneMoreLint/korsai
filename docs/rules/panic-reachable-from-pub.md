@@ -315,6 +315,17 @@ Use `get` instead of indexing and `checked_*` instead of an API that
 panics. When a type can make the failure impossible (a non-empty
 collection, an index type that holds only valid values), take that type.
 
+`unwrap` or `expect` on `Mutex::lock`, `RwLock::read` or `RwLock::write`
+fails only when an earlier holder of the lock panicked and left it
+poisoned. Here the finding suggests `parking_lot::Mutex` and `RwLock`
+instead: they have no poisoning, so `lock()` returns the guard and cannot
+fail. A `Condvar` that waits on the lock moves to `parking_lot::Condvar`
+with it. Where a new dependency does not fit, take the data from a poisoned
+lock with `.lock().unwrap_or_else(PoisonError::into_inner)`. Keep the
+`unwrap` when the lock guards data that a panic halfway through an update
+leaves broken, such as two fields that change together: then stopping is
+safer than reading it.
+
 ## When the finding is wrong
 
 Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:

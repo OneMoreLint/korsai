@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `panic-reachable-from-pub` says that `unwrap` on `Mutex::lock`, `RwLock::read` or `RwLock::write` panics when an earlier holder of the lock panicked, and suggests `parking_lot`'s locks, which cannot be poisoned, or `unwrap_or_else(PoisonError::into_inner)` without a new dependency. The facts format changed (`WIRE_VERSION` 38)
+
 ## [0.8.0] - 2026-12-14
 
 ### Added

@@ -208,21 +208,40 @@ fn report(
         message,
         location: summary.location,
         evidence: summary.notes,
-        fix: format!(
-            "in `{subject}`, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`), or take a type whose values cannot fail the check"
-        ),
-        legit_if: legit(
-            Lint::PanicReachableFromPub,
-            &format!(
-                "no input of `{root}` can make it panic, because the code checks the value just before or a type makes the failure impossible"
-            ),
-        ),
+        fix: fix(&subject, &root, found),
+        legit_if: legit(Lint::PanicReachableFromPub, &legit_if(&root, found)),
     })
+}
+
+const LOCK_FIX: &str = "use `parking_lot::Mutex` or `RwLock`, whose `lock()`, `read()` and `write()` return the guard and cannot fail (a `Condvar` waiting on the lock moves to `parking_lot::Condvar` too); without a new dependency, `.unwrap_or_else(PoisonError::into_inner)` takes the data from a poisoned lock";
+
+fn fix(subject: &str, root: &str, found: &[&PanicSite]) -> String {
+    let general = format!(
+        "in `{subject}`, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`), or take a type whose values cannot fail the check"
+    );
+    if found.iter().all(|site| site.kind == PanicKind::Poisoned) {
+        format!("in `{subject}`, {LOCK_FIX}")
+    } else if found.iter().any(|site| site.kind == PanicKind::Poisoned) {
+        format!("{general}; for the locks, {LOCK_FIX}")
+    } else {
+        general
+    }
+}
+
+fn legit_if(root: &str, found: &[&PanicSite]) -> String {
+    if found.iter().all(|site| site.kind == PanicKind::Poisoned) {
+        "the lock guards data that a panic halfway through an update leaves broken, so stopping is safer than reading it".to_owned()
+    } else {
+        format!(
+            "no input of `{root}` can make it panic, because the code checks the value just before or a type makes the failure impossible"
+        )
+    }
 }
 
 fn when_it_panics(kind: PanicKind) -> &'static str {
     match kind {
         PanicKind::Unwrap => "panics on `None` or `Err`",
+        PanicKind::Poisoned => "panics when an earlier holder of the lock panicked",
         PanicKind::Indexing => "panics when the index is out of bounds or the key is missing",
         PanicKind::Macro => "panics whenever this code runs",
         PanicKind::Assert => "panics when the condition does not hold",

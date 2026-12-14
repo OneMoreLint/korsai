@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 37;
+pub const WIRE_VERSION: u32 = 38;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -495,6 +495,9 @@ pub struct RawMacroBody {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum WirePanicKind {
     Unwrap,
+    /// `unwrap` or `expect` on what `Mutex::lock` or `RwLock::read` returns: it fails when an
+    /// earlier holder of the lock panicked.
+    Poisoned,
     Indexing,
     Macro,
     Assert,

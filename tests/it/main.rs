@@ -2966,6 +2966,28 @@ fn panic_reachable_from_pub() {
 }
 
 #[test]
+fn panic_reachable_from_pub_points_a_poisoned_lock_at_parking_lot() {
+    let found = reports(
+        workspace("panic_reach_evade", None),
+        "panic-reachable-from-pub",
+    );
+    let locked = report(&found, "app::locked");
+    assert!(locked.fix.contains("parking_lot::Mutex"), "{}", locked.fix);
+    assert!(
+        locked.legit_if.contains("halfway through an update"),
+        "{}",
+        locked.legit_if
+    );
+    let said = format!("{} {:?}", locked.message, locked.evidence);
+    assert!(
+        said.contains("earlier holder of the lock panicked"),
+        "{said}"
+    );
+    let other = report(&found, "app::shared");
+    assert!(!other.fix.contains("parking_lot"), "{}", other.fix);
+}
+
+#[test]
 fn single_instantiation_generic() {
     check(&[
         case(

@@ -324,15 +324,42 @@ pub fn panicking_call<'tcx>(
     if harmless {
         return None;
     }
+    let poisoned = kind == WirePanicKind::Unwrap
+        && receiver
+            .and_then(type_of)
+            .is_some_and(|ty| is_poisoned_lock(tcx, ty));
+    let kind = if poisoned {
+        WirePanicKind::Poisoned
+    } else {
+        kind
+    };
+    Some((kind, label(path, span)))
+}
+
+/// `Owner::name` of the called `path`, and the macro the call is written in.
+fn label(path: &str, span: Span) -> String {
     let mut segments = path.rsplit("::");
     let name = segments.next().unwrap_or(path);
     let label = segments
         .next()
         .map_or_else(|| name.to_owned(), |owner| format!("{owner}::{name}"));
     match macros(span).last() {
-        Some(written) => Some((kind, format!("{label} in {written}"))),
-        None => Some((kind, label)),
+        Some(written) => format!("{label} in {written}"),
+        None => label,
     }
+}
+
+/// `Result<_, PoisonError<_>>`, what `Mutex::lock`, `RwLock::read` and `RwLock::write` return.
+fn is_poisoned_lock(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
+    let ty::Adt(result, args) = ty.peel_refs().kind() else {
+        return false;
+    };
+    tcx.is_diagnostic_item(sym::Result, result.did())
+        && matches!(
+            args.type_at(1).kind(),
+            ty::Adt(error, _) if tcx.crate_name(error.did().krate) == sym::std
+                && tcx.item_name(error.did()).as_str() == "PoisonError"
+        )
 }
 
 /// The `Option` or `Result` `value` holds what `unwrap` takes out: see [`Spared::Checked`].
