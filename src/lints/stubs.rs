@@ -46,6 +46,7 @@ fn report(program: &Program, stub: &StubFn) -> Option<Diagnostic> {
         evidence.push("it implements a trait method that has no default body".to_owned());
     }
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::FakeImplementation,
         key: name.clone(),
         message: format!(

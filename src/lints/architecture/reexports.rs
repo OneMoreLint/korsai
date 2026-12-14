@@ -88,6 +88,7 @@ impl Shim<'_> {
             reasons.push("callers import it through more than one path".to_owned());
         }
         Some(Diagnostic {
+            edits: Vec::new(),
             lint: Lint::ShimReexport,
             key: self.alias.clone(),
             message: format!(

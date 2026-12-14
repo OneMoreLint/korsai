@@ -2,6 +2,7 @@ mod baseline;
 mod config;
 mod diagnostic;
 mod facts;
+mod fix;
 mod graph;
 mod lints;
 mod output;
@@ -13,8 +14,9 @@ pub mod wire;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-pub use config::{Color, Configuration, Format, Request, USAGE, parse};
-pub use diagnostic::{Diagnostic, Error, Lint, Location, Note};
+pub use config::{Color, Configuration, Fixing, Format, Request, USAGE, parse};
+pub use diagnostic::{Change, Diagnostic, Edit, Error, Lint, Location, Note};
+pub use fix::{Fixed, fix, render as render_fixed};
 pub use rules::Profile;
 
 /// The findings of one run, and what was hidden from them.

@@ -167,6 +167,7 @@ fn diagnostic(
         ),
     };
     Diagnostic {
+        edits: Vec::new(),
         lint: Lint::Tangle,
         key: names.join(","),
         message,

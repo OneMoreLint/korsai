@@ -65,6 +65,7 @@ fn report_silent(
     let summary = summarize_sites(path, sites, "more site");
 
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::SilentError,
         message: format!("`{subject}` silently discards errors: {}", summary.labels),
         location: summary.location,
@@ -99,6 +100,7 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
             continue;
         };
         diagnostics.push(Diagnostic {
+            edits: Vec::new(),
             lint: Lint::StringlyError,
             message: format!(
                 "`{name}` returns a stringly-typed error (`Result<_, String>` or `&str`)"
@@ -194,6 +196,7 @@ fn report_matched(
         )
     };
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::StringlyMatchedError,
         message: format!(
             "callers tell the errors of `{name}` apart by their text with {}",

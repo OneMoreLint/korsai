@@ -75,6 +75,8 @@ states the real scope, and rustc's dead-code analysis then sees the item.
 
 Change `pub` to `pub(crate)`. Widen the item again when another crate needs it.
 
+`korsai fix` makes this change itself, and puts it back when the workspace no longer builds.
+
 ## When the finding is wrong
 
 Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:

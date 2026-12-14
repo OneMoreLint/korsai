@@ -46,6 +46,7 @@ fn report_swallow(program: &Program, site: &LogSwallow) -> Option<Diagnostic> {
     };
     let what = site.call.as_deref().unwrap_or(&site.error);
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::LogAndSwallow,
         key: format!("{subject} {}", what.trim_matches('`')),
         message: format!(
@@ -103,6 +104,7 @@ fn report_erasure(program: &Program, site: &SourceErasure) -> Option<Diagnostic>
         )
     };
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::ErrorSourceErasure,
         key: format!("{subject} {}", what.trim_matches('`')),
         message,

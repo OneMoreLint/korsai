@@ -45,6 +45,7 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
             evidence.push(format!("and {more} more"));
         }
         diagnostics.push(Diagnostic {
+            edits: Vec::new(),
             lint: Lint::UnwiredCode,
             key: format!("{file}#![allow({})]", attr.lint),
             message: format!(

@@ -51,6 +51,7 @@ fn report(
         .collect();
     let summary = summarize_sites(path, sites, "more call");
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::TimeInTest,
         message: format!("`{test}` uses the real clock: {}", summary.labels),
         key: test,

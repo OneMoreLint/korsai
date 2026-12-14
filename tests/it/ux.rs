@@ -626,3 +626,79 @@ fn generated_files_drop_findings_located_in_them_and_impls_on_their_types() {
     write_toml(&root, "generated = [\"src/state.rs\"]\n");
     assert_eq!(keys(&root, &only), BTreeSet::new());
 }
+
+fn fix_cli(root: &Path, flags: &[&str]) -> Result<korsai::Fixed, korsai::Error> {
+    let mut arguments = vec!["fix".to_owned(), root.display().to_string()];
+    arguments.extend(flags.iter().map(|&flag| flag.to_owned()));
+    let (request, configuration) = parse(arguments)?;
+    let korsai::Request::Fix(fixing) = request else {
+        panic!("not a fix request: {request:?}");
+    };
+    korsai::fix(&configuration, fixing)
+}
+
+fn fix_keys(diagnostics: &[korsai::Diagnostic]) -> BTreeSet<String> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| format!("{} {}", diagnostic.lint.name(), diagnostic.key))
+        .collect()
+}
+
+#[test]
+fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
+    let root = workspace("fix_mixed", None);
+    let engine = root.join("fixme/src/engine.rs");
+    let before = fs::read_to_string(&engine).unwrap();
+
+    // Outside a git work tree the fixes could not be undone.
+    let refused = fix_cli(&root, &[]).unwrap_err().to_string();
+    assert!(refused.contains("--allow-dirty"), "{refused}");
+
+    let fixable = set(&[
+        "pub-without-workspace-user fixme::engine::Gauge::new",
+        "pub-without-workspace-user fixme::engine::scale",
+        "unwired-code fixme::engine::unused",
+    ]);
+    let breaks = set(&["accessor-beside-pub-field fixme::engine::Gauge::level"]);
+    let dry = fix_cli(&root, &["--allow-dirty", "--dry-run"]).unwrap();
+    assert_eq!(fix_keys(&dry.applied), fixable);
+    assert_eq!(fs::read_to_string(&engine).unwrap(), before);
+
+    let fixed = fix_cli(&root, &["--allow-dirty"]).unwrap();
+    assert_eq!(fix_keys(&fixed.applied), fixable);
+    assert_eq!(fix_keys(&fixed.undone), breaks);
+    assert_eq!(
+        fix_keys(&fixed.gated),
+        set(&["unwired-code fixme::engine::elsewhere"])
+    );
+    assert_eq!(
+        fix_keys(&fixed.left.diagnostics),
+        set(&[
+            "accessor-beside-pub-field fixme::engine::Gauge::level",
+            "silent-error fixme::engine::clean",
+            "unwired-code fixme::engine::elsewhere",
+            "unwired-code fixme::engine::tested",
+        ])
+    );
+    let after = fs::read_to_string(&engine).unwrap();
+    assert!(after.contains("pub(crate) fn scale("), "{after}");
+    assert!(after.contains("    pub level: u32,"), "{after}");
+    assert!(after.contains("pub(crate) fn new()"), "{after}");
+    assert!(
+        !after.contains("fn unused") && !after.contains("#[inline]"),
+        "{after}"
+    );
+    assert!(
+        after.contains("fn tested") && after.contains("fn elsewhere"),
+        "{after}"
+    );
+
+    let text = korsai::render_fixed(&fixed);
+    assert!(
+        text.contains("korsai: fixed 3 findings")
+            && text
+                .contains("korsai: left 1 fixable finding as they were: the fix broke the build")
+            && text.contains("korsai: 4 findings left that korsai could not fix by itself"),
+        "{text}"
+    );
+}

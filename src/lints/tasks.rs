@@ -49,6 +49,7 @@ fn report(program: &Program, task: &DetachedTask) -> Option<Diagnostic> {
         )
     };
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::DetachedFallibleTask,
         key: subject.clone(),
         message: format!(

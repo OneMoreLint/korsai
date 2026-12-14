@@ -144,9 +144,13 @@ korsai check --format sarif > korsai.sarif
 # Adopt on existing code: record today's findings, then fail only on new ones
 korsai check --write-baseline korsai-baseline.json
 korsai check --baseline korsai-baseline.json
+
+# Make the changes korsai can make by itself, then count what is left
+korsai fix
+korsai fix --only pub-without-workspace-user --dry-run
 ```
 
-`korsai` exits with **`0`** when clean, **`1`** when findings are reported, and **`2`** on build or CLI errors — ready for CI and coding-agent verification loops out of the box. The workspace must compile: when it does not, `korsai` prints rustc's errors and exits with `2`. It never modifies the workspace: its build cache and its copy of `Cargo.lock` live in `target/korsai`.
+`korsai` exits with **`0`** when clean, **`1`** when findings are reported, and **`2`** on build or CLI errors — ready for CI and coding-agent verification loops out of the box. The workspace must compile: when it does not, `korsai` prints rustc's errors and exits with `2`. `korsai check` never modifies the workspace (only `korsai fix` does): its build cache and its copy of `Cargo.lock` live in `target/korsai`.
 
 ### 3. Configure in `Cargo.toml`
 
@@ -203,7 +207,38 @@ The comment covers the next line of code (past blank lines, other comments and a
 
 The older `// korsai: allow(<rule>) — <reason>`, and `//! korsai: allow(<rule>) — <reason>` in a file's header, still work; each use adds a note naming the new form.
 
-### 5. Adopt gradually with a baseline
+### 5. Let `korsai fix` make the mechanical changes
+
+`korsai fix` runs the selected rules (the same `--only`, `--ignore`, `--profile` and settings as `check`) and makes the changes their findings ask for where the change is mechanical:
+
+- `pub-without-workspace-user`: `pub` becomes `pub(crate)`;
+- `accessor-beside-pub-field`: the field loses its `pub`, the accessor stays;
+- `unwired-code`: code that nothing references, not even a test, goes with its doc comment and attributes, and a type with its `impl` blocks.
+
+It edits only those words and lines, then builds the workspace. A change that breaks the build goes back, alone: korsai bisects the changes until the rest build. The build runs for this machine's platform and the features korsai checks with, so korsai also leaves alone a change to a name that code under `#[cfg(...)]` (other than `cfg(test)`) mentions, and lists it: only a build where that code compiles can tell. When `cargo fmt --check` passed before, it runs `cargo fmt` after. It ends with what it fixed, what it left alone and why, and the findings left for a person, by rule. On a workspace of 19 crates:
+
+```text
+korsai: fixed 101 findings
+     98  pub-without-workspace-user
+      3  unwired-code
+korsai: left 13 fixable findings as they were: the fix broke the build or no longer matched the code
+  crates/proto/src/input.rs:48:12: accessor-beside-pub-field `proto::input::Input::event`
+  ...
+korsai: left 72 fixable findings as they were: code that `#[cfg]` leaves out of this build mentions their names, so only a build with that platform or feature can tell
+  crates/platform/src/socket.rs:219:7: unwired-code `platform::socket::PROBE_AFTER`
+  ...
+korsai: formatted the fixed code with cargo fmt
+korsai: 852 findings left that korsai could not fix by itself; `korsai check` lists them
+    320  panic-reachable-from-pub
+    147  silent-error
+    ...
+```
+
+The findings it left alone stay in `korsai check` for a person, like the rest.
+
+It refuses a work tree with uncommitted changes, so that the fixes can be reviewed and undone with git; `--allow-dirty` fixes one anyway. `--dry-run` reports the same and puts every file back. `korsai check` says how many findings `fix` can take. `fix` exits like `check`: `0` when nothing is left, `1` when findings are, `2` on errors.
+
+### 6. Adopt gradually with a baseline
 
 `--write-baseline <file>` records the current findings and exits `0`; commit the file. `--baseline <file>` then hides those findings and fails only on new ones (`1 finding in 1 file (12 baselined)`). Fingerprints hash the rule and the names involved, not line numbers, so moving code does not invalidate the baseline; fixing a finding simply removes it. Rewrite the baseline when you pay debt down.
 

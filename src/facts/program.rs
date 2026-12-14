@@ -8,7 +8,7 @@ pub use crate::wire::{
 };
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
-    TargetKind, WireLayer,
+    TargetKind, WireLayer, WirePoint,
 };
 
 #[derive(Debug, Default)]
@@ -126,6 +126,10 @@ pub struct Item {
     pub visibility: Visibility,
     /// The features a production build needs on to compile the item.
     pub cfg_features: Vec<String>,
+    /// Where its visibility is written as a bare `pub`.
+    pub pub_at: Option<WirePoint>,
+    /// Its code without attributes, from start to the point after its end.
+    pub extent: Option<(WirePoint, WirePoint)>,
     /// Defined in the package's library target.
     pub in_lib: bool,
 }

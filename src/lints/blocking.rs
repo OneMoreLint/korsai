@@ -181,6 +181,7 @@ fn report_direct(
         .extend(holder.and_then(|id| startup_note(program, id)));
 
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::BlockingInAsync,
         key: subject,
         message: format!(
@@ -234,6 +235,7 @@ fn report_transitive(
     );
 
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::BlockingInAsync,
         key: subject.clone(),
         message: format!(

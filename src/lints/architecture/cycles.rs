@@ -207,6 +207,7 @@ fn diagnostic(
         }
     };
     Diagnostic {
+        edits: Vec::new(),
         lint: Lint::ModuleCycle,
         key: keys.join(","),
         message: format!(

@@ -512,6 +512,8 @@ fn merge_items(
                         dst.may_escape |= src.may_escape;
                     }
                     entry.in_lib |= krate.target_kind == TargetKind::Lib;
+                    entry.pub_at = entry.pub_at.or(item.pub_at);
+                    entry.extent = entry.extent.or(item.extent);
                 }
                 existing
             } else {
@@ -545,6 +547,8 @@ fn merge_items(
                     crate_allow: item.crate_allow.clone(),
                     visibility: item.visibility,
                     cfg_features: item.cfg_features.clone(),
+                    pub_at: item.pub_at,
+                    extent: item.extent,
                     in_lib: krate.target_kind == TargetKind::Lib,
                 });
                 key_to_id.insert(item.key.clone(), id);

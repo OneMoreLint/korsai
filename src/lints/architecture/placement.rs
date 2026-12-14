@@ -1,9 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 
+use crate::diagnostic::Edit;
 use crate::facts::{ItemId, ItemKind, Program, Wrapper};
 use crate::graph::Graph;
 use crate::lints::architecture::cycles::move_closes_circle;
-use crate::lints::report::{clickable, handwritten, item_display, item_location, legit, listed};
+use crate::lints::report::{
+    clickable, handwritten, item_display, item_location, legit, listed, narrow_pub,
+};
 use crate::lints::{Diagnostic, Lint};
 
 pub fn check(
@@ -233,6 +236,7 @@ fn diagnostic(
         }
     };
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::ImplAwayFromType,
         key: item_display(program, impl_item)?,
         message,
@@ -301,7 +305,18 @@ fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
         let Some(accessor_path) = item_display(program, accessor_id) else {
             continue;
         };
+        // Only when every field is a bare `pub`: half the fields private fixes nothing.
+        let privatized: Vec<Vec<Edit>> = open
+            .iter()
+            .map(|&field| narrow_pub(program, field, ""))
+            .collect();
+        let edits = if privatized.iter().all(|edits| !edits.is_empty()) {
+            privatized.into_iter().flatten().collect()
+        } else {
+            Vec::new()
+        };
         diagnostics.push(Diagnostic {
+            edits,
             lint: Lint::AccessorBesidePubField,
             key: accessor_path.clone(),
             message: format!(

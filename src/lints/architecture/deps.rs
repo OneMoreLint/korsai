@@ -135,6 +135,7 @@ fn diagnostic(
         "`{there}` exports items that `{path}` does not reach"
     ));
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::DependencyForOneItem,
         key: format!("{here} -> {there}"),
         message: format!("`{here}` depends on `{there}` for one item, `{path}`"),

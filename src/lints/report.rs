@@ -2,7 +2,8 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{Lint, Location};
-use crate::facts::{FileId, Item, ItemId, NodeId, Program, Reference};
+use crate::diagnostic::{Change, Edit};
+use crate::facts::{FileId, Item, ItemId, ItemKind, NodeId, Program, Reference};
 use crate::graph::{Graph, ThingId};
 use crate::wire::CanonicalKey;
 
@@ -330,4 +331,67 @@ pub fn module_location(program: &Program, module: NodeId) -> Option<Location> {
             (rank, path)
         })
         .map(|file| Location::file_start(file.path.clone()))
+}
+
+/// The edit that rewrites the bare `pub` of `id` as `to`: `pub(crate)`, or nothing for a
+/// private definition. None when a macro wrote the `pub`.
+pub fn narrow_pub(program: &Program, id: ItemId, to: &str) -> Vec<Edit> {
+    let Some(item) = program.item(id) else {
+        return Vec::new();
+    };
+    let (Some(at), Some(file)) = (item.pub_at, item.file.and_then(|file| program.file(file)))
+    else {
+        return Vec::new();
+    };
+    // Going private takes the space after `pub` with it.
+    let from = if to.is_empty() { "pub " } else { "pub" };
+    let width = u32::try_from(from.len()).unwrap_or(u32::MAX);
+    vec![Edit {
+        file: file.path.clone(),
+        start: (at.line, at.column),
+        end: (at.line, at.column.saturating_add(width)),
+        change: Change::Replace {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        },
+    }]
+}
+
+/// The edits that delete `ids` with their doc comments and attributes; an item inside
+/// another one of `ids` goes with it. None when a macro wrote one of them.
+pub fn delete_items(program: &Program, ids: &[ItemId]) -> Vec<Edit> {
+    // A type goes with its `impl` blocks, which name it.
+    let mut ids = ids.to_vec();
+    for (index, item) in program.items.iter().enumerate() {
+        if item.kind == ItemKind::Impl && item.parent.is_some_and(|parent| ids.contains(&parent)) {
+            ids.push(ItemId::new(index));
+        }
+    }
+    let ids = ids.as_slice();
+    let mut edits = Vec::new();
+    for &id in ids {
+        let Some(item) = program.item(id) else {
+            return Vec::new();
+        };
+        // An `impl` block sits beside its type in the source, not inside it; a method of a
+        // type that goes, inside one of its blocks.
+        let inside = item.kind != ItemKind::Impl
+            && std::iter::successors(item.parent, |&up| program.item(up).and_then(|up| up.parent))
+                .any(|up| ids.contains(&up));
+        if inside {
+            continue;
+        }
+        let (Some((start, end)), Some(file)) =
+            (item.extent, item.file.and_then(|file| program.file(file)))
+        else {
+            return Vec::new();
+        };
+        edits.push(Edit {
+            file: file.path.clone(),
+            start: (start.line, start.column),
+            end: (end.line, end.column),
+            change: Change::Delete,
+        });
+    }
+    edits
 }

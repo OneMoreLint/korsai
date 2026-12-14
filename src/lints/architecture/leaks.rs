@@ -241,6 +241,7 @@ fn diagnostic(
     outsiders.sort_unstable();
     outsiders.dedup();
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::FieldLeak,
         key: format!("{home}::{field_name}"),
         message: format!(

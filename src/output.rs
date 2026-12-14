@@ -110,6 +110,9 @@ pub fn text(report: &Report, color: bool) -> String {
         out.push('\n');
     }
     let _ = writeln!(out, "{}", summary(report, &palette));
+    if let Some(hint) = fix_hint(report) {
+        let _ = writeln!(out, "{hint}");
+    }
     out
 }
 
@@ -137,6 +140,21 @@ impl Palette {
             reset: on("\x1b[0m"),
         }
     }
+}
+
+/// How many findings `korsai fix` can take, when any.
+fn fix_hint(report: &Report) -> Option<String> {
+    let fixable = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| !diagnostic.edits.is_empty())
+        .count();
+    let count = if fixable == report.diagnostics.len() {
+        "all".to_owned()
+    } else {
+        fixable.to_string()
+    };
+    (fixable > 0).then(|| format!("korsai: `korsai fix` can fix {count} of them by itself"))
 }
 
 /// "2 findings in 1 file (1 suppressed, 3 baselined)", or "korsai: no findings"; the count
@@ -580,6 +598,7 @@ mod tests {
     fn findings_without_a_location_have_no_snippet_and_an_empty_run_says_so() {
         let report = Report {
             diagnostics: vec![Diagnostic {
+                edits: Vec::new(),
                 lint: crate::Lint::WideDirectory,
                 key: "./".to_owned(),
                 message: "`./` is wide".to_owned(),

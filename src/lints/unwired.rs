@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
-use super::report::{HELD_IN_MIND, counted, item_display, item_location};
+use super::report::{HELD_IN_MIND, counted, delete_items, item_display, item_location};
 use super::{Diagnostic, Lint, Location};
+use crate::diagnostic::Edit;
 use crate::facts::{Item, ItemId, ItemKind, Program, Visibility};
 
 const MAX_ANCESTOR_DEPTH: usize = 8;
@@ -370,6 +371,7 @@ impl Groups {
 fn report_suppressed(program: &Program, id: ItemId) -> Option<Diagnostic> {
     let name = item_display(program, id)?;
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::UnwiredCode,
         message: format!(
             "`{name}` is unused in production and suppressed with `#[allow(dead_code)]`"
@@ -446,7 +448,9 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
         .sum();
 
     if let [(only, _)] = members.as_slice() {
-        return Some(report_single(refs, *only, name, location, test_count));
+        return Some(report_single(
+            program, refs, *only, name, location, test_count,
+        ));
     }
 
     let size = counted(members.len(), "item");
@@ -485,7 +489,9 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
             counted(members.len() - HELD_IN_MIND, "more item")
         ));
     }
+    let ids: Vec<ItemId> = members.iter().map(|&(id, _)| id).collect();
     Some(Diagnostic {
+        edits: deletion(program, test_count, &ids),
         lint: Lint::UnwiredCode,
         message,
         location,
@@ -504,8 +510,19 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
     })
 }
 
+/// Deletes `ids` when nothing refers to them, not a test (`references` counts those) and
+/// not other unreachable code; else the finding needs a person.
+fn deletion(program: &Program, references: usize, ids: &[ItemId]) -> Vec<Edit> {
+    if references == 0 {
+        delete_items(program, ids)
+    } else {
+        Vec::new()
+    }
+}
+
 /// A dead item alone: no other unused item references it or is referenced by it.
 fn report_single(
+    program: &Program,
     refs: &Refs,
     only: ItemId,
     name: String,
@@ -546,6 +563,7 @@ fn report_single(
         )
     };
     Diagnostic {
+        edits: deletion(program, test_count + unreachable, &[only]),
         lint: Lint::UnwiredCode,
         message,
         location,

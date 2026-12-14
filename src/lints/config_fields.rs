@@ -57,6 +57,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             evidence.push(format!("read only by tests, at {file}:{line}:{column}"));
         }
         diagnostics.push(Diagnostic {
+            edits: Vec::new(),
             lint: Lint::InertConfigField,
             key: key_path(&raw.field),
             message: format!(

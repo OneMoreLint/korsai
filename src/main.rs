@@ -32,6 +32,20 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        korsai::Request::Fix(fixing) => match korsai::fix(&configuration, fixing) {
+            Ok(fixed) => {
+                print!("{}", korsai::render_fixed(&fixed));
+                if fixed.left.diagnostics.is_empty() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                }
+            }
+            Err(error) => {
+                eprintln!("korsai: {error}");
+                ExitCode::from(2)
+            }
+        },
         korsai::Request::Run => match korsai::check(&configuration) {
             Ok(report) => {
                 if let Some(path) = &configuration.write_baseline {

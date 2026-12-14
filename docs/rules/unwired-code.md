@@ -40,6 +40,8 @@ tests. When an item is deliberately kept unused (a feature-gated platform
 helper, an FFI entry point), say why with `#[allow(dead_code, reason = "..")]`
 or a korsai suppression.
 
+`korsai fix` deletes the items that nothing references, not even a test, with their doc comments and attributes (a type with its `impl` blocks), and puts them back when the workspace no longer builds. Items that tests use stay: their tests need a person.
+
 ## When the finding is wrong
 
 Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:

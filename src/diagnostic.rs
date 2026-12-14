@@ -49,6 +49,28 @@ pub struct Diagnostic {
     pub fix: String,
     /// When the code is fine as it is, and how to say so.
     pub legit_if: String,
+    /// The changes to the source that `korsai fix` makes for the finding; empty when the fix
+    /// needs a person.
+    pub edits: Vec<Edit>,
+}
+
+/// A change to one file that `korsai fix` makes. Points are 1-based lines and columns
+/// counted in characters.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Edit {
+    pub file: String,
+    pub start: (u32, u32),
+    /// The point after the code the edit takes.
+    pub end: (u32, u32),
+    pub change: Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Change {
+    /// The code, which reads `from`, becomes `to`.
+    Replace { from: String, to: String },
+    /// A definition goes, with its doc comment, attributes and the line breaks after it.
+    Delete,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

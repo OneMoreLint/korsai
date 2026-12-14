@@ -202,6 +202,7 @@ fn report(
         (holder.clone(), holder.clone(), message)
     };
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::PanicReachableFromPub,
         key,
         message,

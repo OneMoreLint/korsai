@@ -17,7 +17,7 @@ use rustc_span::{ExpnKind, Ident, MacroKind, Span, Symbol, kw, sym};
 
 use korsai::wire::{
     CanonicalKey, CrateFacts, RawCrateAllow, RawImportPath, RawItem, RawReexport, RawTraitImpl,
-    RawTraitInfo, ReexportKind, WireFieldFacts, WireItemKind, WireVis,
+    RawTraitInfo, ReexportKind, WireFieldFacts, WireItemKind, WirePoint, WireVis,
 };
 
 use crate::blocking;
@@ -565,6 +565,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         RawItem {
             visibility,
             cfg_features: cfg_features(self.tcx, local_did),
+            pub_at: pub_at(self.tcx, local_did),
+            extent: extent(self.tcx, local_did),
             name: key.name.clone(),
             owner: written.owner.clone(),
             kind: key.kind,
@@ -640,6 +642,41 @@ fn visibility(tcx: TyCtxt<'_>, local_did: LocalDefId) -> WireVis {
                 WireVis::Restricted
             }
         }
+    }
+}
+
+/// Where the visibility of the definition is written as a bare `pub`, outside a macro.
+fn pub_at(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Option<WirePoint> {
+    let span = match tcx.hir_node_by_def_id(local_did) {
+        hir::Node::Item(item) => item.vis_span,
+        hir::Node::ImplItem(item) => match item.impl_kind {
+            hir::ImplItemImplKind::Inherent { vis_span } => vis_span,
+            hir::ImplItemImplKind::Trait { .. } => return None,
+        },
+        hir::Node::Field(field) => field.vis_span,
+        hir::Node::ForeignItem(item) => item.vis_span,
+        _ => return None,
+    };
+    if span.is_empty() || span.from_expansion() {
+        return None;
+    }
+    let map = tcx.sess.source_map();
+    (map.span_to_snippet(span).ok()? == "pub").then(|| point(tcx, span.lo()))
+}
+
+/// The code of the definition, its body included, from start to the point after its end;
+/// `None` when a macro wrote it.
+fn extent(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Option<(WirePoint, WirePoint)> {
+    let span = tcx.hir_span_with_body(tcx.local_def_id_to_hir_id(local_did));
+    (!span.from_expansion() && !span.is_dummy())
+        .then(|| (point(tcx, span.lo()), point(tcx, span.hi())))
+}
+
+fn point(tcx: TyCtxt<'_>, at: rustc_span::BytePos) -> WirePoint {
+    let loc = tcx.sess.source_map().lookup_char_pos(at);
+    WirePoint {
+        line: u32::try_from(loc.line).unwrap_or(u32::MAX),
+        column: u32::try_from(loc.col.0 + 1).unwrap_or(u32::MAX),
     }
 }
 

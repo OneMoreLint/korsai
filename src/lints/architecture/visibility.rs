@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostic::Location;
 use crate::facts::{ItemId, ItemKind, Program, TargetKind, Visibility};
-use crate::lints::report::{clickable, handwritten, item_display, item_location, legit};
+use crate::lints::report::{
+    clickable, handwritten, item_display, item_location, legit, narrow_pub,
+};
 use crate::lints::{Diagnostic, Lint};
 
 /// `pub` items that an unpublished library exports and that only the library itself uses.
@@ -162,6 +164,7 @@ fn diagnostic(program: &Program, id: ItemId, first_use: Option<&Location>) -> Op
         item.name
     ));
     Some(Diagnostic {
+        edits: narrow_pub(program, id, "pub(crate)"),
         lint: Lint::PubWithoutWorkspaceUser,
         key: path.clone(),
         message: format!("`{path}` is `pub`, but only its own library uses it"),

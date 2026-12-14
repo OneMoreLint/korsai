@@ -5,6 +5,7 @@ use crate::diagnostic::{Error, Lint};
 use crate::rules::{Profile, parse_profile, parse_rule};
 
 pub const USAGE: &str = "usage: korsai [check] [<workspace>] [options]
+       korsai fix [<workspace>] [options] [--dry-run] [--allow-dirty]
        korsai setup [--target <triple>]
 
 Lints the Cargo workspace at <workspace>, the current directory by default.
@@ -46,6 +47,15 @@ Build:
   --no-default-features
   --exclude <packages>     leave these workspace packages out; repeat or
                            separate with commas
+
+Fix:
+  korsai fix               make the changes that findings of the selected rules
+                           ask for where korsai can (pub-without-workspace-user,
+                           accessor-beside-pub-field, unused unwired-code),
+                           keep those with which the workspace still builds,
+                           and count the findings left for a person
+  --dry-run                only report what would change
+  --allow-dirty            fix a work tree with uncommitted changes
 
 Setup:
   korsai setup             install the pinned nightly toolchain via rustup
@@ -107,9 +117,19 @@ pub struct Configuration {
     pub write_baseline: Option<PathBuf>,
 }
 
+/// The options of `korsai fix`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Fixing {
+    /// `--dry-run`: report the fixes, then put the files back.
+    pub dry_run: bool,
+    /// `--allow-dirty`: fix a work tree with uncommitted changes.
+    pub allow_dirty: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
     Run,
+    Fix(Fixing),
     Setup,
     Help,
     Version,
@@ -132,6 +152,7 @@ pub fn parse(
     let mut arguments = arguments.into_iter();
     let mut root = None;
     let mut setup = false;
+    let mut fix: Option<Fixing> = None;
     while let Some(argument) = arguments.next() {
         let (flag, inline) = match argument.split_once('=') {
             Some((flag, value)) if flag.starts_with('-') => (flag, Some(value)),
@@ -146,32 +167,13 @@ pub fn parse(
         match flag {
             "-h" | "--help" => return Ok((Request::Help, configuration)),
             "-V" | "--version" => return Ok((Request::Version, configuration)),
-            "setup" if root.is_none() && !setup => setup = true,
+            "setup" if root.is_none() && !setup && fix.is_none() => setup = true,
+            "fix" if root.is_none() && !setup && fix.is_none() => fix = Some(Fixing::default()),
+            "--dry-run" if let Some(fix) = &mut fix => fix.dry_run = true,
+            "--allow-dirty" if let Some(fix) = &mut fix => fix.allow_dirty = true,
             "--json" => configuration.format = Format::Json,
-            "--format" => {
-                configuration.format = match value("--format")?.as_str() {
-                    "text" => Format::Text,
-                    "json" => Format::Json,
-                    "sarif" => Format::Sarif,
-                    other => {
-                        return Err(Error::new(format!(
-                            "unknown format `{other}` (known formats: text, json, sarif)"
-                        )));
-                    }
-                }
-            }
-            "--color" => {
-                configuration.color = match value("--color")?.as_str() {
-                    "auto" => Color::Auto,
-                    "always" => Color::Always,
-                    "never" => Color::Never,
-                    other => {
-                        return Err(Error::new(format!(
-                            "unknown color mode `{other}` (known modes: auto, always, never)"
-                        )));
-                    }
-                }
-            }
+            "--format" => configuration.format = parse_format(&value("--format")?)?,
+            "--color" => configuration.color = parse_color(&value("--color")?)?,
             "--profile" => {
                 for name in names(&value("--profile")?) {
                     configuration.profiles.extend(parse_profile(name)?);
@@ -220,10 +222,35 @@ pub fn parse(
     if setup {
         return Ok((Request::Setup, configuration));
     }
+    if fix.is_some() && configuration.write_baseline.is_some() {
+        return Err(Error::new("`korsai fix` does not write a baseline"));
+    }
     if let Some(root) = root {
         configuration.root = root;
     }
-    Ok((Request::Run, configuration))
+    Ok((fix.map_or(Request::Run, Request::Fix), configuration))
+}
+
+fn parse_format(name: &str) -> Result<Format, Error> {
+    match name {
+        "text" => Ok(Format::Text),
+        "json" => Ok(Format::Json),
+        "sarif" => Ok(Format::Sarif),
+        other => Err(Error::new(format!(
+            "unknown format `{other}` (known formats: text, json, sarif)"
+        ))),
+    }
+}
+
+fn parse_color(name: &str) -> Result<Color, Error> {
+    match name {
+        "auto" => Ok(Color::Auto),
+        "always" => Ok(Color::Always),
+        "never" => Ok(Color::Never),
+        other => Err(Error::new(format!(
+            "unknown color mode `{other}` (known modes: auto, always, never)"
+        ))),
+    }
 }
 
 fn names(list: &str) -> impl Iterator<Item = &str> {

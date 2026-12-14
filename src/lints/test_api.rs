@@ -116,6 +116,7 @@ fn diagnostic(program: &Program, id: ItemId, found: &Finding<'_>) -> Option<Diag
         ),
     };
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::TestOnlyApi,
         key: path,
         message,

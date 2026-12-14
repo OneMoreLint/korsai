@@ -78,6 +78,7 @@ fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagno
         ));
     }
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::BoolLiteralArgument,
         key: format!("{name}({param})"),
         message: format!(
@@ -152,6 +153,7 @@ fn report_tuple_indexes(program: &Program, mut reads: Vec<&TupleIndex>) -> Optio
         ));
     }
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::TupleReturnIndexed,
         key: name.clone(),
         message: format!(

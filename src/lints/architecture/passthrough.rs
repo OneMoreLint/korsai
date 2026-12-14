@@ -88,6 +88,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             })
             .collect();
         diagnostics.push(Diagnostic {
+            edits: Vec::new(),
             lint: Lint::PassThroughLayer,
             key: name.clone(),
             message: format!("`{name}` is a pass-through layer over `{target_name}`"),
@@ -251,6 +252,7 @@ fn fields_by_type(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
 fn wrapper_diagnostic(own: &RawLayerType, forwarded: &[String], built: &[String]) -> Diagnostic {
     let name = key_path(&own.key);
     Diagnostic {
+        edits: Vec::new(),
         lint: Lint::ForwardingWrapper,
         key: name.clone(),
         message: format!("`{name}` only forwards to its field and holds no invariant"),

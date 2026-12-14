@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 36;
+pub const WIRE_VERSION: u32 = 37;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -391,6 +391,20 @@ pub struct RawItem {
     /// `cfg(feature = "..")` on it and on the items and modules around it, sorted.
     #[serde(default)]
     pub cfg_features: Vec<String>,
+    /// Where the definition's visibility is written as a bare `pub`, for `korsai fix`.
+    #[serde(default)]
+    pub pub_at: Option<WirePoint>,
+    /// The code of the definition, its body included and its attributes not: where it starts
+    /// and the point after its end, for `korsai fix`. `None` when a macro wrote it.
+    #[serde(default)]
+    pub extent: Option<(WirePoint, WirePoint)>,
+}
+
+/// A place in a source file: a 1-based line and a 1-based column counted in characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct WirePoint {
+    pub line: u32,
+    pub column: u32,
 }
 
 /// How far a definition's own visibility reaches. A trait impl member has the trait's.

@@ -102,6 +102,7 @@ fn report(
         evidence.push(format!("tests also use: {}", in_tests.join(", ")));
     }
     Some(Diagnostic {
+        edits: Vec::new(),
         lint: Lint::SingleInstantiationGeneric,
         key: format!("{name}<{}>", decl.name),
         message: format!(

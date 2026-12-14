@@ -53,6 +53,8 @@ nothing, because the field stays open.
   the value.
 - Or delete the accessor and let callers use the field.
 
+`korsai fix` makes the first change itself when every field is a bare `pub`, and puts it back when the workspace no longer builds.
+
 ## When the finding is wrong
 
 Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
