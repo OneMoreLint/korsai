@@ -1,4 +1,5 @@
 pub mod bounds;
+pub mod json;
 mod places;
 pub mod proofs;
 

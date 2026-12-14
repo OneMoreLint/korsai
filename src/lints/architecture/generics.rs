@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::facts::{BoundKind, GenericParam, InstanceArg, ItemId, ItemKind, ParamDecl, Program};
 use crate::lints::report::{counted, handwritten, item_display, legit};
 use crate::lints::{Diagnostic, Lint, Location};
+use crate::wire::WireArgKind as ArgKind;
 
 const MOST_TEST_TYPES: usize = 3;
 
@@ -75,6 +76,9 @@ fn report(
         (0, 1) => (set.fillers.values().next()?, Vec::new()),
         _ => return None,
     };
+    if tests_fill_another_type(program, param, only, &ignored) {
+        return None;
+    }
     let name = item_display(program, param.owner)?;
     let file = program.file(decl.file?)?;
     let mut evidence = vec![format!(
@@ -132,6 +136,31 @@ fn fix_text(param: &str, only: &str, owner: &str, tests_differ: bool) -> String 
     } else {
         base
     }
+}
+
+/// Test code fills the parameter with a second type of its own: one with fields or
+/// variants, or one from outside the workspace (`usize` beside `f64`). A fieldless fake
+/// that only fills the parameter does not count, like a marker in production code.
+fn tests_fill_another_type(
+    program: &Program,
+    param: GenericParam,
+    only: &InstanceArg,
+    ignored: &[&InstanceArg],
+) -> bool {
+    let Some(uses) = program.test_instances.get(&param) else {
+        return false;
+    };
+    uses.values().any(|used| {
+        used.kind == ArgKind::Named
+            && used.text != only.text
+            && ignored.iter().all(|arg| arg.text != used.text)
+            && used.key.is_none_or(|key| {
+                program.items.iter().any(|item| {
+                    item.parent == Some(key)
+                        && matches!(item.kind, ItemKind::Field | ItemKind::Variant)
+                })
+            })
+    })
 }
 
 /// The other types that test code fills the parameter with, each with its first place.

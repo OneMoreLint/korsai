@@ -7,3 +7,5 @@ edition = "2024"
 dep = { path = "../dep" }
 vendored = { path = "../vendored" }
 ratatui = { path = "../ratatui" }
+serde_json = { path = "../serde_json" }
+alloy-primitives = { path = "../alloy-primitives" }

@@ -669,3 +669,110 @@ pub fn last_unchecked(values: &[u8]) -> u8 {
 pub fn before_unchecked(values: &[u8], at: usize) -> u8 {
     if at < values.len() { values[at - 1] } else { 0 }
 }
+
+/// `serde_json::Value` returns `Null` for a missing key or an index past the end.
+pub fn json_key(value: &serde_json::Value) -> &serde_json::Value {
+    &value["key"]
+}
+
+pub fn json_chain(value: &serde_json::Value) -> &serde_json::Value {
+    &value["a"][0]["b"]
+}
+
+/// A string key writes into an object or a null, which becomes an object.
+pub fn json_object(x: u64) -> serde_json::Value {
+    let mut body = serde_json::json!({});
+    body["a"] = serde_json::json!(x);
+    body["b"] = serde_json::json!(x);
+    body
+}
+
+pub fn json_null(x: u64) -> serde_json::Value {
+    let mut body = serde_json::Value::Null;
+    body["a"] = serde_json::json!(x);
+    body
+}
+
+/// Reported: a string key into an array panics.
+pub fn json_reassigned(x: u64) -> serde_json::Value {
+    let mut body = serde_json::json!({});
+    body = serde_json::json!([]);
+    body["a"] = serde_json::json!(x);
+    body
+}
+
+/// Reported: a position into an object panics.
+pub fn json_position(x: u64) -> serde_json::Value {
+    let mut body = serde_json::json!({});
+    body[0] = serde_json::json!(x);
+    body
+}
+
+/// Reported: what the caller passes can be anything.
+pub fn json_any(body: &mut serde_json::Value, x: u64) {
+    body["a"] = serde_json::json!(x);
+}
+
+/// Reported: a map's `Index` panics on a missing key.
+pub fn json_map(map: &serde_json::Map) -> &serde_json::Value {
+    &map["key"]
+}
+
+/// Newtypes whose `Index` passes the index on to an array have its length.
+pub fn address_last(address: &alloy_primitives::Address) -> u8 {
+    address[19]
+}
+
+pub fn word_tail(word: alloy_primitives::B256) -> u8 {
+    word[12..][0]
+}
+
+pub fn hash_prefix(bytes: &[u8]) -> &'static [u8] {
+    let _ = &alloy_primitives::keccak256(bytes)[..8];
+    &[]
+}
+
+/// Reported: past the end of the 20 bytes.
+pub fn address_past(address: &alloy_primitives::Address) -> u8 {
+    address[20]
+}
+
+/// Reported: past the end of the 32 bytes.
+pub fn hash_past(bytes: &[u8]) -> usize {
+    alloy_primitives::keccak256(bytes)[..40].len()
+}
+
+/// Reported: this `Index` does not pass the index on.
+pub fn picky(value: &alloy_primitives::Picky) -> u8 {
+    value[1]
+}
+
+/// Each window and exact chunk has the length asked for.
+pub fn window_sum(bytes: &[u8]) -> usize {
+    let mut sum = 0;
+    for window in bytes.windows(5) {
+        sum += usize::from(window[4]) + window[1..].len();
+    }
+    for chunk in bytes.chunks_exact(4) {
+        sum += usize::from(chunk[3]);
+    }
+    sum
+}
+
+/// Reported: past the end of the window.
+pub fn window_past(bytes: &[u8]) -> u8 {
+    let mut last = 0;
+    for window in bytes.windows(5) {
+        last = window[5];
+    }
+    last
+}
+
+/// Reported: the last chunk can be shorter.
+pub fn chunk_short(bytes: &[u8]) -> u8 {
+    let mut last = 0;
+    for chunk in bytes.chunks(4) {
+        last = chunk[3];
+    }
+    last
+}

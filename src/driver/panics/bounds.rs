@@ -10,6 +10,7 @@ use rustc_span::sym;
 use super::places::{
     Place, Range, callee, calls, dominating, immutable_let_init, length_of, range, stable_between,
 };
+use super::proofs::{ForLoop, for_loop};
 use super::{int_literal, is_some_pattern};
 use crate::paths;
 
@@ -165,6 +166,18 @@ impl<'tcx> Bounds<'_, 'tcx> {
             (None, Some(place)) if self.has_positions(receiver) => Limit::Len(place, 0),
             _ => return false,
         };
+        self.within(len, index, past)
+    }
+
+    /// `index` is in bounds of `base`, a newtype whose `Index` passes the index on to the
+    /// array it wraps, as `derive_more::Index` writes it (`FixedBytes<32>`, an `Address`
+    /// around `FixedBytes<20>`).
+    pub fn newtype_index_fits(&self, base: &Expr<'_>, index: &'tcx Expr<'tcx>) -> bool {
+        forwarded_len(self.tcx, self.typeck.expr_ty(base))
+            .is_some_and(|len| self.within(Limit::Value(len), index, 1))
+    }
+
+    fn within(&self, len: Limit<'_>, index: &'tcx Expr<'tcx>, past: u128) -> bool {
         match self.range(index) {
             Some(range) => self.range_fits(range, len),
             None => len
@@ -269,6 +282,31 @@ impl<'tcx> Bounds<'_, 'tcx> {
         range(self.tcx, self.typeck, expr)
     }
 
+    /// The length of each item of a `for` loop over `windows(n)` or `chunks_exact(n)` with a
+    /// constant `n`, when `local` is that item.
+    fn window_len(&self, local: HirId) -> Option<u128> {
+        let ForLoop {
+            iterable,
+            first_of_pair: false,
+            ..
+        } = for_loop(self.tcx, local)?
+        else {
+            return None;
+        };
+        let ExprKind::MethodCall(_, _, [size], _) = iterable.kind else {
+            return None;
+        };
+        if !calls(
+            self.tcx,
+            self.typeck,
+            iterable,
+            &["core::slice::windows", "core::slice::chunks_exact"],
+        ) {
+            return None;
+        }
+        self.constant(size)
+    }
+
     /// The length of a fixed-size array, behind any references, or of a constant range of
     /// one (`array[2..6]`).
     pub fn fixed_len(&self, expr: &'tcx Expr<'tcx>) -> Option<u128> {
@@ -278,7 +316,9 @@ impl<'tcx> Bounds<'_, 'tcx> {
         match expr.kind {
             ExprKind::AddrOf(_, _, inner) | ExprKind::DropTemps(inner) => self.fixed_len(inner),
             ExprKind::Index(base, index, _) => {
-                let len = self.fixed_len(base)?;
+                let len = self
+                    .fixed_len(base)
+                    .or_else(|| forwarded_len(self.tcx, self.typeck.expr_ty(base)))?;
                 let (start, end) = match self.range(index)? {
                     Range::Full => (0, len),
                     Range::From(start) => (self.constant(start)?, len),
@@ -297,7 +337,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 };
                 match immutable_let_init(self.tcx, local) {
                     Some(init) => self.fixed_len(init),
-                    None => self.split_len(local),
+                    None => self.split_len(local).or_else(|| self.window_len(local)),
                 }
             }
             ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
@@ -1376,4 +1416,63 @@ fn outer_pattern(tcx: TyCtxt<'_>, pattern: HirId) -> Option<&rustc_hir::Pat<'_>>
         },
         _ => None,
     }
+}
+
+/// The length of the array that `ty`'s `Index` reaches through newtypes: a struct with one
+/// field whose every `Index` implementation requires `field: Index<I>` for its own `I`, as
+/// `derive_more::Index` writes it, passes the index on to that field.
+fn forwarded_len<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<u128> {
+    let index_trait = tcx.lang_items().index_trait()?;
+    let mut ty = ty.peel_refs();
+    // A newtype around a newtype around an array is as deep as it goes in practice.
+    for _ in 0..4 {
+        let ty::Adt(adt, args) = ty.kind() else {
+            break;
+        };
+        if !adt.is_struct() {
+            return None;
+        }
+        let [field] = &adt.non_enum_variant().fields.raw[..] else {
+            return None;
+        };
+        let mut impls = tcx.all_impls(index_trait).filter(|&imp| {
+            matches!(
+                tcx.impl_trait_ref(imp).instantiate_identity().skip_normalization().self_ty().kind(),
+                ty::Adt(of, _) if of.did() == adt.did()
+            )
+        });
+        let first = impls.next()?;
+        if !std::iter::once(first)
+            .chain(impls)
+            .all(|imp| forwards_to_field(tcx, imp, field))
+        {
+            return None;
+        }
+        ty = field.ty(tcx, args).skip_normalization();
+    }
+    match ty.kind() {
+        ty::Array(_, len) => len.try_to_target_usize(tcx).map(u128::from),
+        _ => None,
+    }
+}
+
+/// The `Index<I>` implementation `imp` requires `field: Index<I>`.
+fn forwards_to_field(tcx: TyCtxt<'_>, imp: rustc_hir::def_id::DefId, field: &ty::FieldDef) -> bool {
+    let trait_ref = tcx
+        .impl_trait_ref(imp)
+        .instantiate_identity()
+        .skip_normalization();
+    let ty::Adt(_, own) = trait_ref.self_ty().kind() else {
+        return false;
+    };
+    let field_ty = field.ty(tcx, own).skip_normalization();
+    let index_ty = trait_ref.args.type_at(1);
+    tcx.clauses_of(imp).clauses.iter().any(|&(clause, _)| {
+        clause.as_trait_clause().is_some_and(|bound| {
+            let bound = bound.skip_binder();
+            bound.def_id() == trait_ref.def_id
+                && bound.self_ty() == field_ty
+                && bound.trait_ref.args.type_at(1) == index_ty
+        })
+    })
 }

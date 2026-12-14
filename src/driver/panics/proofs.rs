@@ -1221,58 +1221,12 @@ fn loop_proves<'tcx>(
     place: &Place,
     need: &Term,
 ) -> bool {
-    let Node::Pat(binding) = tcx.hir_node(local) else {
-        return false;
-    };
-    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind else {
-        return false;
-    };
-    // The pattern of `Some(..)` that the loop's `next()` is matched against, and whether the
-    // binding is the first of a pair, as `enumerate` gives.
-    let mut first_of_pair = false;
-    let mut pattern = binding.hir_id;
-    let arm = loop {
-        match tcx.parent_hir_node(pattern) {
-            Node::Pat(outer) => {
-                if let PatKind::Tuple([first, _], _) = outer.kind {
-                    first_of_pair = first.hir_id == pattern;
-                }
-                pattern = outer.hir_id;
-            }
-            Node::PatField(field) => pattern = field.hir_id,
-            Node::Arm(arm) => break arm,
-            _ => return false,
-        }
-    };
-    let Node::Expr(Expr {
-        kind: ExprKind::Match(_, _, MatchSource::ForLoopDesugar),
-        ..
-    }) = tcx.parent_hir_node(arm.hir_id)
+    let Some(ForLoop {
+        iterable,
+        looped,
+        first_of_pair,
+    }) = for_loop(tcx, local)
     else {
-        return false;
-    };
-    let mut ancestors = tcx.hir_parent_iter(arm.hir_id);
-    let Some(looped) = ancestors.find_map(|(_, node)| match node {
-        Node::Expr(
-            looped @ Expr {
-                kind: ExprKind::Loop(_, _, LoopSource::ForLoop, _),
-                ..
-            },
-        ) => Some(looped),
-        _ => None,
-    }) else {
-        return false;
-    };
-    let Some(iterable) = ancestors.find_map(|(_, node)| match node {
-        Node::Expr(Expr {
-            kind: ExprKind::Match(scrutinee, _, MatchSource::ForLoopDesugar),
-            ..
-        }) => match scrutinee.kind {
-            ExprKind::Call(_, [iterable]) => Some(iterable),
-            _ => None,
-        },
-        _ => None,
-    }) else {
         return false;
     };
     let index = Term {
@@ -1288,6 +1242,74 @@ fn loop_proves<'tcx>(
     };
     bound.is_some_and(|bound| bound.covers(need))
         && unchanged_in(tcx, typeck, place, (iterable.span.hi(), looped.span.hi()))
+}
+
+/// The `for` loop whose pattern binds `local` by value and immutably.
+pub struct ForLoop<'tcx> {
+    /// What the loop head iterates over.
+    pub iterable: &'tcx Expr<'tcx>,
+    /// The desugared loop.
+    pub looped: &'tcx Expr<'tcx>,
+    /// `local` is the first of a pair, as `enumerate` gives.
+    pub first_of_pair: bool,
+}
+
+pub fn for_loop(tcx: TyCtxt<'_>, local: HirId) -> Option<ForLoop<'_>> {
+    let Node::Pat(binding) = tcx.hir_node(local) else {
+        return None;
+    };
+    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind else {
+        return None;
+    };
+    // The pattern of `Some(..)` that the loop's `next()` is matched against, and whether the
+    // binding is the first of a pair, as `enumerate` gives.
+    let mut first_of_pair = false;
+    let mut pattern = binding.hir_id;
+    let arm = loop {
+        match tcx.parent_hir_node(pattern) {
+            Node::Pat(outer) => {
+                if let PatKind::Tuple([first, _], _) = outer.kind {
+                    first_of_pair = first.hir_id == pattern;
+                }
+                pattern = outer.hir_id;
+            }
+            Node::PatField(field) => pattern = field.hir_id,
+            Node::Arm(arm) => break arm,
+            _ => return None,
+        }
+    };
+    let Node::Expr(Expr {
+        kind: ExprKind::Match(_, _, MatchSource::ForLoopDesugar),
+        ..
+    }) = tcx.parent_hir_node(arm.hir_id)
+    else {
+        return None;
+    };
+    let mut ancestors = tcx.hir_parent_iter(arm.hir_id);
+    let looped = ancestors.find_map(|(_, node)| match node {
+        Node::Expr(
+            looped @ Expr {
+                kind: ExprKind::Loop(_, _, LoopSource::ForLoop, _),
+                ..
+            },
+        ) => Some(looped),
+        _ => None,
+    })?;
+    let iterable = ancestors.find_map(|(_, node)| match node {
+        Node::Expr(Expr {
+            kind: ExprKind::Match(scrutinee, _, MatchSource::ForLoopDesugar),
+            ..
+        }) => match scrutinee.kind {
+            ExprKind::Call(_, [iterable]) => Some(iterable),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    Some(ForLoop {
+        iterable,
+        looped,
+        first_of_pair,
+    })
 }
 
 /// For `a..place.len() + k`, `1 - k`: the index plus it is at most the length. Also for

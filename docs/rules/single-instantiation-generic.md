@@ -44,8 +44,11 @@ workspace type without fields or variants that fills no other parameter (a
 marker), and `()` and `!` for a parameter of a type. For a parameter of a
 function, `()` counts: it is most often a real result, such as
 `Result<(), E>` from a closure. A parameter that only such arguments fill is reported
-when one of them fills it. Test code, `#[cfg(test)]` code and packages that
-only `[dev-dependencies]` name do not count at all.
+when one of them fills it. A type that test code, `#[cfg(test)]` code or a
+package that only `[dev-dependencies]` name gives the parameter directly
+counts as a second type (`usize` in a test beside `f64` in production), so
+the parameter is not reported. A fieldless type there does not count, as a
+fake that exists only to fill the parameter; the finding names it.
 
 These parameters are not reported:
 

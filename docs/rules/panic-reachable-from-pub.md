@@ -32,8 +32,13 @@ A panic is one of these:
   `split_off` and `drain` (except `drain(..)`) of `Vec`, `String` and
   `VecDeque`, `RefCell::borrow`, `Duration::from_secs_f64` and others. An
   overloaded `Index` of another crate counts too, even one that returns a
-  default for a missing key, as `serde_json::Value` does: the rule does not
-  read another crate's code.
+  default for a missing key: the rule does not read another crate's code.
+  `serde_json::Value` is the exception it knows. Reading `value["key"]` or
+  `value[0]` returns `Null` instead of panicking. Writing `body["key"] = x`
+  is not a panic when `body` is a local that `let` binds to `json!({..})`,
+  `Value::Object(..)` or `Value::Null` and that no code reassigns, borrows
+  mutably or indexes with a position. A `Map`'s `Index` still counts: it
+  panics on a missing key.
 
 An index that a search over the same receiver returned is not a panic when
 the search bounds it:
@@ -112,6 +117,14 @@ rule knows the value of:
   index of `for (i, _) in array.iter().enumerate()` (`iter_mut` and
   `into_iter` too) over a fixed-size array;
 - an immutable local bound by `let` to one of these.
+
+The length of a fixed-size array also comes from a newtype around one whose
+`Index` passes the index on to its field, as `derive_more::Index` writes it:
+alloy's `FixedBytes<32>` and `B256` have 32 bytes and `Address` has 20, so
+`address[19]` and `&keccak256(x)[..8]` are not panics. Each item of a `for`
+loop over `windows(n)` or `chunks_exact(n)` with a constant `n` has `n`
+elements, so `window[0]` and `&window[1..]` are not panics either; an item of
+`chunks(n)` can be shorter and still counts.
 
 ```rust
 values[axis as usize]          // values: [f64; 3], Axis has three variants
@@ -351,10 +364,11 @@ To turn the rule off for the workspace, add it to `ignore` under `[workspace.met
   it is missed.
 - Operators, `Deref` and `Drop` are not calls here. Arithmetic overflow and
   division by zero are not panics here.
-- A fixed length comes only from an array type. An index into a type that
-  implements `Index` (a `Vec3`, an `Rgba` pixel) is reported even when the
-  type has as many fields as the index can reach, because the rule does not
-  read the `Index` implementation.
+- A fixed length comes only from an array type, a newtype that passes its
+  index on to one, and a window. An index into another type that implements
+  `Index` (a `Vec3`, an `Rgba` pixel) is reported even when the type has as
+  many fields as the index can reach, because the rule does not read the
+  `Index` implementation.
 - The rule proves a bound only for the searches, checks and guards above.
   An index from a function that wraps a search with other statements (a
   search over a sub-slice at an offset) or through a second function is

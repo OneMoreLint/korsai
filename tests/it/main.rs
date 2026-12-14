@@ -2847,6 +2847,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::Sorted::shifted",
     "panic-reachable-from-pub app::Sorted::trait_slot",
     "panic-reachable-from-pub app::Sorted::tuple_other_position",
+    "panic-reachable-from-pub app::address_past",
     "panic-reachable-from-pub app::after_letter",
     "panic-reachable-from-pub app::at_length",
     "panic-reachable-from-pub app::backwards",
@@ -2855,6 +2856,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::capped_by_other",
     "panic-reachable-from-pub app::changed_first",
     "panic-reachable-from-pub app::checked_other",
+    "panic-reachable-from-pub app::chunk_short",
     "panic-reachable-from-pub app::clamped_seconds",
     "panic-reachable-from-pub app::cleared_after_check",
     "panic-reachable-from-pub app::cleared_after_guard",
@@ -2873,6 +2875,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::filter_then_mutated",
     "panic-reachable-from-pub app::grown_between",
     "panic-reachable-from-pub app::halves",
+    "panic-reachable-from-pub app::hash_past",
     "panic-reachable-from-pub app::header_past_end",
     "panic-reachable-from-pub app::header_shifted",
     "panic-reachable-from-pub app::header_unbounded",
@@ -2880,6 +2883,10 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::in_vendored_args",
     "panic-reachable-from-pub app::inclusive_guard",
     "panic-reachable-from-pub app::insert_second",
+    "panic-reachable-from-pub app::json_any",
+    "panic-reachable-from-pub app::json_map",
+    "panic-reachable-from-pub app::json_position",
+    "panic-reachable-from-pub app::json_reassigned",
     "panic-reachable-from-pub app::last_unchecked",
     "panic-reachable-from-pub app::lenient",
     "panic-reachable-from-pub app::locked",
@@ -2901,6 +2908,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::parse_one",
     "panic-reachable-from-pub app::past_end",
     "panic-reachable-from-pub app::past_pattern",
+    "panic-reachable-from-pub app::picky",
     "panic-reachable-from-pub app::popped",
     "panic-reachable-from-pub app::popped_in_loop",
     "panic-reachable-from-pub app::put_defaulted",
@@ -2941,6 +2949,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::wide_byte",
     "panic-reachable-from-pub app::wide_prefix",
     "panic-reachable-from-pub app::widest_unchecked",
+    "panic-reachable-from-pub app::window_past",
     "panic-reachable-from-pub dep::must!",
 ];
 
@@ -3017,13 +3026,19 @@ fn single_instantiation_generic() {
 #[test]
 fn single_instantiation_generic_names_the_types_of_tests() {
     let found = diagnostics(workspace("single_instantiation_tests", None));
+    assert!(
+        found
+            .iter()
+            .all(|diagnostic| diagnostic.key != "fx::total<T>"),
+        "a type that the tests give the parameter beside production's is a second type"
+    );
     let load = found
         .iter()
         .find(|diagnostic| diagnostic.key == "fx::load<R>")
         .expect("the parameter of `load` is reported");
     assert!(
         load.evidence
-            .contains(&"tests also use: `tests::Fake` at src/main.rs:35".to_owned()),
+            .contains(&"tests also use: `tests::Fake` at src/main.rs:45".to_owned()),
         "{:?}",
         load.evidence
     );

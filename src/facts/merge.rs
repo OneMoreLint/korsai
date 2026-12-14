@@ -1770,7 +1770,10 @@ fn merge_test_instances(
             .filter(|raw| all_test || raw.test)
         {
             let WireTyArg::Type {
-                text, hash, key, ..
+                text,
+                hash,
+                key,
+                kind,
             } = &raw.arg
             else {
                 continue;
@@ -1785,6 +1788,7 @@ fn merge_test_instances(
             let place = TestInstance {
                 text: text.clone(),
                 key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
+                kind: *kind,
                 path: raw.file.clone(),
                 line: raw.line,
             };

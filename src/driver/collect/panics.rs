@@ -111,7 +111,7 @@ impl<'tcx> Collector<'tcx> for Panics {
                 self.dispatch(cx, callee);
                 return;
             }
-            if full_range {
+            if full_range || panics::json::never_panics(cx.tcx, typeck, expr, base, index) {
                 return;
             }
         } else if full_range
@@ -128,6 +128,7 @@ impl<'tcx> Collector<'tcx> for Panics {
             || panics::searched_index(cx.tcx, typeck, base, index, Bound::Below)
             || panics::proofs::index_proven(cx.tcx, typeck, base, index) && bounds.no_wrap(index)
             || bounds.index_fits(base, index)
+            || bounds.newtype_index_fits(base, index)
         {
             return;
         }

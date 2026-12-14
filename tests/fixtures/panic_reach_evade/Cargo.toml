@@ -1,4 +1,4 @@
 [workspace]
 members = ["app", "dep"]
-exclude = ["vendored", "ratatui"]
+exclude = ["vendored", "ratatui", "serde_json", "alloy-primitives"]
 resolver = "3"

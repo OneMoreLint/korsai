@@ -487,6 +487,7 @@ pub struct TestInstance {
     pub text: String,
     /// The workspace struct, enum or union it is, references peeled.
     pub key: Option<ItemId>,
+    pub kind: ArgKind,
     pub path: String,
     pub line: u32,
 }

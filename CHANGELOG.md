@@ -8,7 +8,18 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Changed
 
+- `single-instantiation-generic` counts a type that test code gives a parameter directly as a second type, so a generic that production fills with `f64` and the tests with `usize` is no longer reported. A fieldless fake in the tests still does not count
 - `panic-reachable-from-pub` says that `unwrap` on `Mutex::lock`, `RwLock::read` or `RwLock::write` panics when an earlier holder of the lock panicked, and suggests `parking_lot`'s locks, which cannot be poisoned, or `unwrap_or_else(PoisonError::into_inner)` without a new dependency. The facts format changed (`WIRE_VERSION` 38)
+
+### Fixed
+
+- `panic-reachable-from-pub` no longer reports code that cannot panic:
+  - reading a `serde_json::Value` with `value["key"]` or `value[0]`, which returns `Null`;
+  - writing `body["key"] = x` into a local bound to `json!({..})`, `Value::Object(..)` or `Value::Null` that no code reassigns, borrows mutably or indexes with a position;
+  - an index or a constant range within the length of a newtype whose `Index` passes the index on to an array, as `derive_more::Index` writes it (alloy's `Address`, `B256`, `FixedBytes<N>`);
+  - an index within the length of a `for` item over `windows(n)` or `chunks_exact(n)`.
+
+  A `serde_json::Map` index, a position into an object, an index past the end of these types and an index into a `chunks(n)` item are still reported. The facts format changed (`WIRE_VERSION` 39)
 
 ## [0.8.0] - 2026-12-14
 
