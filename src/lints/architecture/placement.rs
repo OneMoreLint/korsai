@@ -46,7 +46,9 @@ fn impls_away(
         let Some(type_home) = program.item(self_type).map(|item| item.owner) else {
             continue;
         };
-        if item.owner == type_home {
+        // A module inside the type's own sees its private fields: splitting a long `impl`
+        // into files under the type's module is not moving it away.
+        if program.tree.is_within(item.owner, type_home) {
             continue;
         }
         let trait_item = if item.trait_impl {
@@ -55,7 +57,7 @@ fn impls_away(
             };
             if program
                 .item(trait_item)
-                .is_none_or(|trait_def| trait_def.owner == item.owner)
+                .is_none_or(|trait_def| program.tree.is_within(item.owner, trait_def.owner))
             {
                 continue;
             }

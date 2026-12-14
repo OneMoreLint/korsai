@@ -13,6 +13,9 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Changed
 
+- `impl-away-from-type` no longer reports an `impl` written in a module inside the module of its type or trait: such a module sees the type's private fields, and splitting a long `impl` into files under the type's module keeps it beside the type
+- `#[uniffi::export]` functions and methods, and types that uniffi exports (`Object`, `Record`, `Enum`, `Error`), count as FFI entry points, like `#[no_mangle]` and `#[wasm_bindgen]`: `pub-without-workspace-user` and `unwired-code` no longer report them
+
 - Findings in the workspace's `xtask` package are dropped as if `exclude_paths` listed its directory: by the cargo-xtask convention it holds the workspace's own build and release scripts. It is still analyzed, so an item that only `xtask` uses is not reported as unused
 
 ## [0.7.0] - 2026-12-13

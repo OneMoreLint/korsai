@@ -3,7 +3,7 @@ use std::path::Path;
 
 use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
-use rustc_hir::def_id::{DefId, LocalDefId};
+use rustc_hir::def_id::{DefId, LOCAL_CRATE, LocalDefId};
 use rustc_hir::{self as hir, ItemKind};
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{ExpnKind, MacroKind, Symbol};
@@ -30,6 +30,9 @@ pub struct CrateScan {
     pub cli_dto_types: HashSet<DefId>,
     /// Export names `wasm-bindgen` generated, which name the exported Rust functions.
     pub wasm_exports: Vec<String>,
+    /// What uniffi exports, by the rest of the name of its `UNIFFI_META_<CRATE>_` metadata
+    /// symbol: `FUNC_<FN>`, `METHOD_<TYPE>_<FN>`, `RECORD_<TYPE>` and so on, in upper case.
+    pub uniffi_exports: HashSet<String>,
     /// The crate root, then each top-level module in item order.
     pub modules: Vec<RawModule>,
     /// Workspace-relative files of those modules.
@@ -52,6 +55,7 @@ impl CrateScan {
             supertraits: BTreeSet::new(),
             cli_dto_types: HashSet::new(),
             wasm_exports: wasm_bindgen_exports(tcx),
+            uniffi_exports: uniffi_exports(tcx),
             modules: vec![RawModule {
                 path: keys.root_path(),
                 file: root_file.clone(),
@@ -205,6 +209,46 @@ fn cli_parser_type(tcx: TyCtxt<'_>, impl_did: LocalDefId) -> Option<DefId> {
     match self_ty.kind() {
         ty::Adt(adt, _) => Some(adt.did()),
         _ => None,
+    }
+}
+
+fn uniffi_exports(tcx: TyCtxt<'_>) -> HashSet<String> {
+    if !tcx
+        .crates(())
+        .iter()
+        .any(|&krate| tcx.crate_name(krate).as_str() == "uniffi")
+    {
+        return HashSet::new();
+    }
+    let prefix = format!(
+        "UNIFFI_META_{}_",
+        tcx.crate_name(LOCAL_CRATE).as_str().to_uppercase()
+    );
+    tcx.hir_crate_items(())
+        .owners()
+        .filter(|&owner| {
+            tcx.hir_attrs(tcx.local_def_id_to_hir_id(owner))
+                .iter()
+                .any(|attr| matches!(attr, Attribute::Parsed(AttributeKind::NoMangle(_))))
+        })
+        .filter_map(|owner| {
+            let name = tcx.item_name(owner.to_def_id());
+            name.as_str().strip_prefix(&prefix).map(str::to_owned)
+        })
+        .collect()
+}
+
+impl CrateScan {
+    /// Whether uniffi exports `name` as one of `kinds` of its metadata (`FUNC`, `METHOD`,
+    /// `RECORD`, ..). A method's `name` is `<type>_<method>`.
+    pub fn is_uniffi_export(&self, kinds: &[&str], name: &str) -> bool {
+        if self.uniffi_exports.is_empty() {
+            return false;
+        }
+        let name = name.to_uppercase();
+        kinds
+            .iter()
+            .any(|kind| self.uniffi_exports.contains(&format!("{kind}_{name}")))
     }
 }
 

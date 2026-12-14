@@ -12,8 +12,10 @@ On by default; `--profile slop` leaves it out.
   neither the type nor the trait.
 
 The type is resolved by rustc, so an `impl` through a type alias or a
-re-exported path counts like one that names the type directly. A child module
-of the type's module is another module too.
+re-exported path counts like one that names the type directly. A module
+inside the type's module (or the trait's) is not away: it sees the type's
+private fields, so splitting a long `impl` into files under `state/` beside
+`state.rs` is fine.
 
 ## Example
 

@@ -1,3 +1,5 @@
+mod reset;
+
 pub struct State {
     count: u32,
 }

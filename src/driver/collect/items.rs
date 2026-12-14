@@ -363,7 +363,10 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
     ) {
         let mut raw = self.raw(local_did, key.clone(), None, written);
         self.set_dead_code(&mut raw, local_did);
-        raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, &key.name, span);
+        raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, &key.name, span)
+            || self
+                .scan
+                .is_uniffi_export(&["INTERFACE", "RECORD", "ENUM", "ERROR"], &key.name);
         raw.is_cli_dto = self.scan.cli_dto_types.contains(&local_did.to_def_id());
         self.out.items.push(raw);
     }
@@ -417,7 +420,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         let is_extern = !matches!(sig.header.abi, ExternAbi::Rust);
         let ffi = is_extern
             || errors::is_entry_or_ffi(self.tcx, local_did, &key.name, item.span)
-            || is_wasm_bindgen_export(&self.scan.wasm_exports, &key.name);
+            || is_wasm_bindgen_export(&self.scan.wasm_exports, &key.name)
+            || self.scan.is_uniffi_export(&["FUNC"], &key.name);
         let mut raw = self.raw(local_did, key, None, written);
         raw.takes_self = sig.decl.implicit_self().has_implicit_self();
         raw.own_test = own_test;
@@ -491,6 +495,16 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         self.out.items.push(raw);
         let parent = local_target.unwrap_or(impl_key);
         let parent_exported = !trait_impl && impl_target_is_exported(self.tcx, impl_did);
+        let self_ty = self
+            .tcx
+            .type_of(impl_did)
+            .instantiate_identity()
+            .skip_normalization();
+        let object = match self_ty.kind() {
+            ty::Adt(adt, _) if !trait_impl => Some(self.tcx.item_name(adt.did())),
+            _ => None,
+        };
+        let object = object.as_ref().map(Symbol::as_str);
 
         for &impl_item in imp.items {
             let impl_item = self.tcx.hir_impl_item(impl_item);
@@ -513,7 +527,11 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             let name = impl_item.ident.as_str();
             let ffi = is_extern
                 || errors::is_entry_or_ffi(self.tcx, local_did, name, impl_item.span)
-                || is_wasm_bindgen_export(&self.scan.wasm_exports, name);
+                || is_wasm_bindgen_export(&self.scan.wasm_exports, name)
+                || object.is_some_and(|object| {
+                    self.scan
+                        .is_uniffi_export(&["METHOD", "CONSTRUCTOR"], &format!("{object}_{name}"))
+                });
             let mut raw = self.raw(local_did, key, Some(parent.clone()), &written);
             raw.trait_impl = trait_impl;
             self.set_dead_code(&mut raw, local_did);

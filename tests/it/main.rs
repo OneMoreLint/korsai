@@ -2630,6 +2630,14 @@ fn pub_without_workspace_user() {
             None,
             &["pub-without-workspace-user core_lib::inner::scale"],
         ),
+        case(
+            "pub_without_workspace_user_uniffi",
+            None,
+            &[
+                "pub-without-workspace-user mobile::Core::internal",
+                "pub-without-workspace-user mobile::helper",
+            ],
+        ),
     ]);
 }
 
