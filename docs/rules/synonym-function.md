@@ -92,6 +92,8 @@ thing.
 Keep one name. Delete the other getters or forwarders and change their
 callers to the one that stays, or to the function that they forward to.
 
+For getters, `korsai fix` makes this change itself: it keeps an exported getter over one that is not, then the one named after the field, then the most called, renames the calls of the others to it, and deletes them. It puts the change back when the workspace no longer builds. Forwarders need a person.
+
 ## When the finding is wrong
 
 Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:

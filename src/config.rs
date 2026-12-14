@@ -51,7 +51,8 @@ Build:
 Fix:
   korsai fix               make the changes that findings of the selected rules
                            ask for where korsai can (pub-without-workspace-user,
-                           accessor-beside-pub-field, unused unwired-code),
+                           accessor-beside-pub-field, unused unwired-code,
+                           shim-reexport, synonym getters),
                            keep those with which the workspace still builds,
                            and count the findings left for a person
   --dry-run                only report what would change

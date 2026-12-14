@@ -17,8 +17,11 @@ mod hidden;
 pub struct Fixed {
     /// Findings whose edits were kept.
     pub applied: Vec<Diagnostic>,
-    /// Findings whose edits broke the build or did not match the source, and were undone.
+    /// Findings whose edits broke the build, and were undone.
     pub undone: Vec<Diagnostic>,
+    /// Findings whose code is not in a shape their edits can change, or whose lines another
+    /// finding's edits change.
+    pub unmatched: Vec<Diagnostic>,
     /// Findings left alone because code that `#[cfg]` leaves out of this build mentions a
     /// name their edits remove or narrow: the build here cannot tell whether it still compiles.
     pub gated: Vec<Diagnostic>,
@@ -45,9 +48,10 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
     }
     let root = report.root.clone();
     let mut groups: Vec<Group> = Vec::new();
-    let mut taken: Vec<(String, usize, usize)> = Vec::new();
+    // What the chosen findings change: file, byte range, and whether it is a deletion.
+    let mut taken: Vec<(String, usize, usize, bool)> = Vec::new();
     let mut originals: HashMap<String, String> = HashMap::new();
-    let mut undone = Vec::new();
+    let mut unmatched = Vec::new();
     let mut gated = Vec::new();
     let elsewhere = if report.diagnostics.iter().any(|d| !d.edits.is_empty()) {
         let active = hidden::Active::of(
@@ -71,11 +75,11 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
                 taken.extend(
                     spans
                         .iter()
-                        .map(|span| (span.file.clone(), span.from, span.to)),
+                        .map(|span| (span.file.clone(), span.from, span.to, span.text.is_none())),
                 );
                 groups.push(Group { diagnostic, spans });
             }
-            _ => undone.push(diagnostic),
+            _ => unmatched.push(diagnostic),
         }
     }
     let formatted_before = !fixing.dry_run && !groups.is_empty() && formatted(&root);
@@ -104,10 +108,15 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
         .filter_map(|&i| take(i))
         .map(|g| g.diagnostic)
         .collect();
-    undone.extend(broke.iter().filter_map(|&i| take(i)).map(|g| g.diagnostic));
+    let undone = broke
+        .iter()
+        .filter_map(|&i| take(i))
+        .map(|g| g.diagnostic)
+        .collect();
     Ok(Fixed {
         applied,
         undone,
+        unmatched,
         gated,
         formatted,
         left,
@@ -125,7 +134,8 @@ struct Span {
     file: String,
     from: usize,
     to: usize,
-    text: String,
+    /// What replaces the range; `None` when a deletion takes it, which may overlap another.
+    text: Option<String>,
 }
 
 /// Keeps every group of `trying` with which the workspace builds on top of `kept`: all at
@@ -188,10 +198,28 @@ fn write(
         let Some(original) = originals.get(file) else {
             continue;
         };
-        spans.sort_by_key(|span| std::cmp::Reverse(span.from));
-        let mut text = original.clone();
+        spans.sort_by_key(|span| (span.from, span.to));
+        // Deletions of neighbours can share the blank line between them: one deletion each.
+        let mut merged: Vec<(usize, usize, Option<&str>)> = Vec::new();
         for span in spans {
-            text.replace_range(span.from..span.to, &span.text);
+            match merged.last_mut() {
+                Some(last) if span.text.is_none() && last.2.is_none() && span.from < last.1 => {
+                    last.1 = last.1.max(span.to);
+                }
+                _ => merged.push((span.from, span.to, span.text.as_deref())),
+            }
+        }
+        let mut text = original.clone();
+        for (mut from, to, with) in merged.into_iter().rev() {
+            // A run of deletions that ends a block takes the blank line above it too.
+            let closes = original
+                .get(to..)
+                .is_some_and(|after| after.trim_start_matches([' ', '\t']).starts_with('}'));
+            if with.is_none() && closes && original.get(..from).is_some_and(|b| b.ends_with("\n\n"))
+            {
+                from -= 1;
+            }
+            text.replace_range(from..to, with.unwrap_or_default());
         }
         let path = root.join(file);
         fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -241,7 +269,7 @@ fn locate(text: &str, edit: &Edit) -> Option<Span> {
             file: edit.file.clone(),
             from,
             to,
-            text: now.clone(),
+            text: Some(now.clone()),
         }),
         Change::Delete => {
             let (from, to) = whole_lines(text, from, to)?;
@@ -249,10 +277,90 @@ fn locate(text: &str, edit: &Edit) -> Option<Span> {
                 file: edit.file.clone(),
                 from,
                 to,
-                text: String::new(),
+                text: None,
+            })
+        }
+        Change::Rename { from: was, to: now } => {
+            let line = text.get(from..)?;
+            let line = line.get(..line.find('\n').unwrap_or(line.len()))?;
+            let at = from + whole_word(line, was)?;
+            Some(Span {
+                file: edit.file.clone(),
+                from: at,
+                to: at + was.len(),
+                text: Some(now.clone()),
+            })
+        }
+        Change::DeleteUse => {
+            let head = text.get(..from)?.rfind("pub use ")?;
+            let end = to + text.get(to..)?.find(';')?;
+            let name = text.get(from..to)?;
+            let elsewhere = format!(
+                "{} {}",
+                hidden::code_only(text.get(..head)?),
+                hidden::code_only(text.get(end..)?)
+            );
+            if hidden::mentions(&elsewhere, name) {
+                // The module uses the name itself: it keeps a private `use` of a lone path.
+                let alone = !text.get(head..end)?.contains('{');
+                return alone.then(|| Span {
+                    file: edit.file.clone(),
+                    from: head,
+                    to: head + "pub use".len(),
+                    text: Some("use".to_owned()),
+                });
+            }
+            let (from, to) = delete_use(text, from, to)?;
+            Some(Span {
+                file: edit.file.clone(),
+                from,
+                to,
+                text: None,
             })
         }
     }
+}
+
+/// What goes when the name from `from` to `to` leaves its `pub use`: the whole statement
+/// when it is the only name, else the name and a comma beside it in its `{ .. }` group.
+fn delete_use(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
+    let head = text.get(..from)?.rfind("pub use ")?;
+    let path = text.get(head + "pub use ".len()..from)?;
+    let end = to + text.get(to..)?.find(';')?;
+    let plain = |c: char| c.is_alphanumeric() || "_:{},".contains(c) || c.is_whitespace();
+    if !path.chars().all(plain) || !text.get(to..end)?.chars().all(plain) {
+        return None;
+    }
+    let before = text.get(..from)?.trim_end();
+    let after = text.get(to..)?;
+    let next = after.trim_start();
+    match (before.chars().next_back()?, next.chars().next()?) {
+        // `pub use a::B;`, or `pub use a::{B};`.
+        (':', ';') | ('{', '}') if path.matches('{').count() <= 1 => {
+            whole_lines(text, head, end + 1)
+        }
+        // `B, ` up to the next name.
+        ('{' | ',', ',') => {
+            let comma = to + (after.len() - next.len()) + 1;
+            let rest = text.get(comma..)?;
+            Some((from, comma + (rest.len() - rest.trim_start().len())))
+        }
+        // `, B` after the last but one.
+        (',', '}') => Some((before.len() - 1, to)),
+        _ => None,
+    }
+}
+
+/// The byte offset of the first whole identifier `name` in `line`.
+fn whole_word(line: &str, name: &str) -> Option<usize> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(name)
+        .find(|&(at, _)| {
+            let before = line.get(..at).and_then(|b| b.chars().next_back());
+            let after = line.get(at + name.len()..).and_then(|a| a.chars().next());
+            !before.is_some_and(word) && !after.is_some_and(word)
+        })
+        .map(|(at, _)| at)
 }
 
 /// The byte offset of a 1-based line and character column.
@@ -371,9 +479,11 @@ fn mentioned_elsewhere(
         .iter()
         .flat_map(|span| touched(originals.get(&span.file).map_or("", String::as_str), span))
         .collect();
-    // A name that only loses its `pub` stays visible in its own library; another package
+    // A name that becomes `pub(crate)` stays visible in its own library; another package
     // reaches it only through a dependency.
-    let narrows = spans.iter().all(|span| !span.text.is_empty());
+    let narrows = spans
+        .iter()
+        .all(|span| span.text.as_deref() == Some("pub(crate)"));
     let owners: Vec<(Option<PathBuf>, Option<String>)> = spans
         .iter()
         .map(|span| {
@@ -402,11 +512,31 @@ fn touched(original: &str, span: &Span) -> Vec<String> {
     let Some(changed) = original.get(span.from..span.to) else {
         return Vec::new();
     };
-    if span.text.is_empty() {
-        return hidden::defined(changed);
+    if span.text.is_none() && !changed.ends_with('\n') {
+        // A name taken out of a `use` group.
+        return hidden::identifiers(changed);
+    }
+    if span.text.is_none() {
+        let mut names = hidden::defined(changed);
+        // A `pub use` takes away the last name of its path.
+        for line in changed.lines() {
+            if let Some(path) = line.trim_start().strip_prefix("pub use ") {
+                let path = path.split(';').next().unwrap_or_default();
+                names.extend(path.rsplit("::").next().map(|name| name.trim().to_owned()));
+            }
+        }
+        return names;
     }
     let rest = original.get(span.to..).unwrap_or_default();
     let line = rest.lines().next().unwrap_or_default();
+    if changed == "pub use" {
+        // A re-export that turns into a private import: its last name.
+        let path = line.split(';').next().unwrap_or_default();
+        return path
+            .rsplit("::")
+            .next()
+            .map_or_else(Vec::new, |name| vec![name.trim().to_owned()]);
+    }
     let mut names = hidden::defined(line);
     names.truncate(1);
     if names.is_empty() {
@@ -422,17 +552,19 @@ fn touched(original: &str, span: &Span) -> Vec<String> {
 }
 
 /// Whether two of `spans`, or one of them and one of `taken`, change the same text.
-fn overlapping(spans: &[Span], taken: &[(String, usize, usize)]) -> bool {
+fn overlapping(spans: &[Span], taken: &[(String, usize, usize, bool)]) -> bool {
     spans.iter().enumerate().any(|(index, span)| {
         let hits = |file: &str, from: usize, to: usize| {
             file == span.file && span.from < to && from < span.to
         };
-        taken.iter().any(|(file, from, to)| hits(file, *from, *to))
-            || spans
-                .get(..index)
-                .into_iter()
-                .flatten()
-                .any(|other| hits(&other.file, other.from, other.to))
+        // Two deletions may overlap: `write` makes one of them.
+        let deletes = span.text.is_none();
+        taken
+            .iter()
+            .any(|(file, from, to, other)| hits(file, *from, *to) && !(deletes && *other))
+            || spans.get(..index).into_iter().flatten().any(|other| {
+                hits(&other.file, other.from, other.to) && !(deletes && other.text.is_none())
+            })
     })
 }
 
@@ -498,13 +630,22 @@ pub fn render(fixed: &Fixed) -> String {
     for (lint, count) in by_rule(&fixed.applied) {
         let _ = writeln!(out, "  {count:>5}  {}", lint.name());
     }
-    if !fixed.undone.is_empty() {
+    for (left, why) in [
+        (&fixed.undone, "the fix broke the build"),
+        (
+            &fixed.unmatched,
+            "the code is not in a shape korsai can edit, or another fix changes the same lines",
+        ),
+    ] {
+        if left.is_empty() {
+            continue;
+        }
         let _ = writeln!(
             out,
-            "korsai: left {} as they were: the fix broke the build or no longer matched the code",
-            counted(fixed.undone.len(), "fixable finding")
+            "korsai: left {} as they were: {why}",
+            counted(left.len(), "fixable finding")
         );
-        for diagnostic in &fixed.undone {
+        for diagnostic in left {
             let _ = writeln!(out, "  {}", described(diagnostic));
         }
     }
@@ -565,7 +706,30 @@ fn counted(count: usize, noun: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{offset, whole_lines};
+    use super::{delete_use, offset, whole_lines};
+
+    /// `text` without what `delete_use` takes for `name`.
+    fn without(text: &str, name: &str) -> String {
+        let from = text.rfind(name).unwrap_or(0);
+        let (start, end) = delete_use(text, from, from + name.len()).unwrap_or((0, 0));
+        let mut kept = text.to_owned();
+        kept.replace_range(start..end, "");
+        kept
+    }
+
+    #[test]
+    fn a_name_leaves_its_pub_use() {
+        let single = "use a::X;\n\npub use b::c::D;\n\nfn e() {}\n";
+        assert_eq!(without(single, "D"), "use a::X;\n\nfn e() {}\n");
+        let group = "pub use b::{C, D, E};\n";
+        assert_eq!(without(group, "C"), "pub use b::{D, E};\n");
+        assert_eq!(without(group, "D"), "pub use b::{C, E};\n");
+        assert_eq!(without(group, "E"), "pub use b::{C, D};\n");
+        let lines = "pub use b::{\n    C,\n    D,\n};\n";
+        assert_eq!(without(lines, "C"), "pub use b::{\n    D,\n};\n");
+        assert_eq!(without("pub use b::{C};\n", "C"), "");
+        assert_eq!(delete_use("pub use b::C as D;\n", 11, 12), None);
+    }
 
     #[test]
     fn offsets_count_characters() {

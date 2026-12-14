@@ -64,6 +64,8 @@ hides behind the re-exporting one.
 Delete the re-export. Import the item from the crate that defines it wherever
 it is used.
 
+`korsai fix` makes this change itself for a `pub use` of one path alone on its line that keeps the item's name: it deletes the re-export and rewrites each `use` through it to the path other imports of the item already use, or to where the item is defined. It puts the change back when the workspace no longer builds, such as when a caller does not depend on the defining crate.
+
 ## Options
 
 ```toml

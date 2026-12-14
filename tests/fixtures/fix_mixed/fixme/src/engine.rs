@@ -18,6 +18,25 @@ impl Gauge {
     }
 }
 
+pub struct Meter {
+    count: u32,
+}
+
+impl Meter {
+    pub fn new() -> Meter {
+        Meter { count: 7 }
+    }
+
+    /// Named after its field: stays, and callers of `total` call it.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    pub fn total(&self) -> u32 {
+        self.count
+    }
+}
+
 /// Nothing calls it: deleted with this comment.
 #[inline]
 fn unused() -> u32 {

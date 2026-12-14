@@ -213,22 +213,27 @@ The older `// korsai: allow(<rule>) — <reason>`, and `//! korsai: allow(<rule>
 
 - `pub-without-workspace-user`: `pub` becomes `pub(crate)`;
 - `accessor-beside-pub-field`: the field loses its `pub`, the accessor stays;
-- `unwired-code`: code that nothing references, not even a test, goes with its doc comment and attributes, and a type with its `impl` blocks.
+- `unwired-code`: code that nothing references, not even a test, goes with its doc comment and attributes, and a type with its `impl` blocks;
+- `shim-reexport`: the `pub use` goes, and the imports through it name the item's own crate;
+- `synonym-function`: of getters that read one field the same way, one stays (an exported one, else the one named after the field, else the most called); the others go and their callers call it.
 
 It edits only those words and lines, then builds the workspace. A change that breaks the build goes back, alone: korsai bisects the changes until the rest build. The build runs for this machine's platform and the features korsai checks with, so korsai also leaves alone a change to a name that code under `#[cfg(...)]` (other than `cfg(test)`) mentions, and lists it: only a build where that code compiles can tell. When `cargo fmt --check` passed before, it runs `cargo fmt` after. It ends with what it fixed, what it left alone and why, and the findings left for a person, by rule. On a workspace of 19 crates:
 
 ```text
-korsai: fixed 101 findings
+korsai: fixed 102 findings
      98  pub-without-workspace-user
       3  unwired-code
-korsai: left 13 fixable findings as they were: the fix broke the build or no longer matched the code
+      1  shim-reexport
+korsai: left 17 fixable findings as they were: the fix broke the build
   crates/proto/src/input.rs:48:12: accessor-beside-pub-field `proto::input::Input::event`
   ...
-korsai: left 72 fixable findings as they were: code that `#[cfg]` leaves out of this build mentions their names, so only a build with that platform or feature can tell
+korsai: left 21 fixable findings as they were: the code is not in a shape korsai can edit, or another fix changes the same lines
+  ...
+korsai: left 79 fixable findings as they were: code that `#[cfg]` leaves out of this build mentions their names, so only a build with that platform or feature can tell
   crates/platform/src/socket.rs:219:7: unwired-code `platform::socket::PROBE_AFTER`
   ...
 korsai: formatted the fixed code with cargo fmt
-korsai: 852 findings left that korsai could not fix by itself; `korsai check` lists them
+korsai: 851 findings left that korsai could not fix by itself; `korsai check` lists them
     320  panic-reachable-from-pub
     147  silent-error
     ...

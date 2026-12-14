@@ -400,7 +400,7 @@ pub fn code_only(text: &str) -> String {
 }
 
 /// The identifiers of `text` in order, without string literals and comments.
-fn identifiers(text: &str) -> Vec<String> {
+pub fn identifiers(text: &str) -> Vec<String> {
     code_only(text)
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|word| word.chars().next().is_some_and(|c| !c.is_ascii_digit()))

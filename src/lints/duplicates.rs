@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::report::{clickable, handwritten, item_display, item_location, legit, listed};
+use super::report::{
+    clickable, delete_items, handwritten, item_display, item_location, legit, listed,
+};
 use super::{Diagnostic, Lint, Location};
+use crate::diagnostic::{Change, Edit};
 use crate::facts::{BodyHash, Callee, ItemId, NodeId, Program, Wrapper};
 
 /// Bodies with fewer expressions are too small to call a copy (`self.items.len()`).
@@ -64,11 +67,61 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
                     "the getters of `{owner_name}` are the same read under names that callers of different layers use, and they cannot be merged"
                 ),
             };
-            diagnostic(program, &shared, getters)
+            let edits = merge_getters(program, field, &getters);
+            diagnostic(program, &shared, getters).map(|found| Diagnostic { edits, ..found })
         })
         .collect();
     diagnostics.extend(forwarders(program));
     diagnostics
+}
+
+/// Keeps one of `getters` and points the callers of the others at it, then deletes them. It
+/// keeps an exported getter over one that is not, then the one named after the field, then
+/// the most called. None when a macro of another package calls one, or a getter cannot go.
+fn merge_getters(program: &Program, field: &str, getters: &[ItemId]) -> Vec<Edit> {
+    let calls = |id: ItemId| program.references.iter().filter(move |r| r.item == id);
+    let Some(keep) = getters.iter().copied().max_by_key(|&id| {
+        let item = program.item(id);
+        (
+            item.is_some_and(|item| item.exported),
+            bare_name(program, id) == Some(field),
+            calls(id).count(),
+            std::cmp::Reverse(id),
+        )
+    }) else {
+        return Vec::new();
+    };
+    let Some(to) = bare_name(program, keep) else {
+        return Vec::new();
+    };
+    let mut edits = Vec::new();
+    for &other in getters.iter().filter(|&&other| other != keep) {
+        let Some(from) = bare_name(program, other) else {
+            return Vec::new();
+        };
+        for call in calls(other) {
+            let Some(file) = program.file(call.file).filter(|_| !call.foreign_macro) else {
+                return Vec::new();
+            };
+            edits.push(Edit {
+                file: file.path.clone(),
+                start: (call.line, call.column),
+                end: (call.line, call.column),
+                change: Change::Rename {
+                    from: from.to_owned(),
+                    to: to.to_owned(),
+                },
+            });
+        }
+        let deleted = delete_items(program, &[other]);
+        if deleted.is_empty() {
+            return Vec::new();
+        }
+        edits.extend(deleted);
+    }
+    edits.sort();
+    edits.dedup();
+    edits
 }
 
 /// The type a forwarder is a method of, and its call.

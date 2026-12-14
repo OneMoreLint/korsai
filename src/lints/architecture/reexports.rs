@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use crate::diagnostic::Location;
+use crate::diagnostic::{Change, Edit, Location};
 use crate::facts::{Item, ItemId, NodeId, Program, Reexport, ReexportKind, TargetKind};
 use crate::lints::report::{clickable, item_display, item_location, key_path, legit};
 use crate::lints::{Diagnostic, Lint};
@@ -88,7 +88,7 @@ impl Shim<'_> {
             reasons.push("callers import it through more than one path".to_owned());
         }
         Some(Diagnostic {
-            edits: Vec::new(),
+            edits: self.edits(program),
             lint: Lint::ShimReexport,
             key: self.alias.clone(),
             message: format!(
@@ -113,6 +113,72 @@ impl Shim<'_> {
                 ),
             ),
         })
+    }
+
+    /// Deletes the `pub use` and points the imports that go through it at the item's own
+    /// crate, by the path other imports of it already use or by where it is defined. None for
+    /// a `pub type`, a renaming `use`, or an import korsai cannot place.
+    fn edits(&self, program: &Program) -> Vec<Edit> {
+        let (Some(target), Some(alias)) = (program.item(self.target), &self.reexport.alias) else {
+            return Vec::new();
+        };
+        let Some(file) = self.reexport.file.and_then(|file| program.file(file)) else {
+            return Vec::new();
+        };
+        if self.reexport.kind != ReexportKind::Use || alias.name != target.name {
+            return Vec::new();
+        }
+        let width = |text: &str| u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+        let name = &alias.name;
+        let (line, column) = (self.reexport.line, self.reexport.column);
+        let mut edits = vec![Edit {
+            file: file.path.clone(),
+            start: (line, column),
+            end: (line, column.saturating_add(width(name))),
+            change: Change::DeleteUse,
+        }];
+        let direct = program
+            .import_paths
+            .iter()
+            .filter(|import| {
+                import.target == self.target && import.via == self.reexport.target_package
+            })
+            .min_by_key(|import| (import.test, import.written.len()))
+            .map(|import| import.written.join("::"))
+            .or_else(|| item_display(program, self.target));
+        let Some(direct) = direct else {
+            return Vec::new();
+        };
+        // The path through the re-export, after the crate name.
+        let shim: Vec<String> = alias.module.iter().chain([name]).cloned().collect();
+        for import in &program.import_paths {
+            if import.target != self.target
+                || import.via != self.package
+                || import.written.get(1..) != Some(shim.as_slice())
+            {
+                continue;
+            }
+            let Some(file) = import.file.and_then(|file| program.file(file)) else {
+                return Vec::new();
+            };
+            let written = import.written.join("::");
+            let before = width(&written) - width(name);
+            let Some(start) = import.column.checked_sub(before) else {
+                return Vec::new();
+            };
+            edits.push(Edit {
+                file: file.path.clone(),
+                start: (import.line, start),
+                end: (import.line, import.column.saturating_add(width(name))),
+                change: Change::Replace {
+                    from: written,
+                    to: direct.clone(),
+                },
+            });
+        }
+        edits.sort();
+        edits.dedup();
+        edits
     }
 
     fn location(&self, program: &Program) -> Option<Location> {

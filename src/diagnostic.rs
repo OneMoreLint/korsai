@@ -71,6 +71,13 @@ pub enum Change {
     Replace { from: String, to: String },
     /// A definition goes, with its doc comment, attributes and the line breaks after it.
     Delete,
+    /// The identifier `from`, the first one from `start` to the end of its line, becomes
+    /// `to`: a call or path whose span starts before the name.
+    Rename { from: String, to: String },
+    /// The name from `start` to `end` leaves its `pub use`: the statement goes, or the name
+    /// leaves its `{ .. }` group. A lone path that the module itself names stays as a private
+    /// `use`.
+    DeleteUse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

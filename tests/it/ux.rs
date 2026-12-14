@@ -656,6 +656,7 @@ fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
 
     let fixable = set(&[
         "pub-without-workspace-user fixme::engine::Gauge::new",
+        "synonym-function fixme::engine::Meter::count,total",
         "pub-without-workspace-user fixme::engine::scale",
         "unwired-code fixme::engine::unused",
     ]);
@@ -667,6 +668,7 @@ fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
     let fixed = fix_cli(&root, &["--allow-dirty"]).unwrap();
     assert_eq!(fix_keys(&fixed.applied), fixable);
     assert_eq!(fix_keys(&fixed.undone), breaks);
+    assert_eq!(fix_keys(&fixed.unmatched), BTreeSet::new());
     assert_eq!(
         fix_keys(&fixed.gated),
         set(&["unwired-code fixme::engine::elsewhere"])
@@ -684,6 +686,9 @@ fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
     assert!(after.contains("pub(crate) fn scale("), "{after}");
     assert!(after.contains("    pub level: u32,"), "{after}");
     assert!(after.contains("pub(crate) fn new()"), "{after}");
+    assert!(!after.contains("fn total"), "{after}");
+    let app = fs::read_to_string(root.join("app/src/main.rs")).unwrap();
+    assert!(app.contains("meter.count(), meter.count()"), "{app}");
     assert!(
         !after.contains("fn unused") && !after.contains("#[inline]"),
         "{after}"
@@ -695,10 +700,28 @@ fn fix_makes_the_mechanical_changes_and_counts_the_rest() {
 
     let text = korsai::render_fixed(&fixed);
     assert!(
-        text.contains("korsai: fixed 3 findings")
+        text.contains("korsai: fixed 4 findings")
             && text
                 .contains("korsai: left 1 fixable finding as they were: the fix broke the build")
             && text.contains("korsai: 4 findings left that korsai could not fix by itself"),
         "{text}"
+    );
+}
+
+#[test]
+fn fix_drops_a_shim_and_imports_the_item_from_its_crate() {
+    let root = workspace("shim_reexport_pos", None);
+    let fixed = fix_cli(&root, &["--allow-dirty", "--only", "shim-reexport"]).unwrap();
+    assert_eq!(
+        fix_keys(&fixed.applied),
+        set(&["shim-reexport facade::Compression"])
+    );
+    assert_eq!(fix_keys(&fixed.left.diagnostics), BTreeSet::new());
+    let facade = fs::read_to_string(root.join("facade/src/lib.rs")).unwrap();
+    assert!(!facade.contains("pub use"), "{facade}");
+    let app = fs::read_to_string(root.join("app/src/main.rs")).unwrap();
+    assert!(
+        app.contains("use core_lib::model::Compression;") && !app.contains("use facade::"),
+        "{app}"
     );
 }
