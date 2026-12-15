@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
 ### Added
 
 - Declarative, versioned **Crate Models** (`models/*.toml` built-in packs embedded at compile time via `include_str!` + user overrides via `models = [...]`, `disable_models = [...]`, and inline `[models]` tables in `korsai.toml` / `[workspace.metadata.korsai]` / `[package.metadata.korsai]`). Built-in packs auto-activate from `cargo metadata` using a zero-dependency Cargo-compatible semver matcher, support sound matching of trait methods on concrete `Self` ADTs (including type aliases such as `hmac::Hmac<D>` -> `digest::CoreWrapper<hmac::HmacCore>` while still flagging fallible `KeyInit` implementors like `aes_gcm::Aes256Gcm` and generics), migrate third-party crate hardcodes out of core driver logic, and ship 41 ecosystem packs (`tokio`, `async-std`, `smol`, `futures`, `crossbeam`, `flume`, `parking-lot`, `once-cell`, `rayon`, `reqwest`, `hyper`, `axum`, `actix`, `tonic`, `ureq`, `tungstenite`, `rustls`, `url`, `sqlx`, `tokio-postgres`, `rusqlite`, `diesel`, `redis`, `chrono`, `time`, `jiff`, `quanta`, `serde-json`, `serde-yaml`, `toml`, `csv`, `bytes`, `bstr`, `smallvec`, `alloy`, `hmac`, `anyhow`, `eyre`, `tracing`, `log`, `clap`). Resolved active models are written deterministically to `target/korsai/models.json` and hashed into `KORSAI_MODELS_HASH` for automatic cache invalidation. The facts format changed (`WIRE_VERSION` 42).
@@ -302,7 +304,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.8.3...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/OneMoreLint/korsai/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/OneMoreLint/korsai/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/OneMoreLint/korsai/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/OneMoreLint/korsai/compare/v0.8.0...v0.8.1
