@@ -209,7 +209,6 @@ pub struct SwallowedError {
     pub code: String,
     /// The discarded error type, by path.
     pub error: String,
-    pub cfg_features: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -239,7 +238,6 @@ pub struct BlockingCall {
     pub holder: Option<ItemId>,
     pub call: String,
     pub in_async: bool,
-    pub cfg_features: Vec<String>,
 }
 
 /// A place that panics on some input; fields as in `RawPanicSite`.
@@ -255,7 +253,6 @@ pub struct PanicSite {
     pub call: String,
     /// The workspace `macro_rules!` whose body the place is in, such as `dep::must!`.
     pub macro_body: Option<String>,
-    pub cfg_features: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -589,23 +586,6 @@ impl Program {
             .iter()
             .find(|feature| features.contains(*feature))
             .map(String::as_str)
-    }
-
-    /// Whether any feature in `cfg_features` is enabled for `node`'s package only via
-    /// dev-dependencies.
-    pub fn has_dev_only_feature(&self, node: NodeId, cfg_features: &[String]) -> bool {
-        if cfg_features.is_empty() {
-            return false;
-        }
-        let Some(package) = self.tree.package_of(node) else {
-            return false;
-        };
-        let Some(features) = self.dev_only_features.get(&package) else {
-            return false;
-        };
-        cfg_features
-            .iter()
-            .any(|feature| features.contains(feature))
     }
 }
 

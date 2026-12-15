@@ -966,15 +966,40 @@ fn is_some_call(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &Expr<'_>) ->
     )
 }
 
-/// `Some(..)` as a pattern.
-fn is_some_pattern(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &rustc_hir::Pat<'_>) -> bool {
+/// A single-field tuple-struct variant pattern matching `item` (e.g. `Some(..)` or `Ok(..)`).
+fn is_variant_pattern(
+    tcx: TyCtxt<'_>,
+    typeck: &TypeckResults<'_>,
+    pat: &rustc_hir::Pat<'_>,
+    item: LangItem,
+) -> bool {
     let PatKind::TupleStruct(qpath, [_], _) = pat.kind else {
         return false;
     };
     matches!(
         typeck.qpath_res(&qpath, pat.hir_id),
-        Res::Def(DefKind::Ctor(..), ctor) if tcx.is_lang_item(tcx.parent(ctor), LangItem::OptionSome)
+        Res::Def(DefKind::Ctor(..), ctor) if tcx.is_lang_item(tcx.parent(ctor), item)
     )
+}
+
+/// The initializer or scrutinee matched by a top-level pattern in a `let` statement,
+/// `if let` / `while let`, or `match` arm.
+fn pattern_init(tcx: TyCtxt<'_>, pat_id: HirId) -> Option<&Expr<'_>> {
+    match tcx.parent_hir_node(pat_id) {
+        Node::LetStmt(statement) => statement.init,
+        Node::Expr(Expr {
+            kind: ExprKind::Let(let_expr),
+            ..
+        }) => Some(let_expr.init),
+        Node::Arm(_) => match tcx.parent_hir_node(tcx.parent_hir_id(pat_id)) {
+            Node::Expr(Expr {
+                kind: ExprKind::Match(scrutinee, _, MatchSource::Normal),
+                ..
+            }) => Some(scrutinee),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The search that `expr` evaluates to, following at most one more local.
@@ -1254,21 +1279,7 @@ fn binding_search<'tcx>(
         element = items.iter().position(|item| item.hir_id == pattern.hir_id);
         pattern = outer;
     }
-    let init = match tcx.parent_hir_node(pattern.hir_id) {
-        Node::LetStmt(statement) => statement.init?,
-        Node::Expr(Expr {
-            kind: ExprKind::Let(let_expr),
-            ..
-        }) => let_expr.init,
-        Node::Arm(_) => match tcx.parent_hir_node(tcx.parent_hir_id(pattern.hir_id)) {
-            Node::Expr(Expr {
-                kind: ExprKind::Match(scrutinee, _, MatchSource::Normal),
-                ..
-            }) => scrutinee,
-            _ => return None,
-        },
-        _ => return None,
-    };
+    let init = pattern_init(tcx, pattern.hir_id)?;
     let init = match (element, init.kind) {
         (None, _) => init,
         (Some(at), ExprKind::Tup(elements)) => elements.get(at)?,

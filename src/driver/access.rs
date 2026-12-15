@@ -59,19 +59,19 @@ const MUTATES: [&str; 24] = [
     "swap_remove",
 ];
 
-fn method_takes_shared_self(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+fn method_self_mutability(tcx: TyCtxt<'_>, def_id: DefId) -> Option<rustc_ast::Mutability> {
     if !matches!(tcx.def_kind(def_id), DefKind::AssocFn) {
-        return false;
+        return None;
     }
     let sig = tcx
         .fn_sig(def_id)
         .instantiate_identity()
         .skip_normalization()
         .skip_binder();
-    matches!(
-        sig.inputs().first().map(|ty| ty.kind()),
-        Some(ty::Ref(_, _, mutbl)) if !mutbl.is_mut()
-    )
+    match sig.inputs().first().map(|ty| ty.kind()) {
+        Some(ty::Ref(_, _, mutbl)) => Some(mutbl),
+        _ => None,
+    }
 }
 
 /// Whether the method call directly wrapping the place `start` takes `&self` (not `&mut self`
@@ -96,25 +96,12 @@ pub fn place_method_takes_shared_self<'tcx>(
         {
             return typeck
                 .type_dependent_def_id(parent.hir_id)
-                .is_some_and(|did| method_takes_shared_self(tcx, did));
+                .is_some_and(|did| {
+                    method_self_mutability(tcx, did) == Some(rustc_ast::Mutability::Not)
+                });
         }
     }
     false
-}
-
-fn method_takes_mut_self(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-    if !matches!(tcx.def_kind(def_id), DefKind::AssocFn) {
-        return false;
-    }
-    let sig = tcx
-        .fn_sig(def_id)
-        .instantiate_identity()
-        .skip_normalization()
-        .skip_binder();
-    matches!(
-        sig.inputs().first().map(|ty| ty.kind()),
-        Some(ty::Ref(_, _, mutbl)) if mutbl.is_mut()
-    )
 }
 
 pub fn method_call(
@@ -123,7 +110,9 @@ pub fn method_call(
     name: &str,
     arguments: usize,
 ) -> WireAccess {
-    if def_id.is_some_and(|did| method_takes_mut_self(tcx, did)) {
+    if def_id
+        .is_some_and(|did| method_self_mutability(tcx, did) == Some(rustc_ast::Mutability::Mut))
+    {
         return WireAccess::Work;
     }
     if COPIES.contains(&name) || (arguments == 0 && name == "get") {

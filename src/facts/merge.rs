@@ -982,6 +982,9 @@ fn merge_panics(
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for raw in &krate.panic_sites {
+            if has_dev_only_feature(program, package, &raw.cfg_features) {
+                continue;
+            }
             let Some((file_id, holder)) = production_site(
                 program,
                 package,
@@ -1013,7 +1016,6 @@ fn merge_panics(
                     kind: raw.kind,
                     call: raw.call.clone(),
                     macro_body,
-                    cfg_features: raw.cfg_features.clone(),
                 });
             }
         }
@@ -1046,6 +1048,9 @@ fn merge_errors_and_blocking(
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for raw in &krate.swallowed_errors {
+            if raw.in_test || has_dev_only_feature(program, package, &raw.cfg_features) {
+                continue;
+            }
             let Some((file_id, holder)) = production_site(
                 program,
                 package,
@@ -1057,9 +1062,6 @@ fn merge_errors_and_blocking(
             ) else {
                 continue;
             };
-            if raw.in_test {
-                continue;
-            }
             if seen_errors.insert((file_id, raw.line, holder, raw.code.clone())) {
                 program.swallowed_errors.push(SwallowedError {
                     file: file_id,
@@ -1069,11 +1071,13 @@ fn merge_errors_and_blocking(
                     holder,
                     code: raw.code.clone(),
                     error: raw.error.clone(),
-                    cfg_features: raw.cfg_features.clone(),
                 });
             }
         }
         for raw in &krate.blocking_calls {
+            if raw.in_test || has_dev_only_feature(program, package, &raw.cfg_features) {
+                continue;
+            }
             let Some((file_id, holder)) = production_site(
                 program,
                 package,
@@ -1085,9 +1089,6 @@ fn merge_errors_and_blocking(
             ) else {
                 continue;
             };
-            if raw.in_test {
-                continue;
-            }
             if seen_blocking.insert((file_id, raw.line, holder, raw.call.clone(), raw.in_async)) {
                 program.blocking_calls.push(BlockingCall {
                     file: file_id,
@@ -1097,7 +1098,6 @@ fn merge_errors_and_blocking(
                     holder,
                     call: raw.call.clone(),
                     in_async: raw.in_async,
-                    cfg_features: raw.cfg_features.clone(),
                 });
             }
         }
@@ -1410,6 +1410,19 @@ fn relax(program: &mut Program, accesses: &[WireAccess]) {
             reference.copies = copies;
         }
     }
+}
+
+/// Whether any enclosing `#[cfg(feature = ...)]` on a raw site is only enabled via dev-deps.
+fn has_dev_only_feature(program: &Program, package: NodeId, cfg_features: &[String]) -> bool {
+    !cfg_features.is_empty()
+        && program
+            .dev_only_features
+            .get(&package)
+            .is_some_and(|features| {
+                cfg_features
+                    .iter()
+                    .any(|feature| features.contains(feature))
+            })
 }
 
 /// The file and holder of a production site, `None` for an unknown file or test code.

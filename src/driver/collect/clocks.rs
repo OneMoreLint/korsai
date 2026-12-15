@@ -7,7 +7,7 @@ use korsai::wire::{
     CanonicalKey, ClockContextKind, CrateFacts, RawClock, RawClockContext, RawEnvGateCall,
 };
 
-use crate::clock::{self, Clock, EnvGate, EnvGateHelper};
+use crate::clock::{self, Clock, EnvGate};
 use crate::walk::scan::{self, CrateScan};
 use crate::walk::sites::Site;
 use crate::walk::{Call, Collector, Cx, FnOwner, Function};
@@ -76,17 +76,13 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             function.owner == FnOwner::Free && scan::is_test_fn(cx.tcx, self.scan, function.def_id);
         if !is_test
             && cx.tcx.has_typeck_results(function.def_id)
-            && let Some(helper) = clock::env_gate_helper(
+            && let Some(kind) = clock::env_gate_helper(
                 cx.tcx,
                 cx.tcx.typeck(function.def_id),
                 function.def_id,
                 function.body,
             )
         {
-            let kind = match helper {
-                EnvGateHelper::Direct => ClockContextKind::EnvGateHelper,
-                EnvGateHelper::Wrapper => ClockContextKind::EnvGateCandidate,
-            };
             self.record_context(key.clone(), kind, String::new());
         }
         if !self.test_unit {

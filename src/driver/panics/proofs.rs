@@ -37,7 +37,7 @@ use super::places::{
 };
 use super::{
     Bound, ENDS, Found, ITERS, SOME_ONLY_IF_SOME, ascii_text_len, int_literal, is_some_call,
-    is_some_pattern, search_of,
+    is_variant_pattern, pattern_init, search_of,
 };
 use crate::paths;
 
@@ -780,24 +780,10 @@ fn known_min_len<'tcx>(
         let Node::Pat(outer) = tcx.parent_hir_node(binding.hir_id) else {
             return None;
         };
-        if !is_some_pattern(tcx, typeck, outer) {
+        if !is_variant_pattern(tcx, typeck, outer, LangItem::OptionSome) {
             return None;
         }
-        match tcx.parent_hir_node(outer.hir_id) {
-            Node::LetStmt(statement) => statement.init?,
-            Node::Expr(Expr {
-                kind: ExprKind::Let(let_expr),
-                ..
-            }) => let_expr.init,
-            Node::Arm(_) => match tcx.parent_hir_node(tcx.parent_hir_id(outer.hir_id)) {
-                Node::Expr(Expr {
-                    kind: ExprKind::Match(scrutinee, _, MatchSource::Normal),
-                    ..
-                }) => scrutinee,
-                _ => return None,
-            },
-            _ => return None,
-        }
+        pattern_init(tcx, outer.hir_id)?
     };
     non_empty_subslice(tcx, typeck, init).then_some(1)
 }
@@ -965,16 +951,6 @@ fn collect_stmt_facts<'tcx>(
         for fact in arm_facts(tcx, typeck, init, local.pat) {
             facts.push((init, fact, in_closure));
         }
-        if is_some_pattern(tcx, typeck, local.pat)
-            && let Some(fact) = some_of(tcx, typeck, init)
-        {
-            facts.push((init, fact, in_closure));
-        }
-        if is_ok_pattern(tcx, typeck, local.pat)
-            && let Some(place) = Place::of(viewed(tcx, typeck, init, CHECK_VIEWS))
-        {
-            facts.push((init, Fact::Holds(place), in_closure));
-        }
     }
     let expr = match statement.kind {
         StmtKind::Let(local) => local.init,
@@ -1051,8 +1027,14 @@ fn arm_facts<'tcx>(
             .into_iter()
             .collect();
     }
-    if is_some_pattern(tcx, typeck, pat) {
-        return element_of(tcx, typeck, scrutinee).into_iter().collect();
+    if is_variant_pattern(tcx, typeck, pat, LangItem::OptionSome) {
+        return some_of(tcx, typeck, scrutinee).into_iter().collect();
+    }
+    if is_variant_pattern(tcx, typeck, pat, LangItem::ResultOk) {
+        return Place::of(viewed(tcx, typeck, scrutinee, CHECK_VIEWS))
+            .map(Fact::Holds)
+            .into_iter()
+            .collect();
     }
     if ascii_pattern(pat) {
         return byte_read(tcx, typeck, scrutinee);
@@ -1136,18 +1118,6 @@ fn least_matched(pat: &Pat<'_>) -> Option<i128> {
         PatKind::Binding(_, _, _, Some(inner)) => least_matched(inner),
         _ => None,
     }
-}
-
-/// `Ok(..)` as a pattern.
-fn is_ok_pattern(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &Pat<'_>) -> bool {
-    let PatKind::TupleStruct(qpath, [_], _) = pat.kind else {
-        return false;
-    };
-    matches!(
-        typeck.qpath_res(&qpath, pat.hir_id),
-        rustc_hir::def::Res::Def(rustc_hir::def::DefKind::Ctor(..), ctor)
-            if tcx.is_lang_item(tcx.parent(ctor), LangItem::ResultOk)
-    )
 }
 
 const PUSHES: &[&str] = &[
@@ -1272,7 +1242,8 @@ fn checks<'tcx>(
                 facts.push((scrutinee, fact));
             }
         }
-        ExprKind::Let(let_expr) if holds && is_some_pattern(tcx, typeck, let_expr.pat) => {
+        ExprKind::Let(let_expr)
+            if holds && is_variant_pattern(tcx, typeck, let_expr.pat, LangItem::OptionSome) => {
             if let Some(fact) = some_of(tcx, typeck, let_expr.init) {
                 facts.push((condition, fact));
             }

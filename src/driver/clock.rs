@@ -11,7 +11,7 @@ use rustc_hir::{
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
-use korsai::wire::CanonicalKey;
+use korsai::wire::{CanonicalKey, ClockContextKind};
 
 use super::keys::KeyBuilder;
 use super::{blocking, errors, paths};
@@ -653,22 +653,15 @@ pub fn env_gate<'tcx>(
     EnvGate::Helpers(scan.helpers)
 }
 
-/// Whether a non-test helper can act as a live-test env gate: either it reads
-/// `std::env::var`/`var_os` directly, or it wraps another helper without loops.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EnvGateHelper {
-    Direct,
-    Wrapper,
-}
-
 /// A non-test helper whose return type is `bool`, `Option` or `Result`, has no loops, and
-/// reads `std::env::var` or `std::env::var_os` directly or via another helper.
+/// reads `std::env::var` or `std::env::var_os` directly (`EnvGateHelper`) or via another
+/// helper (`EnvGateCandidate`).
 pub fn env_gate_helper<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     def_id: LocalDefId,
     body: &'tcx Body<'tcx>,
-) -> Option<EnvGateHelper> {
+) -> Option<ClockContextKind> {
     struct HelperScan<'a, 'tcx> {
         tcx: TyCtxt<'tcx>,
         typeck: &'a TypeckResults<'tcx>,
@@ -735,9 +728,9 @@ pub fn env_gate_helper<'tcx>(
     if scan.has_loop {
         None
     } else if scan.has_env_var {
-        Some(EnvGateHelper::Direct)
+        Some(ClockContextKind::EnvGateHelper)
     } else if scan.has_call {
-        Some(EnvGateHelper::Wrapper)
+        Some(ClockContextKind::EnvGateCandidate)
     } else {
         None
     }

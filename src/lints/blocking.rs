@@ -18,14 +18,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let Some(file) = program.file(call.file) else {
             continue;
         };
-        if file.generated
-            || file.test
-            || program.has_dev_only_feature(file.module, &call.cfg_features)
-            || program
-                .tree
-                .package_of(file.module)
-                .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
-        {
+        if file.generated || file.test {
             continue;
         }
         if call.holder.is_some_and(|holder| {

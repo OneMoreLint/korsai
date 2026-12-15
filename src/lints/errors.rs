@@ -20,10 +20,7 @@ fn check_silent_errors(program: &Program) -> Vec<Diagnostic> {
         let Some(file) = program.file(swallowed.file) else {
             continue;
         };
-        if file.generated
-            || file.test
-            || program.has_dev_only_feature(file.module, &swallowed.cfg_features)
-        {
+        if file.generated || file.test {
             continue;
         }
         if program

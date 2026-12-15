@@ -19,10 +19,7 @@ pub fn check(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnos
         let Some(file) = program.file(site.file) else {
             continue;
         };
-        if file.generated
-            || file.test
-            || program.has_dev_only_feature(file.module, &site.cfg_features)
-        {
+        if file.generated || file.test {
             continue;
         }
         if let Some(holder) = site.holder

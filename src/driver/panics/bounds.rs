@@ -11,8 +11,9 @@ use super::places::{
     Place, Range, callee, calls, dominating, immutable_let_init, length_of, range, seen,
     stable_between,
 };
-use super::{int_literal, is_some_pattern};
+use super::{int_literal, is_variant_pattern};
 use crate::paths;
+use rustc_attr_ir::LangItem;
 
 /// What the code around a value shows about how large it can be at `at`, the expression that
 /// uses the value.
@@ -923,7 +924,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
         let Node::Pat(some) = self.tcx.parent_hir_node(binding.hir_id) else {
             return None;
         };
-        if !is_some_pattern(self.tcx, self.typeck, some) {
+        if !is_variant_pattern(self.tcx, self.typeck, some, LangItem::OptionSome) {
             return None;
         }
         let init = match self.tcx.parent_hir_node(some.hir_id) {

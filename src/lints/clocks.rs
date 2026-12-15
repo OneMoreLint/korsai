@@ -84,7 +84,9 @@ impl<'a> ClockGraph<'a> {
                 }
             }
         }
-        propagate_up_filtered(&incoming, &env_candidates, &mut env_helpers);
+        propagate_up_set(&incoming, &mut env_helpers, |caller, _| {
+            env_candidates.contains(&caller)
+        });
         loop {
             let mut changed = false;
             for &(caller, helper) in &program.env_gate_calls {
@@ -101,7 +103,9 @@ impl<'a> ClockGraph<'a> {
         }
 
         // Upward: a test calling a helper that pauses Tokio's clock runs paused too.
-        propagate_up_set(program, &incoming, &mut paused);
+        propagate_up_set(&incoming, &mut paused, |_, callee| {
+            !program.item(callee).is_some_and(|item| item.own_test)
+        });
         // Downward: a test helper whose every caller runs paused runs paused too.
         propagate_down_set(program, &incoming, &mut paused);
         // Downward: a test helper whose every caller is `#[ignore]` / env-gated is skipped too.
@@ -162,10 +166,10 @@ fn is_test_helper(program: &Program, id: ItemId) -> bool {
             .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
 }
 
-fn propagate_up_filtered(
+fn propagate_up_set(
     callers_of: &HashMap<ItemId, Vec<ItemId>>,
-    allowed: &HashSet<ItemId>,
     set: &mut HashSet<ItemId>,
+    can_step: impl Fn(ItemId, ItemId) -> bool,
 ) {
     for _ in 0..PROPAGATION_DEPTH {
         let mut added = Vec::new();
@@ -174,31 +178,7 @@ fn propagate_up_filtered(
                 continue;
             }
             for &caller in callers {
-                if allowed.contains(&caller) && !set.contains(&caller) {
-                    added.push(caller);
-                }
-            }
-        }
-        if added.is_empty() {
-            break;
-        }
-        set.extend(added);
-    }
-}
-
-fn propagate_up_set(
-    program: &Program,
-    callers_of: &HashMap<ItemId, Vec<ItemId>>,
-    set: &mut HashSet<ItemId>,
-) {
-    for _ in 0..PROPAGATION_DEPTH {
-        let mut added = Vec::new();
-        for (&callee, callers) in callers_of {
-            if !set.contains(&callee) || program.item(callee).is_some_and(|item| item.own_test) {
-                continue;
-            }
-            for &caller in callers {
-                if !set.contains(&caller) {
+                if !set.contains(&caller) && can_step(caller, callee) {
                     added.push(caller);
                 }
             }

@@ -558,13 +558,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         let (visibility, vis_scope) = if key.kind == WireItemKind::Impl {
             (WireVis::Private, None)
         } else {
-            let vis = visibility(self.tcx, local_did);
-            let scope =
-                (vis == WireVis::Restricted).then(|| match self.tcx.visibility(local_did) {
-                    ty::Visibility::Restricted(module) => self.keys.module_path(module.to_def_id()),
-                    ty::Visibility::Public => Vec::new(),
-                });
-            (vis, scope)
+            visibility(self.tcx, self.keys, local_did)
         };
         RawItem {
             visibility,
@@ -634,17 +628,21 @@ fn is_macro_support(tcx: TyCtxt<'_>, local_did: LocalDefId, name: Option<Symbol>
         )
 }
 
-fn visibility(tcx: TyCtxt<'_>, local_did: LocalDefId) -> WireVis {
+fn visibility(
+    tcx: TyCtxt<'_>,
+    keys: &KeyBuilder<'_, '_>,
+    local_did: LocalDefId,
+) -> (WireVis, Option<Vec<String>>) {
     match tcx.visibility(local_did) {
-        ty::Visibility::Public => WireVis::Public,
+        ty::Visibility::Public => (WireVis::Public, None),
         ty::Visibility::Restricted(module) => {
             let module = module.to_def_id();
             if module == tcx.parent_module_from_def_id(local_did).to_def_id() {
-                WireVis::Private
+                (WireVis::Private, None)
             } else if module.is_crate_root() {
-                WireVis::Crate
+                (WireVis::Crate, None)
             } else {
-                WireVis::Restricted
+                (WireVis::Restricted, Some(keys.module_path(module)))
             }
         }
     }
