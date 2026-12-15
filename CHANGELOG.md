@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-15
+
 ### Fixed
 
 - Dev-only workspace packages no longer poison `dev_only_features` when they enable features of other workspace crates in `[dependencies]`, and dev-only packages / dev-only feature gates (including statement- and expression-level `#[cfg(any(test, feature = "..."))]`) are consistently exempted across `panic-reachable-from-pub`, `blocking-in-async`, `field-leak`, `silent-error`, `unwired-code`, `tuple-return-indexed`, and `bool-literal-argument`. Non-registry build-dependency-only crates are also exempted from `panic-reachable-from-pub`.
@@ -296,7 +298,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.8.2...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/OneMoreLint/korsai/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/OneMoreLint/korsai/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/OneMoreLint/korsai/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/OneMoreLint/korsai/compare/v0.7.0...v0.8.0
