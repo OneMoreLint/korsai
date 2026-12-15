@@ -20,17 +20,19 @@ use rustc_span::{Span, sym};
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_trait_selection::infer::InferCtxtExt;
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{CrateFacts, RawLogSwallow, RawSourceErasure};
 
 use crate::errors;
 use crate::files::{span_end, span_location};
 use crate::keys::KeyBuilder;
-use crate::types;
+use crate::{paths, types};
 
 /// Fills `facts.log_swallows` and `facts.source_erasures` for the crate being compiled.
 pub fn extract<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
+    models: &ActiveModels,
     ws_root: &Path,
     facts: &mut CrateFacts,
 ) {
@@ -50,6 +52,7 @@ pub fn extract<'tcx>(
         let mut finder = Finder {
             tcx,
             keys,
+            models,
             ws_root,
             typeck: tcx.typeck(owner),
             facts,
@@ -61,6 +64,7 @@ pub fn extract<'tcx>(
 struct Finder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
+    models: &'a ActiveModels,
     ws_root: &'a Path,
     typeck: &'tcx TypeckResults<'tcx>,
     facts: &'a mut CrateFacts,
@@ -136,7 +140,9 @@ impl<'tcx> Finder<'_, 'tcx> {
             ExprKind::MethodCall(seg, receiver, args, _) => {
                 let name = seg.ident.as_str();
                 match name {
-                    "unwrap_or_else" | "or_else" if !errors::logged_result(self.tcx, receiver) => {
+                    "unwrap_or_else" | "or_else"
+                        if !errors::logged_result(self.tcx, receiver, self.models) =>
+                    {
                         self.check_fallback_closure(expr, receiver, args, name);
                     }
                     "unwrap_or_else" | "unwrap_or" | "unwrap_or_default" => {
@@ -162,7 +168,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         let Some(err_ty) = self.notable_err_ty(scrutinee) else {
             return;
         };
-        if errors::detect_expr(self.tcx, self.typeck, expr).is_some() {
+        if errors::detect_expr(self.tcx, self.typeck, expr, self.models).is_some() {
             return;
         }
         // `Ok(v) => return v, Err(e) => warn!(..)`: the success path leaves, so falling
@@ -271,7 +277,7 @@ impl<'tcx> Finder<'_, 'tcx> {
             return;
         };
         if !self.is_result_method(expr)
-            || errors::detect_expr(self.tcx, self.typeck, expr).is_some()
+            || errors::detect_expr(self.tcx, self.typeck, expr, self.models).is_some()
         {
             return;
         }
@@ -491,8 +497,13 @@ impl<'tcx> Finder<'_, 'tcx> {
     /// carries a comment.
     fn logs_only(&self, branch: &'tcx Expr<'tcx>) -> Option<(String, Then<'tcx>)> {
         if branch.span.from_expansion() {
-            return errors::logging_macro(self.tcx, branch.span, errors::LogFilter::Problems)
-                .map(|logger| (logger, Then::FallsThrough));
+            return errors::logging_macro(
+                self.tcx,
+                branch.span,
+                errors::LogFilter::Problems,
+                self.models,
+            )
+            .map(|logger| (logger, Then::FallsThrough));
         }
         match branch.kind {
             ExprKind::Block(block, None) => self.logs_only_block(block, branch.span),
@@ -515,9 +526,12 @@ impl<'tcx> Finder<'_, 'tcx> {
             let last = at + 1 == count && block.expr.is_none();
             match stmt.kind {
                 StmtKind::Semi(expr) | StmtKind::Expr(expr) => {
-                    if let Some(name) =
-                        errors::logging_macro(self.tcx, expr.span, errors::LogFilter::Problems)
-                    {
+                    if let Some(name) = errors::logging_macro(
+                        self.tcx,
+                        expr.span,
+                        errors::LogFilter::Problems,
+                        self.models,
+                    ) {
                         logger.get_or_insert(name);
                     } else if last {
                         after = terminal(expr)?;
@@ -536,9 +550,12 @@ impl<'tcx> Finder<'_, 'tcx> {
             }
         }
         if let Some(tail) = block.expr {
-            if let Some(name) =
-                errors::logging_macro(self.tcx, tail.span, errors::LogFilter::Problems)
-            {
+            if let Some(name) = errors::logging_macro(
+                self.tcx,
+                tail.span,
+                errors::LogFilter::Problems,
+                self.models,
+            ) {
                 logger.get_or_insert(name);
             } else {
                 after = terminal(tail).unwrap_or(Then::Value {
@@ -733,7 +750,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         }
         let owner = self.typeck.hir_owner.def_id;
         if errors::explained_by_comment(self.tcx, swallow.site.span)
-            || errors::builds_errors(self.tcx, owner)
+            || errors::builds_errors(self.tcx, owner, self.models)
             || self.intent_stated(swallow.site, owner)
         {
             return;
@@ -798,8 +815,8 @@ impl<'tcx> Finder<'_, 'tcx> {
     /// benign.
     fn benign(&self, call: &'tcx Expr<'tcx>, err_ty: Ty<'tcx>) -> bool {
         !self.carries_chain(self.typeck.hir_owner.def_id, err_ty)
-            || errors::is_ignored_err_type(self.tcx, err_ty)
-            || errors::is_benign_discarded_expr(self.tcx, self.typeck, call)
+            || errors::is_ignored_err_type(self.tcx, err_ty, self.models)
+            || errors::is_benign_discarded_expr(self.tcx, self.typeck, call, self.models)
     }
 
     fn is_result_method(&self, call: &Expr<'_>) -> bool {
@@ -967,7 +984,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         };
         // `format!("{e:#}")` of an `anyhow::Error` / `eyre::Report` renders its whole chain
         // into the text on purpose.
-        let renders_chain = matches!(source.kind(), ty::Adt(adt, _) if is_anyhow_like(tcx, adt.did()))
+        let renders_chain = matches!(source.kind(), ty::Adt(adt, _) if is_anyhow_like(tcx, adt.did(), self.models))
             && tcx
                 .sess
                 .source_map()
@@ -1013,7 +1030,9 @@ impl<'tcx> Finder<'_, 'tcx> {
             let Node::Expr(expr) = node else {
                 return false;
             };
-            if errors::logging_macro(self.tcx, expr.span, errors::LogFilter::Any).is_some() {
+            if errors::logging_macro(self.tcx, expr.span, errors::LogFilter::Any, self.models)
+                .is_some()
+            {
                 return true;
             }
             if parent == root {
@@ -1195,7 +1214,7 @@ impl<'tcx> Finder<'_, 'tcx> {
                     if call_args.iter().any(|arg| arg.hir_id == child) =>
                 {
                     return match errors::fn_def(self.typeck, callee) {
-                        Some(did) if is_error_msg(tcx, did) => Use::Text(
+                        Some(did) if is_error_msg(tcx, did, self.models) => Use::Text(
                             format!("`{}`", with_no_trimmed_paths!(tcx.def_path_str(did))),
                             expr.hir_id,
                         ),
@@ -1229,7 +1248,7 @@ impl<'tcx> Finder<'_, 'tcx> {
                     .any(|clause| Some(clause.skip_binder().def_id()) == error)
             }
             ty::Adt(adt, args) if adt.is_box() => self.carries_chain(owner, args.type_at(0)),
-            ty::Adt(..) => is_chain_type(tcx, ty),
+            ty::Adt(..) => is_chain_type(tcx, ty, self.models),
             _ => false,
         }
     }
@@ -1290,7 +1309,7 @@ impl<'tcx> Finder<'_, 'tcx> {
                 )
             });
         }
-        if is_anyhow_like(tcx, adt.did()) {
+        if is_anyhow_like(tcx, adt.did(), self.models) {
             return Some(format!(
                 "`{name}` keeps the cause chain with `.context(..)` / `.with_context(..)`"
             ));
@@ -1386,7 +1405,7 @@ impl<'tcx> Finder<'_, 'tcx> {
             {
                 self.field_holds_error(args.type_at(0))
             }
-            ty::Adt(..) => is_chain_type(tcx, ty),
+            ty::Adt(..) => is_chain_type(tcx, ty, self.models),
             _ => false,
         }
     }
@@ -1797,19 +1816,13 @@ fn is_to_string(tcx: TyCtxt<'_>, did: DefId) -> bool {
 }
 
 /// `anyhow::Error::msg` / `eyre::Report::msg`: builds an error from a message only.
-fn is_error_msg(tcx: TyCtxt<'_>, did: DefId) -> bool {
+fn is_error_msg(tcx: TyCtxt<'_>, did: DefId, models: &ActiveModels) -> bool {
     tcx.item_name(did).as_str() == "msg"
-        && inherent_impl_adt(tcx, did).is_some_and(|adt| is_anyhow_like(tcx, adt))
+        && inherent_impl_adt(tcx, did).is_some_and(|adt| is_anyhow_like(tcx, adt, models))
 }
 
-fn is_anyhow_like(tcx: TyCtxt<'_>, did: DefId) -> bool {
-    matches!(
-        (
-            tcx.crate_name(did.krate).as_str(),
-            tcx.item_name(did).as_str()
-        ),
-        ("anyhow", "Error") | ("eyre", "Report")
-    )
+fn is_anyhow_like(tcx: TyCtxt<'_>, did: DefId, models: &ActiveModels) -> bool {
+    paths::lookup_set(tcx, did, &models.silent_error.error_containers).is_some()
 }
 
 fn is_io_error(tcx: TyCtxt<'_>, did: DefId) -> bool {
@@ -1818,11 +1831,11 @@ fn is_io_error(tcx: TyCtxt<'_>, did: DefId) -> bool {
         && errors::in_module(tcx, did, "io")
 }
 
-/// A concrete type implementing `std::error::Error`, or `anyhow::Error` / `eyre::Report`.
-fn is_chain_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+/// A concrete type implementing `std::error::Error`, or a modeled error container (`anyhow::Error`, `eyre::Report`).
+fn is_chain_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, models: &ActiveModels) -> bool {
     matches!(ty.kind(), ty::Adt(..))
         && !errors::is_string_type(tcx, ty)
-        && errors::is_error_type(tcx, ty)
+        && errors::is_error_type(tcx, ty, models)
 }
 
 /// How the note names the body whose return type allows `?`.

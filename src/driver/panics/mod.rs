@@ -15,11 +15,14 @@ use rustc_hir::{
 use rustc_middle::ty::{self, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::WirePanicKind;
 
 use crate::paths;
 use bounds::Bounds;
-use places::{Place, calls, length_of, same_loop, seen, unchanged_between};
+use places::{
+    Place, calls, immutable_let_init, is_ok_or, length_of, same_loop, seen, unchanged_between,
+};
 
 /// Library functions that panic on some input, by the path users import them by, and the
 /// arguments with which they cannot panic.
@@ -242,6 +245,7 @@ pub fn panicking_call<'tcx>(
     typeck: Option<&TypeckResults<'tcx>>,
     def_id: DefId,
     call: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<(WirePanicKind, String)> {
     let span = call.span;
     if is_panic_entry(tcx, def_id) {
@@ -271,6 +275,7 @@ pub fn panicking_call<'tcx>(
                 tcx,
                 typeck,
                 at: call,
+                models,
             },
             receiver,
         )
@@ -281,8 +286,8 @@ pub fn panicking_call<'tcx>(
         .map(|((bounds, receiver), arg)| (bounds, *receiver, arg));
     let fits = |past_last: Bound| {
         call_parts.as_ref().is_some_and(|(bounds, receiver, arg)| {
-            searched_index(tcx, bounds.typeck, receiver, arg, past_last)
-                || proofs::argument_proven(tcx, bounds.typeck, receiver, arg, past_last)
+            searched_index(tcx, bounds.typeck, receiver, arg, past_last, models)
+                || proofs::argument_proven(tcx, bounds.typeck, receiver, arg, past_last, models)
                     && bounds.no_wrap(arg)
                 || match past_last {
                     Bound::Below => bounds.index_fits(receiver, arg),
@@ -316,7 +321,7 @@ pub fn panicking_call<'tcx>(
             }),
         Spared::CharBoundary => call_parts.as_ref().is_some_and(|(bounds, receiver, len)| {
             bounds.char_boundary(receiver, len)
-                || proofs::str_cut_proven(tcx, bounds.typeck, receiver, len)
+                || proofs::str_cut_proven(tcx, bounds.typeck, receiver, len, models)
         }),
         Spared::Checked => on_receiver
             .as_ref()
@@ -370,8 +375,49 @@ fn is_poisoned_lock(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
 
 /// The `Option` or `Result` `value` holds what `unwrap` takes out: see [`Spared::Checked`].
 fn holds_value<'tcx>(bounds: &Bounds<'_, 'tcx>, value: &'tcx Expr<'tcx>) -> bool {
-    proofs::unwrap_proven(bounds.tcx, bounds.typeck, value)
+    proofs::unwrap_proven(bounds.tcx, bounds.typeck, value, bounds.models)
         || writes_to_string(bounds.tcx, bounds.typeck, value)
+        || is_infallible_call(bounds.tcx, bounds.typeck, value, bounds.models, 0)
+}
+
+/// A call (or an immutable local bound to one) whose return is guaranteed `Ok`/`Some` by an
+/// active crate model (`[panics] infallible = [...]`), including trait methods invoked on a
+/// concrete `Self` type (`hmac::Hmac::new_from_slice`).
+fn is_infallible_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    mut expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
+    hops: usize,
+) -> bool {
+    if models.panics.infallible.is_empty() {
+        return false;
+    }
+    while let ExprKind::DropTemps(inner) = expr.kind {
+        expr = inner;
+    }
+    match expr.kind {
+        ExprKind::Call(callee, _) => paths::fn_def(typeck, callee).is_some_and(|did| {
+            paths::lookup_call(tcx, Some(typeck), did, expr, &models.panics.infallible).is_some()
+        }),
+        ExprKind::MethodCall(..) => {
+            typeck.hir_owner == expr.hir_id.owner
+                && typeck
+                    .type_dependent_def_id(expr.hir_id)
+                    .is_some_and(|did| {
+                        paths::lookup_call(tcx, Some(typeck), did, expr, &models.panics.infallible)
+                            .is_some()
+                    })
+        }
+        ExprKind::Path(QPath::Resolved(None, path)) if hops < 1 => {
+            let Res::Local(local) = path.res else {
+                return false;
+            };
+            immutable_let_init(tcx, local)
+                .is_some_and(|init| is_infallible_call(tcx, typeck, init, models, hops + 1))
+        }
+        _ => false,
+    }
 }
 
 /// `write!` or `writeln!` into a `String`, which never fails.
@@ -638,11 +684,12 @@ fn combinator_search<'tcx>(
     def_id: DefId,
     expr: &'tcx Expr<'tcx>,
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Search<'tcx>> {
-    mapped_search(tcx, typeck, def_id, expr, hops)
+    mapped_search(tcx, typeck, def_id, expr, hops, models)
         .or_else(|| counted_search(tcx, typeck, def_id, expr))
         .or_else(|| enumerated_search(tcx, typeck, def_id, expr))
-        .or_else(|| option_combinator_search(tcx, typeck, def_id, expr, hops))
+        .or_else(|| option_combinator_search(tcx, typeck, def_id, expr, hops, models))
 }
 
 /// `place.iter[_mut]().enumerate()...find/max_by/...`: `Some((i, _))` has `i < place.len()`.
@@ -700,6 +747,7 @@ fn option_combinator_search<'tcx>(
     def_id: DefId,
     expr: &'tcx Expr<'tcx>,
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Search<'tcx>> {
     let ExprKind::MethodCall(_, receiver, [arg], _) = expr.kind else {
         return None;
@@ -712,14 +760,14 @@ fn option_combinator_search<'tcx>(
     )
     .is_some()
     {
-        let left = search_of(tcx, typeck, receiver, hops)?;
+        let left = search_of(tcx, typeck, receiver, hops, models)?;
         let rhs = if paths::lookup(tcx, def_id, &["core::option::Option::or_else"], |p| p).is_some()
         {
             closure_body_expr(tcx, arg)?
         } else {
             arg
         };
-        let right = search_of(tcx, typeck, rhs, hops)?;
+        let right = search_of(tcx, typeck, rhs, hops, models)?;
         if left.place != right.place {
             return None;
         }
@@ -737,7 +785,7 @@ fn option_combinator_search<'tcx>(
     }
     if paths::lookup(tcx, def_id, &["core::option::Option::and_then"], |p| p).is_some() {
         let body = closure_body_expr(tcx, arg)?;
-        let inner = search_of(tcx, typeck, body, hops)?;
+        let inner = search_of(tcx, typeck, body, hops, models)?;
         if matches!(inner.found, Found::Option(_) | Found::OptionFirst(_)) {
             return Some(Search {
                 expr,
@@ -749,7 +797,7 @@ fn option_combinator_search<'tcx>(
         return None;
     }
     if paths::lookup(tcx, def_id, &["core::option::Option::map"], |p| p).is_some() {
-        let search = search_of(tcx, typeck, receiver, hops)?;
+        let search = search_of(tcx, typeck, receiver, hops, models)?;
         let Found::OptionFirst(bound) = search.found else {
             return None;
         };
@@ -812,16 +860,19 @@ fn mapped_search<'tcx>(
     def_id: DefId,
     expr: &'tcx Expr<'tcx>,
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Search<'tcx>> {
     paths::lookup(tcx, def_id, &["core::option::Option::map_or"], |path| path)?;
     let ExprKind::MethodCall(_, receiver, [default, mapper], _) = expr.kind else {
         return None;
     };
-    let search = search_of(tcx, typeck, receiver, hops)?;
+    let search = search_of(tcx, typeck, receiver, hops, models)?;
     let Found::Option(Bound::Below) = search.found else {
         return None;
     };
-    if length_of(tcx, typeck, default)? != search.place || !returns_item_or_next(tcx, mapper) {
+    if length_of(tcx, typeck, default, models)? != search.place
+        || !returns_item_or_next(tcx, mapper)
+    {
         return None;
     }
     Some(Search {
@@ -908,11 +959,12 @@ pub fn searched_index<'tcx>(
     receiver: &'tcx Expr<'tcx>,
     index: &'tcx Expr<'tcx>,
     needed: Bound,
+    models: &ActiveModels,
 ) -> bool {
     let Some(place) = Place::of(receiver) else {
         return false;
     };
-    let Some(search) = search_of(tcx, typeck, index, 0) else {
+    let Some(search) = search_of(tcx, typeck, index, 0, models) else {
         return false;
     };
     let Found::Index(bound) = search.found else {
@@ -1008,19 +1060,20 @@ fn search_of<'tcx>(
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Search<'tcx>> {
     match expr.kind {
         ExprKind::Path(QPath::Resolved(None, path)) if hops < 2 => {
             let Res::Local(local) = path.res else {
                 return None;
             };
-            binding_search(tcx, typeck, local, hops + 1)
+            binding_search(tcx, typeck, local, hops + 1, models)
         }
         ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
             let ExprKind::Call(_, [inner]) = scrutinee.kind else {
                 return None;
             };
-            let mut search = search_of(tcx, typeck, inner, hops)?;
+            let mut search = search_of(tcx, typeck, inner, hops, models)?;
             search.found = match search.found {
                 Found::Option(bound) | Found::Result(bound, _) => Found::Index(bound),
                 Found::Index(_) | Found::OptionFirst(_) => return None,
@@ -1029,23 +1082,11 @@ fn search_of<'tcx>(
         }
         ExprKind::MethodCall(_, receiver, args, _) => {
             let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
-            if let Some(search) = combinator_search(tcx, typeck, def_id, expr, hops) {
+            if let Some(search) = combinator_search(tcx, typeck, def_id, expr, hops, models) {
                 return Some(search);
             }
-            if paths::lookup(
-                tcx,
-                def_id,
-                &[
-                    "core::option::Option::ok_or",
-                    "core::option::Option::ok_or_else",
-                    "anyhow::Context::context",
-                    "anyhow::Context::with_context",
-                ],
-                |path| path,
-            )
-            .is_some()
-            {
-                let mut search = search_of(tcx, typeck, receiver, hops)?;
+            if is_ok_or(tcx, def_id, models) {
+                let mut search = search_of(tcx, typeck, receiver, hops, models)?;
                 let Found::Option(bound) = search.found else {
                     return None;
                 };
@@ -1075,10 +1116,10 @@ fn search_of<'tcx>(
                     pattern: None,
                 });
             }
-            if let Some(search) = helper_search(tcx, def_id, expr, hops) {
+            if let Some(search) = helper_search(tcx, def_id, expr, hops, models) {
                 return Some(search);
             }
-            library_search(tcx, typeck, expr, (receiver, args), hops)
+            library_search(tcx, typeck, expr, (receiver, args), hops, models)
         }
         ExprKind::Call(callee, _) => {
             let ExprKind::Path(qpath) = &callee.kind else {
@@ -1089,21 +1130,20 @@ fn search_of<'tcx>(
             else {
                 return None;
             };
-            helper_search(tcx, def_id, expr, hops)
+            helper_search(tcx, def_id, expr, hops, models)
         }
         ExprKind::Binary(op, whole, rest) if op.node == BinOpKind::Sub => {
             let ExprKind::Binary(rem, counted, _) = rest.kind else {
                 return None;
             };
-            let place = length_of(tcx, typeck, whole)?;
-            (rem.node == BinOpKind::Rem && length_of(tcx, typeck, counted)? == place).then_some(
-                Search {
+            let place = length_of(tcx, typeck, whole, models)?;
+            (rem.node == BinOpKind::Rem && length_of(tcx, typeck, counted, models)? == place)
+                .then_some(Search {
                     expr,
                     place,
                     found: Found::Index(Bound::UpTo),
                     pattern: None,
-                },
-            )
+                })
         }
         _ => None,
     }
@@ -1120,6 +1160,7 @@ fn helper_search<'tcx>(
     def_id: DefId,
     call: &'tcx Expr<'tcx>,
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Search<'tcx>> {
     if hops > INSIDE_HELPER {
         return None;
@@ -1140,7 +1181,13 @@ fn helper_search<'tcx>(
     if !block.stmts.is_empty() {
         return None;
     }
-    let inner = search_of(tcx, tcx.typeck(local), block.expr?, INSIDE_HELPER + 1)?;
+    let inner = search_of(
+        tcx,
+        tcx.typeck(local),
+        block.expr?,
+        INSIDE_HELPER + 1,
+        models,
+    )?;
     let position = body
         .params
         .iter()
@@ -1171,11 +1218,12 @@ fn library_search<'tcx>(
     expr: &'tcx Expr<'tcx>,
     (receiver, args): (&'tcx Expr<'tcx>, &'tcx [Expr<'tcx>]),
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Search<'tcx>> {
     if let [fallback] = args
         && calls(tcx, typeck, expr, &["core::option::Option::unwrap_or"])
     {
-        return or_length(tcx, typeck, expr, receiver, fallback, hops);
+        return or_length(tcx, typeck, expr, receiver, fallback, hops, models);
     }
     let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
     let &(_, found) = paths::lookup(tcx, def_id, SEARCHES, |(path, _)| path)?;
@@ -1199,18 +1247,19 @@ fn or_length<'tcx>(
     search: &'tcx Expr<'tcx>,
     fallback: &'tcx Expr<'tcx>,
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Search<'tcx>> {
-    let mut search = search_of(tcx, typeck, search, hops)?;
+    let mut search = search_of(tcx, typeck, search, hops, models)?;
     let Found::Option(bound) = search.found else {
         return None;
     };
-    if length_of(tcx, typeck, fallback).as_ref() == Some(&search.place) {
+    if length_of(tcx, typeck, fallback, models).as_ref() == Some(&search.place) {
         search.found = Found::Index(Bound::UpTo);
         search.pattern = None;
         return Some(search);
     }
     if int_literal(fallback) == Some(0)
-        && proofs::length_at_least(tcx, typeck, expr, &search.place, 1)
+        && proofs::length_at_least(tcx, typeck, expr, &search.place, 1, models)
     {
         search.found = Found::Index(bound);
         search.pattern = None;
@@ -1241,6 +1290,7 @@ fn binding_search<'tcx>(
     typeck: &TypeckResults<'tcx>,
     local: HirId,
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Search<'tcx>> {
     let Node::Pat(binding) = tcx.hir_node(local) else {
         return None;
@@ -1285,7 +1335,7 @@ fn binding_search<'tcx>(
         (Some(at), ExprKind::Tup(elements)) => elements.get(at)?,
         (Some(_), _) => return None,
     };
-    let mut search = search_of(tcx, typeck, init, hops)?;
+    let mut search = search_of(tcx, typeck, init, hops, models)?;
     let is = |item: LangItem| variant.is_some_and(|variant| tcx.is_lang_item(variant, item));
     search.found = match search.found {
         found if variant.is_none() && !inner_first => found,

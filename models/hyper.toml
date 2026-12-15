@@ -1,0 +1,30 @@
+[[crates]]
+name = "hyper"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "hyper::Client::get",
+    "hyper::Client::request",
+    "hyper::client::conn::http1::handshake",
+    "hyper::client::conn::http1::SendRequest::send_request",
+    "hyper::client::conn::http2::handshake",
+    "hyper::client::conn::http2::SendRequest::send_request",
+    "hyper::server::conn::http1::Builder::serve_connection",
+    "hyper::server::conn::http2::Builder::serve_connection",
+]
+
+[crates.silent_error]
+known_error_types = ["hyper::Error"]
+
+[[crates]]
+name = "hyper-util"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "hyper_util::client::legacy::Client::get",
+    "hyper_util::client::legacy::Client::request",
+    "hyper_util::server::conn::auto::Builder::serve_connection",
+    "hyper_util::server::conn::auto::Builder::serve_connection_with_upgrades",
+]

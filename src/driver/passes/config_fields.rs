@@ -14,6 +14,7 @@ use rustc_hir::{Expr, ExprKind, ItemKind, Node, Param, Pat, PatKind};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span};
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{
     CanonicalKey, ConfigSource, CrateFacts, RawConfigField, RawConfigUse, RawFieldRead,
 };
@@ -27,16 +28,18 @@ use crate::{paths, types};
 pub fn extract<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
+    models: &ActiveModels,
     ws_root: &Path,
     production: bool,
     facts: &mut CrateFacts,
 ) {
     if production {
-        facts.config_fields = config_fields(tcx, keys, ws_root);
+        facts.config_fields = config_fields(tcx, keys, models, ws_root);
     }
     let mut walker = Walker {
         tcx,
         keys,
+        models,
         ws_root,
         production,
         typeck: None,
@@ -67,7 +70,7 @@ pub fn extract<'tcx>(
 
 /// Crates whose deserializing functions read configuration (files, the environment), as
 /// opposed to `serde_json`/`reqwest`, which mostly read protocol messages.
-const CONFIG_CRATES: [&str; 13] = [
+const DEFAULT_CONFIG_CRATES: [&str; 9] = [
     "config",
     "confy",
     "envy",
@@ -76,19 +79,11 @@ const CONFIG_CRATES: [&str; 13] = [
     "ron",
     "serde_env",
     "serde_ini",
-    "serde_yaml",
-    "serde_yml",
-    "toml",
-    "toml_edit",
     "twelf",
 ];
 
-/// Handler parameter types whose framework deserializes the request into their type argument:
-/// axum's body, query and form extractors and rmcp's tool parameters.
-const EXTRACTORS: [&str; 5] = [
-    "axum::Json",
-    "axum::Form",
-    "axum::extract::Query",
+/// Fallback handler parameter types not covered by a dedicated crate preset.
+const DEFAULT_EXTRACTORS: [&str; 2] = [
     "rmcp::handler::server::wrapper::Parameters",
     "rmcp::handler::server::tool::Parameters",
 ];
@@ -99,34 +94,35 @@ enum BoundDirection {
     Output,
 }
 
-/// The config trait a derive implements, read off the trait's crate and name.
-fn config_trait(tcx: TyCtxt<'_>, trait_did: DefId) -> Option<ConfigSource> {
-    config_trait_name(
-        tcx.crate_name(trait_did.krate).as_str(),
-        tcx.item_name(trait_did).as_str(),
-    )
-}
-
-fn config_trait_name(krate: &str, name: &str) -> Option<ConfigSource> {
-    match (krate, name) {
-        ("serde" | "serde_core", "Deserialize") => Some(ConfigSource::Deserialize),
-        ("clap" | "clap_builder", "Parser" | "Args" | "Subcommand" | "FromArgMatches") => {
-            Some(ConfigSource::Clap)
-        }
-        _ => None,
+/// The config trait a derive implements, read off the trait's crate and name (or modeled CLI traits).
+fn config_trait(tcx: TyCtxt<'_>, trait_did: DefId, models: &ActiveModels) -> Option<ConfigSource> {
+    let krate = tcx.crate_name(trait_did.krate);
+    let name = tcx.item_name(trait_did);
+    if matches!(
+        (krate.as_str(), name.as_str()),
+        ("serde" | "serde_core", "Deserialize")
+    ) {
+        return Some(ConfigSource::Deserialize);
     }
+    if paths::lookup_set(tcx, trait_did, &models.config.cli_traits).is_some() {
+        return Some(ConfigSource::Clap);
+    }
+    None
 }
 
 /// Whether a bound on `trait_did` deserializes ([`BoundDirection::Load`]) or serializes
 /// ([`BoundDirection::Output`]).
-fn bound_direction(tcx: TyCtxt<'_>, trait_did: DefId) -> Option<BoundDirection> {
-    let krate = tcx.crate_name(trait_did.krate);
-    let name = tcx.item_name(trait_did);
-    let (krate, name) = (krate.as_str(), name.as_str());
-    if config_trait_name(krate, name).is_some() {
+fn bound_direction(
+    tcx: TyCtxt<'_>,
+    trait_did: DefId,
+    models: &ActiveModels,
+) -> Option<BoundDirection> {
+    if config_trait(tcx, trait_did, models).is_some() {
         return Some(BoundDirection::Load);
     }
-    match (krate, name) {
+    let krate = tcx.crate_name(trait_did.krate);
+    let name = tcx.item_name(trait_did);
+    match (krate.as_str(), name.as_str()) {
         ("serde" | "serde_core", "DeserializeOwned") => Some(BoundDirection::Load),
         ("serde" | "serde_core", "Serialize") => Some(BoundDirection::Output),
         _ => None,
@@ -156,7 +152,7 @@ fn in_derived_code(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
 }
 
 /// Workspace types whose config trait impl is derived in this crate.
-fn derived_configs(tcx: TyCtxt<'_>) -> Vec<(LocalDefId, ConfigSource)> {
+fn derived_configs(tcx: TyCtxt<'_>, models: &ActiveModels) -> Vec<(LocalDefId, ConfigSource)> {
     let mut configs: Vec<(LocalDefId, ConfigSource)> = Vec::new();
     for item_id in tcx.hir_crate_items(()).free_items() {
         let item = tcx.hir_item(item_id);
@@ -171,7 +167,7 @@ fn derived_configs(tcx: TyCtxt<'_>) -> Vec<(LocalDefId, ConfigSource)> {
             continue;
         };
         let trait_did = trait_ref.instantiate_identity().skip_normalization().def_id;
-        let Some(source) = config_trait(tcx, trait_did) else {
+        let Some(source) = config_trait(tcx, trait_did, models) else {
             continue;
         };
         let self_ty = tcx
@@ -193,10 +189,11 @@ fn derived_configs(tcx: TyCtxt<'_>) -> Vec<(LocalDefId, ConfigSource)> {
 fn config_fields(
     tcx: TyCtxt<'_>,
     keys: &KeyBuilder<'_, '_>,
+    models: &ActiveModels,
     ws_root: &Path,
 ) -> Vec<RawConfigField> {
     let mut fields = Vec::new();
-    for (adt_local, source) in derived_configs(tcx) {
+    for (adt_local, source) in derived_configs(tcx, models) {
         let adt_did = adt_local.to_def_id();
         if tcx.def_span(adt_did).from_expansion() {
             continue;
@@ -293,6 +290,7 @@ fn workspace_types(keys: &KeyBuilder<'_, '_>, ty: Ty<'_>) -> Vec<CanonicalKey> {
 struct Walker<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
+    models: &'a ActiveModels,
     ws_root: &'a Path,
     production: bool,
     typeck: Option<&'tcx TypeckResults<'tcx>>,
@@ -412,10 +410,16 @@ impl<'tcx> Walker<'_, 'tcx> {
                 continue;
             };
             let bound = bound.skip_binder();
-            let Some(direction) = bound_direction(self.tcx, bound.def_id()) else {
+            let Some(direction) = bound_direction(self.tcx, bound.def_id(), self.models) else {
                 continue;
             };
-            let config_crate = CONFIG_CRATES.contains(&self.tcx.crate_name(callee.krate).as_str());
+            let callee_krate = self.tcx.crate_name(callee.krate);
+            let config_crate = DEFAULT_CONFIG_CRATES.contains(&callee_krate.as_str())
+                || self
+                    .models
+                    .config
+                    .config_crates
+                    .contains(callee_krate.as_str());
             for owner in workspace_types(self.keys, bound.self_ty()) {
                 self.uses.insert(RawConfigUse {
                     owner,
@@ -432,7 +436,9 @@ impl<'tcx> Walker<'_, 'tcx> {
         for arg in typeck.pat_ty(param.pat).walk() {
             if let ty::GenericArgKind::Type(inner) = arg.kind()
                 && let ty::Adt(adt, args) = inner.kind()
-                && paths::lookup(self.tcx, adt.did(), &EXTRACTORS, |path| path).is_some()
+                && (paths::lookup(self.tcx, adt.did(), &DEFAULT_EXTRACTORS, |path| path).is_some()
+                    || paths::lookup_set(self.tcx, adt.did(), &self.models.config.extractors)
+                        .is_some())
             {
                 for loaded in args.types().flat_map(|ty| workspace_types(self.keys, ty)) {
                     self.uses.insert(RawConfigUse {

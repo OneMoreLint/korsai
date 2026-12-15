@@ -1,0 +1,16 @@
+[crate]
+name = "crossbeam-channel"
+version = ">=0.5, <1.0"
+
+[silent_error]
+channel_crates = ["crossbeam_channel"]
+
+[blocking]
+calls = [
+    "crossbeam_channel::Receiver::recv",
+    "crossbeam_channel::Receiver::recv_deadline",
+    "crossbeam_channel::Receiver::recv_timeout",
+    "crossbeam_channel::Sender::send",
+    "crossbeam_channel::Sender::send_deadline",
+    "crossbeam_channel::Sender::send_timeout",
+]

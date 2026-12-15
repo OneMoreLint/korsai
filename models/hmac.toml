@@ -1,0 +1,15 @@
+# HMAC (RFC 2104) accepts keys of any length; in hmac 0.11–0.12 `new_from_slice`
+# returns `Result<Self, InvalidLength>` solely to satisfy `crypto_common::KeyInit`
+# and always returns `Ok`. In 0.12, `hmac::Hmac<D>` is a type alias for
+# `digest::core_api::CoreWrapper<hmac::HmacCore<D>>`.
+[crate]
+name = "hmac"
+version = ">=0.11, <0.13"
+
+[panics]
+infallible = [
+    "digest::CoreWrapper<hmac::HmacCore>::new_from_slice",
+    "hmac::Hmac::new_from_slice",
+    "hmac::HmacCore::new_from_slice",
+    "hmac::SimpleHmac::new_from_slice",
+]

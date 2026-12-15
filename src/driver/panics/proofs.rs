@@ -31,9 +31,12 @@ use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{BytePos, Span, sym};
 
+use korsai::models::schema::ActiveModels;
+
 use super::places::{
-    CHECK_VIEWS, Place, Range, UNWRAP_VIEWS, callee, calls, immutable_let_init, length_of,
-    let_init, range, same_loop, seen, shared_use, unchanged_between, unchanged_in, viewed,
+    CHECK_VIEWS, Place, Range, UNWRAP_VIEWS, callee, calls, immutable_let_init, is_ok_or,
+    length_of, let_init, range, same_loop, seen, shared_use, unchanged_between, unchanged_in,
+    viewed,
 };
 use super::{
     Bound, ENDS, Found, ITERS, SOME_ONLY_IF_SOME, ascii_text_len, int_literal, is_some_call,
@@ -93,6 +96,7 @@ pub fn index_proven<'tcx>(
     typeck: &TypeckResults<'tcx>,
     receiver: &'tcx Expr<'tcx>,
     index: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     let Some(place) = seen(tcx, typeck, receiver) else {
         return false;
@@ -101,19 +105,19 @@ pub fn index_proven<'tcx>(
         typeck.expr_ty_adjusted(receiver).peel_refs().kind(),
         ty::Str
     );
-    if !text && !indexable(tcx, typeck.expr_ty_adjusted(receiver)) {
+    if !text && !indexable(tcx, typeck.expr_ty_adjusted(receiver), models) {
         return false;
     }
-    let Some(needs) = index_needs(tcx, typeck, index) else {
+    let Some(needs) = index_needs(tcx, typeck, index, models) else {
         return false;
     };
-    if !no_underflow(tcx, typeck, receiver, &place, index) {
+    if !no_underflow(tcx, typeck, receiver, &place, index, models) {
         return false;
     }
     if !text {
         return needs
             .into_iter()
-            .all(|need| at_most_len(tcx, typeck, receiver, &place, need));
+            .all(|need| at_most_len(tcx, typeck, receiver, &place, need, models));
     }
     // A range of a `str`: each cut is at most the length and falls between characters. An
     // inclusive range cuts after its end, which `cuts` does not give.
@@ -122,7 +126,7 @@ pub fn index_proven<'tcx>(
         Some(Range::From(_) | Range::To(_) | Range::Between(..))
     ) && cuts(index)
         .into_iter()
-        .all(|cut| str_cut_at(tcx, typeck, receiver, &place, cut))
+        .all(|cut| str_cut_at(tcx, typeck, receiver, &place, cut, models))
 }
 
 /// `cut` is at most the length of `receiver` (`str`) and falls on a character boundary.
@@ -131,11 +135,12 @@ pub fn str_cut_proven<'tcx>(
     typeck: &TypeckResults<'tcx>,
     receiver: &'tcx Expr<'tcx>,
     cut: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     let Some(place) = seen(tcx, typeck, receiver) else {
         return false;
     };
-    str_cut_at(tcx, typeck, receiver, &place, cut)
+    str_cut_at(tcx, typeck, receiver, &place, cut, models)
 }
 
 fn str_cut_at<'tcx>(
@@ -144,11 +149,12 @@ fn str_cut_at<'tcx>(
     receiver: &'tcx Expr<'tcx>,
     place: &Place,
     cut: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
-    searched_cut(tcx, typeck, receiver, place, cut)
-        || term_of(tcx, typeck, cut, 0)
-            .is_some_and(|at| at_most_len(tcx, typeck, receiver, place, at))
-            && between_characters(tcx, typeck, receiver, place, cut)
+    searched_cut(tcx, typeck, receiver, place, cut, models)
+        || term_of(tcx, typeck, cut, 0, models)
+            .is_some_and(|at| at_most_len(tcx, typeck, receiver, place, at, models))
+            && between_characters(tcx, typeck, receiver, place, cut, models)
 }
 
 /// `cut` is where `find` or `rfind` over the same `str` matched, or the length when it did
@@ -159,6 +165,7 @@ fn searched_cut<'tcx>(
     site: &'tcx Expr<'tcx>,
     place: &Place,
     cut: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     let (found, past) = match cut.kind {
         ExprKind::Binary(op, left, right) if op.node == BinOpKind::Add => {
@@ -169,7 +176,7 @@ fn searched_cut<'tcx>(
         }
         _ => (cut, 0),
     };
-    let Some(search) = search_of(tcx, typeck, found, 0) else {
+    let Some(search) = search_of(tcx, typeck, found, 0, models) else {
         return false;
     };
     let Found::Index(bound) = search.found else {
@@ -199,8 +206,9 @@ fn between_characters<'tcx>(
     site: &'tcx Expr<'tcx>,
     place: &Place,
     cut: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
-    let Some(at) = term_of(tcx, typeck, cut, 0) else {
+    let Some(at) = term_of(tcx, typeck, cut, 0, models) else {
         return false;
     };
     let edge = match &at.base {
@@ -208,7 +216,7 @@ fn between_characters<'tcx>(
         Base::Len(of) => of == place && at.offset == 0,
         Base::Var(_) => false,
     };
-    edge || facts_around(tcx, typeck, site)
+    edge || facts_around(tcx, typeck, site, models)
         .into_iter()
         .any(|(check, fact, in_closure)| {
             matches!(&fact, Fact::AsciiAt(byte, of) if of == place
@@ -230,14 +238,15 @@ pub fn argument_proven<'tcx>(
     receiver: &'tcx Expr<'tcx>,
     index: &'tcx Expr<'tcx>,
     needed: Bound,
+    models: &ActiveModels,
 ) -> bool {
     let Some(place) = seen(tcx, typeck, receiver) else {
         return false;
     };
-    if !indexable(tcx, typeck.expr_ty_adjusted(receiver)) {
+    if !indexable(tcx, typeck.expr_ty_adjusted(receiver), models) {
         return false;
     }
-    let Some(term) = term_of(tcx, typeck, index, 0) else {
+    let Some(term) = term_of(tcx, typeck, index, 0, models) else {
         return false;
     };
     at_most_len(
@@ -246,7 +255,8 @@ pub fn argument_proven<'tcx>(
         receiver,
         &place,
         term.plus(i128::from(needed == Bound::Below)),
-    ) && no_underflow(tcx, typeck, receiver, &place, index)
+        models,
+    ) && no_underflow(tcx, typeck, receiver, &place, index, models)
 }
 
 /// Each `place.len() - k` in `index` stays at or above zero: the length is at least `k`.
@@ -256,16 +266,22 @@ fn no_underflow<'tcx>(
     receiver: &'tcx Expr<'tcx>,
     place: &Place,
     index: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     cuts(index)
         .into_iter()
-        .all(|part| match term_of(tcx, typeck, part, 0) {
+        .all(|part| match term_of(tcx, typeck, part, 0, models) {
             Some(Term {
                 base: Base::Len(of),
                 offset,
-            }) if of == *place && offset < 0 => {
-                at_most_len(tcx, typeck, receiver, place, Term::constant(-offset))
-            }
+            }) if of == *place && offset < 0 => at_most_len(
+                tcx,
+                typeck,
+                receiver,
+                place,
+                Term::constant(-offset),
+                models,
+            ),
             _ => true,
         })
 }
@@ -276,16 +292,17 @@ pub fn unwrap_proven<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     receiver: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
-    if let Some((place, need)) = element_need(tcx, typeck, receiver)
-        && at_most_len(tcx, typeck, receiver, &place, need)
+    if let Some((place, need)) = element_need(tcx, typeck, receiver, models)
+        && at_most_len(tcx, typeck, receiver, &place, need, models)
     {
         return true;
     }
     let Some(place) = Place::of(viewed(tcx, typeck, receiver, UNWRAP_VIEWS)) else {
         return false;
     };
-    facts_around(tcx, typeck, receiver)
+    facts_around(tcx, typeck, receiver, models)
         .into_iter()
         .any(|(check, fact, in_closure)| {
             matches!(&fact, Fact::Holds(at) if *at == place)
@@ -322,8 +339,9 @@ fn element_need<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     option: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<(Place, Term)> {
-    if let Some(Fact::AtMostLen(need, place)) = element_of(tcx, typeck, option) {
+    if let Some(Fact::AtMostLen(need, place)) = element_of(tcx, typeck, option, models) {
         return Some((place, need));
     }
     let ExprKind::MethodCall(_, iter, _, _) = option.kind else {
@@ -383,13 +401,15 @@ fn frozen(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, place: &Place) -> bool {
         .is_some_and(|ty| !matches!(ty.kind(), ty::Ref(_, _, Mutability::Mut)))
 }
 
-/// A slice, an array, a `Vec` or a `VecDeque`, behind any references.
-fn indexable(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
+/// A slice, an array, a `Vec`, a `VecDeque`, or a modeled slice-like type, behind any references.
+fn indexable(tcx: TyCtxt<'_>, ty: Ty<'_>, models: &ActiveModels) -> bool {
     match ty.peel_refs().kind() {
         ty::Slice(_) | ty::Array(..) => true,
-        ty::Adt(adt, _) => tcx
-            .get_diagnostic_name(adt.did())
-            .is_some_and(|name| matches!(name.as_str(), "Vec" | "VecDeque")),
+        ty::Adt(adt, _) => {
+            tcx.get_diagnostic_name(adt.did())
+                .is_some_and(|name| matches!(name.as_str(), "Vec" | "VecDeque"))
+                || paths::lookup_set(tcx, adt.did(), &models.panics.slice_types).is_some()
+        }
         _ => false,
     }
 }
@@ -400,8 +420,9 @@ fn index_needs<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     index: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Vec<Term>> {
-    let term = |expr: &'tcx Expr<'tcx>| term_of(tcx, typeck, expr, 0);
+    let term = |expr: &'tcx Expr<'tcx>| term_of(tcx, typeck, expr, 0, models);
     if let ExprKind::Call(range, [start, end]) = index.kind
         && callee(typeck, range)
             .is_some_and(|def_id| tcx.is_lang_item(def_id, LangItem::RangeInclusiveNew))
@@ -516,6 +537,7 @@ fn term_of<'tcx>(
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
     hops: usize,
+    models: &ActiveModels,
 ) -> Option<Term> {
     if let Some(value) = int_literal(expr) {
         return Some(Term::constant(i128::try_from(value).ok()?));
@@ -523,29 +545,29 @@ fn term_of<'tcx>(
     match expr.kind {
         ExprKind::Binary(op, left, right) if op.node == BinOpKind::Add => {
             if let Some(value) = int_literal(right) {
-                Some(term_of(tcx, typeck, left, hops)?.plus(i128::try_from(value).ok()?))
+                Some(term_of(tcx, typeck, left, hops, models)?.plus(i128::try_from(value).ok()?))
             } else {
                 let value = int_literal(left)?;
-                Some(term_of(tcx, typeck, right, hops)?.plus(i128::try_from(value).ok()?))
+                Some(term_of(tcx, typeck, right, hops, models)?.plus(i128::try_from(value).ok()?))
             }
         }
         ExprKind::Binary(op, left, right) if op.node == BinOpKind::Sub => {
             let value = int_literal(right)?;
-            Some(term_of(tcx, typeck, left, hops)?.plus(-i128::try_from(value).ok()?))
+            Some(term_of(tcx, typeck, left, hops, models)?.plus(-i128::try_from(value).ok()?))
         }
-        ExprKind::DropTemps(inner) => term_of(tcx, typeck, inner, hops),
+        ExprKind::DropTemps(inner) => term_of(tcx, typeck, inner, hops, models),
         ExprKind::Cast(inner, _) if matches!(typeck.expr_ty(inner).kind(), ty::Uint(_)) => {
-            term_of(tcx, typeck, inner, hops)
+            term_of(tcx, typeck, inner, hops, models)
         }
         // At least `receiver - k`, and only above it where that would be below zero.
         ExprKind::MethodCall(segment, receiver, [amount], _)
             if segment.ident.as_str() == "saturating_sub" =>
         {
             let value = int_literal(amount)?;
-            Some(term_of(tcx, typeck, receiver, hops)?.plus(-i128::try_from(value).ok()?))
+            Some(term_of(tcx, typeck, receiver, hops, models)?.plus(-i128::try_from(value).ok()?))
         }
         ExprKind::MethodCall(..) => Some(Term {
-            base: Base::Len(length_of(tcx, typeck, expr)?),
+            base: Base::Len(length_of(tcx, typeck, expr, models)?),
             offset: 0,
         }),
         ExprKind::Path(QPath::Resolved(None, path)) => {
@@ -554,7 +576,7 @@ fn term_of<'tcx>(
             };
             if hops < 2
                 && let Some(init) = immutable_let_init(tcx, local)
-                && let Some(term) = term_of(tcx, typeck, init, hops + 1)
+                && let Some(term) = term_of(tcx, typeck, init, hops + 1, models)
             {
                 return Some(term);
             }
@@ -579,9 +601,10 @@ pub fn length_at_least<'tcx>(
     site: &'tcx Expr<'tcx>,
     place: &Place,
     least: u128,
+    models: &ActiveModels,
 ) -> bool {
     i128::try_from(least)
-        .is_ok_and(|least| at_most_len(tcx, typeck, site, place, Term::constant(least)))
+        .is_ok_and(|least| at_most_len(tcx, typeck, site, place, Term::constant(least), models))
 }
 
 fn at_most_len<'tcx>(
@@ -590,6 +613,7 @@ fn at_most_len<'tcx>(
     site: &'tcx Expr<'tcx>,
     place: &Place,
     need: Term,
+    models: &ActiveModels,
 ) -> bool {
     // `v.len() - k` stays in bounds once the length is at least `k`.
     let need = match &need.base {
@@ -606,23 +630,30 @@ fn at_most_len<'tcx>(
     }
     if let Base::Var(index) = &need.base
         && index.fields.is_empty()
-        && loop_proves(tcx, typeck, index.local, place, &need)
+        && loop_proves(tcx, typeck, index.local, place, &need, models)
     {
         return true;
     }
     if need.base == Base::Zero
         && (known_len(tcx, typeck, place).is_some_and(|len| need.offset <= len)
-            || known_min_len(tcx, typeck, place).is_some_and(|len| need.offset <= len))
+            || known_min_len(tcx, typeck, place, models).is_some_and(|len| need.offset <= len))
     {
         return true;
     }
-    if let Some(source) = length_source(tcx, typeck, place, site)
+    if let Some(source) = length_source(tcx, typeck, place, site, models)
         && let Base::Len(of) = &source.base
-        && at_most_len(tcx, typeck, site, of, need.clone().plus(-source.offset))
+        && at_most_len(
+            tcx,
+            typeck,
+            site,
+            of,
+            need.clone().plus(-source.offset),
+            models,
+        )
     {
         return true;
     }
-    facts_around(tcx, typeck, site)
+    facts_around(tcx, typeck, site, models)
         .into_iter()
         .any(|(check, fact, in_closure)| {
             matches!(&fact, Fact::AtMostLen(term, of) if of == place && term.covers(&need))
@@ -643,6 +674,7 @@ fn length_source<'tcx>(
     typeck: &TypeckResults<'tcx>,
     place: &Place,
     site: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Term> {
     if !place.fields.is_empty() {
         return None;
@@ -659,11 +691,11 @@ fn length_source<'tcx>(
                 &["alloc::vec::from_elem", "alloc::vec::from_elem_global"],
                 |path| path,
             )?;
-            term_of(tcx, typeck, count, 0)?
+            term_of(tcx, typeck, count, 0, models)?
         }
         ExprKind::MethodCall(_, iter, [], _)
             if calls(tcx, typeck, init, &["core::iter::Iterator::collect"])
-                && indexable(tcx, typeck.expr_ty(init)) =>
+                && indexable(tcx, typeck.expr_ty(init), models) =>
         {
             Term {
                 base: Base::Len(counted(tcx, typeck, iter)?),
@@ -761,6 +793,7 @@ fn known_min_len<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     place: &Place,
+    models: &ActiveModels,
 ) -> Option<i128> {
     if !place.fields.is_empty() {
         return None;
@@ -785,21 +818,22 @@ fn known_min_len<'tcx>(
         }
         pattern_init(tcx, outer.hir_id)?
     };
-    non_empty_subslice(tcx, typeck, init).then_some(1)
+    non_empty_subslice(tcx, typeck, init, models).then_some(1)
 }
 
 fn non_empty_subslice<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     match expr.kind {
-        ExprKind::DropTemps(inner) => non_empty_subslice(tcx, typeck, inner),
+        ExprKind::DropTemps(inner) => non_empty_subslice(tcx, typeck, inner, models),
         ExprKind::Block(block, _) => block
             .expr
-            .is_some_and(|tail| non_empty_subslice(tcx, typeck, tail)),
+            .is_some_and(|tail| non_empty_subslice(tcx, typeck, tail, models)),
         ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
-            matches!(scrutinee.kind, ExprKind::Call(_, [inner]) if non_empty_subslice(tcx, typeck, inner))
+            matches!(scrutinee.kind, ExprKind::Call(_, [inner]) if non_empty_subslice(tcx, typeck, inner, models))
         }
         ExprKind::MethodCall(_, receiver, args, _) => {
             if let [index] = args
@@ -823,22 +857,22 @@ fn non_empty_subslice<'tcx>(
             ] = args
                 && calls(tcx, typeck, expr, &["core::option::Option::and_then"])
             {
-                return non_empty_subslice(tcx, typeck, tcx.hir_body(closure.body).value);
+                return non_empty_subslice(tcx, typeck, tcx.hir_body(closure.body).value, models);
             }
-            if calls(
-                tcx,
-                typeck,
-                expr,
-                &[
-                    "core::option::Option::ok_or",
-                    "core::option::Option::ok_or_else",
-                    "anyhow::Context::context",
-                    "anyhow::Context::with_context",
-                    "core::option::Option::filter",
-                    "core::option::Option::inspect",
-                ],
-            ) {
-                return non_empty_subslice(tcx, typeck, receiver);
+            if typeck
+                .type_dependent_def_id(expr.hir_id)
+                .is_some_and(|def_id| is_ok_or(tcx, def_id, models))
+                || calls(
+                    tcx,
+                    typeck,
+                    expr,
+                    &[
+                        "core::option::Option::filter",
+                        "core::option::Option::inspect",
+                    ],
+                )
+            {
+                return non_empty_subslice(tcx, typeck, receiver, models);
             }
             false
         }
@@ -852,6 +886,7 @@ fn facts_around<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     site: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Vec<(&'tcx Expr<'tcx>, Fact, bool)> {
     let mut facts = Vec::new();
     // Conditions known to hold (`true`) or to fail (`false`) where the site runs.
@@ -892,7 +927,7 @@ fn facts_around<'tcx>(
                     ..
                 }) = tcx.parent_hir_node(id)
                 {
-                    for fact in arm_facts(tcx, typeck, scrutinee, arm.pat) {
+                    for fact in arm_facts(tcx, typeck, scrutinee, arm.pat, models) {
                         facts.push((*scrutinee, fact, in_closure));
                     }
                 }
@@ -913,6 +948,7 @@ fn facts_around<'tcx>(
                         in_closure,
                         &mut facts,
                         &mut conditions,
+                        models,
                     );
                 }
             }
@@ -926,7 +962,7 @@ fn facts_around<'tcx>(
         } else {
             ConditionSense::Fails
         };
-        checks(tcx, typeck, condition, sense, 0, &mut shown);
+        checks(tcx, typeck, condition, sense, 0, &mut shown, models);
         facts.extend(
             shown
                 .into_iter()
@@ -943,12 +979,13 @@ fn collect_stmt_facts<'tcx>(
     in_closure: bool,
     facts: &mut Vec<(&'tcx Expr<'tcx>, Fact, bool)>,
     conditions: &mut Vec<(&'tcx Expr<'tcx>, bool, bool)>,
+    models: &ActiveModels,
 ) {
     if let StmtKind::Let(local) = statement.kind
         && let Some(init) = local.init
         && local.els.is_some()
     {
-        for fact in arm_facts(tcx, typeck, init, local.pat) {
+        for fact in arm_facts(tcx, typeck, init, local.pat, models) {
             facts.push((init, fact, in_closure));
         }
     }
@@ -981,6 +1018,7 @@ fn collect_stmt_facts<'tcx>(
                     ConditionSense::Fails,
                     0,
                     &mut negated_facts,
+                    models,
                 );
                 if negated_facts.iter().any(|(_, fact)| {
                     matches!(
@@ -1004,7 +1042,7 @@ fn collect_stmt_facts<'tcx>(
                     .iter()
                     .all(|arm| ascii_pattern(arm.pat) || leaves(typeck, arm.body)) =>
         {
-            for fact in byte_read(tcx, typeck, scrutinee) {
+            for fact in byte_read(tcx, typeck, scrutinee, models) {
                 facts.push((scrutinee, fact, in_closure));
             }
         }
@@ -1020,15 +1058,18 @@ fn arm_facts<'tcx>(
     typeck: &TypeckResults<'tcx>,
     scrutinee: &'tcx Expr<'tcx>,
     pat: &Pat<'_>,
+    models: &ActiveModels,
 ) -> Vec<Fact> {
-    if let Some(place) = length_of(tcx, typeck, scrutinee) {
+    if let Some(place) = length_of(tcx, typeck, scrutinee, models) {
         return least_matched(pat)
             .map(|least| Fact::AtMostLen(Term::constant(least), place))
             .into_iter()
             .collect();
     }
     if is_variant_pattern(tcx, typeck, pat, LangItem::OptionSome) {
-        return some_of(tcx, typeck, scrutinee).into_iter().collect();
+        return some_of(tcx, typeck, scrutinee, models)
+            .into_iter()
+            .collect();
     }
     if is_variant_pattern(tcx, typeck, pat, LangItem::ResultOk) {
         return Place::of(viewed(tcx, typeck, scrutinee, CHECK_VIEWS))
@@ -1037,7 +1078,7 @@ fn arm_facts<'tcx>(
             .collect();
     }
     if ascii_pattern(pat) {
-        return byte_read(tcx, typeck, scrutinee);
+        return byte_read(tcx, typeck, scrutinee, models);
     }
     Vec::new()
 }
@@ -1070,6 +1111,7 @@ fn byte_read<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     read: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Vec<Fact> {
     let read = match read.kind {
         ExprKind::Path(QPath::Resolved(None, path)) => match path.res {
@@ -1084,7 +1126,10 @@ fn byte_read<'tcx>(
     if !matches!(typeck.expr_ty(read).kind(), ty::Uint(ty::UintTy::U8)) {
         return Vec::new();
     }
-    let (Some(place), Some(at)) = (seen(tcx, typeck, base), term_of(tcx, typeck, index, 0)) else {
+    let (Some(place), Some(at)) = (
+        seen(tcx, typeck, base),
+        term_of(tcx, typeck, index, 0, models),
+    ) else {
         return Vec::new();
     };
     vec![
@@ -1194,18 +1239,19 @@ fn checks<'tcx>(
     sense: ConditionSense,
     hops: usize,
     facts: &mut Vec<(&'tcx Expr<'tcx>, Fact)>,
+    models: &ActiveModels,
 ) {
     let holds = sense == ConditionSense::Holds;
     match condition.kind {
-        ExprKind::DropTemps(inner) => checks(tcx, typeck, inner, sense, hops, facts),
+        ExprKind::DropTemps(inner) => checks(tcx, typeck, inner, sense, hops, facts, models),
         ExprKind::Unary(UnOp::Not, inner) => {
-            checks(tcx, typeck, inner, sense.flipped(), hops, facts);
+            checks(tcx, typeck, inner, sense.flipped(), hops, facts, models);
         }
         ExprKind::Binary(op, left, right)
             if op.node == (if holds { BinOpKind::And } else { BinOpKind::Or }) =>
         {
-            checks(tcx, typeck, left, sense, hops, facts);
-            checks(tcx, typeck, right, sense, hops, facts);
+            checks(tcx, typeck, left, sense, hops, facts, models);
+            checks(tcx, typeck, right, sense, hops, facts, models);
         }
         ExprKind::Binary(op, left, right) => {
             let op = if holds {
@@ -1214,13 +1260,13 @@ fn checks<'tcx>(
                 negated(op.node)
             };
             if let Some(op) = op {
-                for fact in compared(tcx, typeck, op, left, right) {
+                for fact in compared(tcx, typeck, op, left, right, models) {
                     facts.push((condition, fact));
                 }
             }
         }
         ExprKind::MethodCall(_, receiver, args, _) => {
-            if let Some(fact) = asked(tcx, typeck, condition, receiver, holds) {
+            if let Some(fact) = asked(tcx, typeck, condition, receiver, holds, models) {
                 facts.push((condition, fact));
             }
             if holds {
@@ -1238,13 +1284,13 @@ fn checks<'tcx>(
                         || matches!(arm.body.kind, ExprKind::Lit(lit) if lit.node == LitKind::Bool(false))
                 }) =>
         {
-            for fact in byte_read(tcx, typeck, scrutinee) {
+            for fact in byte_read(tcx, typeck, scrutinee, models) {
                 facts.push((scrutinee, fact));
             }
         }
         ExprKind::Let(let_expr)
             if holds && is_variant_pattern(tcx, typeck, let_expr.pat, LangItem::OptionSome) => {
-            if let Some(fact) = some_of(tcx, typeck, let_expr.init) {
+            if let Some(fact) = some_of(tcx, typeck, let_expr.init, models) {
                 facts.push((condition, fact));
             }
         }
@@ -1252,7 +1298,7 @@ fn checks<'tcx>(
             if let Res::Local(local) = path.res
                 && let Some(init) = immutable_let_init(tcx, local)
             {
-                checks(tcx, typeck, init, sense, hops + 1, facts);
+                checks(tcx, typeck, init, sense, hops + 1, facts, models);
             }
         }
         _ => {}
@@ -1266,10 +1312,11 @@ fn compared<'tcx>(
     op: BinOpKind,
     left: &'tcx Expr<'tcx>,
     right: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Vec<Fact> {
     if op == BinOpKind::Eq
-        && let Some(fact) = element_check(tcx, typeck, left, right)
-            .or_else(|| element_check(tcx, typeck, right, left))
+        && let Some(fact) = element_check(tcx, typeck, left, right, models)
+            .or_else(|| element_check(tcx, typeck, right, left, models))
     {
         return vec![fact];
     }
@@ -1277,9 +1324,9 @@ fn compared<'tcx>(
         let literal =
             |expr: &Expr<'_>| matches!(expr.kind, ExprKind::Lit(lit) if ascii_literal(&lit.node));
         let read = if literal(right) {
-            byte_read(tcx, typeck, left)
+            byte_read(tcx, typeck, left, models)
         } else if literal(left) {
-            byte_read(tcx, typeck, right)
+            byte_read(tcx, typeck, right, models)
         } else {
             Vec::new()
         };
@@ -1288,8 +1335,8 @@ fn compared<'tcx>(
         }
     }
     let (Some(left), Some(right)) = (
-        term_of(tcx, typeck, left, 0),
-        term_of(tcx, typeck, right, 0),
+        term_of(tcx, typeck, left, 0, models),
+        term_of(tcx, typeck, right, 0, models),
     ) else {
         return Vec::new();
     };
@@ -1328,6 +1375,7 @@ fn asked<'tcx>(
     call: &Expr<'_>,
     receiver: &'tcx Expr<'tcx>,
     holds: bool,
+    models: &ActiveModels,
 ) -> Option<Fact> {
     let is = |paths: &[&str]| calls(tcx, typeck, call, paths);
     if holds
@@ -1341,7 +1389,7 @@ fn asked<'tcx>(
                 "core::option::Option::is_none_or",
             ])
     {
-        some_of(tcx, typeck, receiver)
+        some_of(tcx, typeck, receiver, models)
     } else if holds
         && is(&[
             "core::result::Result::is_ok",
@@ -1407,8 +1455,9 @@ fn some_of<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     option: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Fact> {
-    element_of(tcx, typeck, option).or_else(|| {
+    element_of(tcx, typeck, option, models).or_else(|| {
         Some(Fact::Holds(Place::of(viewed(
             tcx,
             typeck,
@@ -1437,9 +1486,10 @@ fn element_check<'tcx>(
     typeck: &TypeckResults<'tcx>,
     element: &'tcx Expr<'tcx>,
     some: &Expr<'_>,
+    models: &ActiveModels,
 ) -> Option<Fact> {
     is_some_call(tcx, typeck, some).then_some(())?;
-    element_of(tcx, typeck, element)
+    element_of(tcx, typeck, element, models)
 }
 
 /// `v.first()`, `v.last()` or `v.get(i)`, also through `map`, `filter` and the like: when it
@@ -1448,6 +1498,7 @@ fn element_of<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     mut expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Fact> {
     while let ExprKind::MethodCall(_, receiver, _, _) = expr.kind
         && calls(tcx, typeck, expr, SOME_ONLY_IF_SOME)
@@ -1469,7 +1520,10 @@ fn element_of<'tcx>(
             &["core::slice::get", "alloc::collections::VecDeque::get"],
         )
     {
-        return Some(Fact::AtMostLen(term_of(tcx, typeck, at, 0)?.plus(1), place));
+        return Some(Fact::AtMostLen(
+            term_of(tcx, typeck, at, 0, models)?.plus(1),
+            place,
+        ));
     }
     None
 }
@@ -1482,6 +1536,7 @@ fn loop_proves<'tcx>(
     local: HirId,
     place: &Place,
     need: &Term,
+    models: &ActiveModels,
 ) -> bool {
     let Some(ForLoop {
         iterable,
@@ -1500,7 +1555,7 @@ fn loop_proves<'tcx>(
             .filter(|of| of == place)
             .map(|_| index.plus(1))
     } else {
-        range_end(tcx, typeck, iterable, place).map(|end| index.plus(end))
+        range_end(tcx, typeck, iterable, place, models).map(|end| index.plus(end))
     };
     bound.is_some_and(|bound| bound.covers(need))
         && unchanged_in(tcx, typeck, place, (iterable.span.hi(), looped.span.hi()))
@@ -1581,6 +1636,7 @@ fn range_end<'tcx>(
     typeck: &TypeckResults<'tcx>,
     mut iterable: &'tcx Expr<'tcx>,
     place: &Place,
+    models: &ActiveModels,
 ) -> Option<i128> {
     while let ExprKind::MethodCall(segment, receiver, _, _) = iterable.kind
         && matches!(segment.ident.as_str(), "rev" | "step_by")
@@ -1606,7 +1662,7 @@ fn range_end<'tcx>(
         }
         _ => return None,
     };
-    let end = term_of(tcx, typeck, end, 0)?;
+    let end = term_of(tcx, typeck, end, 0, models)?;
     let Base::Len(of) = &end.base else {
         return None;
     };

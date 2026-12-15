@@ -1,0 +1,11 @@
+[crate]
+name = "quanta"
+version = ">=0.11, <1.0"
+
+[time_in_test]
+clocks = ["quanta::Instant"]
+now = [
+    "quanta::Clock::now",
+    "quanta::Instant::now",
+]
+fake = ["quanta::Mock::increment"]

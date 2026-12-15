@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Declarative, versioned **Crate Models** (`models/*.toml` built-in packs embedded at compile time via `include_str!` + user overrides via `models = [...]`, `disable_models = [...]`, and inline `[models]` tables in `korsai.toml` / `[workspace.metadata.korsai]` / `[package.metadata.korsai]`). Built-in packs auto-activate from `cargo metadata` using a zero-dependency Cargo-compatible semver matcher, support sound matching of trait methods on concrete `Self` ADTs (including type aliases such as `hmac::Hmac<D>` -> `digest::CoreWrapper<hmac::HmacCore>` while still flagging fallible `KeyInit` implementors like `aes_gcm::Aes256Gcm` and generics), migrate third-party crate hardcodes out of core driver logic, and ship 41 ecosystem packs (`tokio`, `async-std`, `smol`, `futures`, `crossbeam`, `flume`, `parking-lot`, `once-cell`, `rayon`, `reqwest`, `hyper`, `axum`, `actix`, `tonic`, `ureq`, `tungstenite`, `rustls`, `url`, `sqlx`, `tokio-postgres`, `rusqlite`, `diesel`, `redis`, `chrono`, `time`, `jiff`, `quanta`, `serde-json`, `serde-yaml`, `toml`, `csv`, `bytes`, `bstr`, `smallvec`, `alloy`, `hmac`, `anyhow`, `eyre`, `tracing`, `log`, `clap`). Resolved active models are written deterministically to `target/korsai/models.json` and hashed into `KORSAI_MODELS_HASH` for automatic cache invalidation. The facts format changed (`WIRE_VERSION` 42).
+
 ## [0.8.3] - 2026-12-15
 
 ### Fixed

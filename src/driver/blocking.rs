@@ -2,11 +2,13 @@ use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{self as hir, Expr, ExprKind};
 use rustc_middle::hir::nested_filter;
-use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
+use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt, TypeckResults};
+
+use korsai::models::schema::ActiveModels;
 
 use super::paths;
 
-const BLOCKING_TABLE: &[&str] = &[
+const STD_BLOCKING_TABLE: &[&str] = &[
     "std::thread::sleep",
     "std::thread::sleep_ms",
     "std::thread::park",
@@ -59,43 +61,9 @@ const BLOCKING_TABLE: &[&str] = &[
     "std::sync::Condvar::wait_timeout",
     "std::sync::Condvar::wait_timeout_ms",
     "std::sync::Condvar::wait_timeout_while",
-    "futures_executor::block_on",
-    "tokio::runtime::Runtime::block_on",
-    "tokio::runtime::Handle::block_on",
-    "reqwest::blocking::get",
-    "reqwest::blocking::Client::execute",
-    "reqwest::blocking::RequestBuilder::send",
-    "ureq::run",
-    "ureq::Agent::run",
-    "ureq::RequestBuilder::call",
-    "ureq::RequestBuilder::send",
-    "ureq::RequestBuilder::send_empty",
-    "ureq::RequestBuilder::send_form",
-    "ureq::RequestBuilder::send_json",
-    "ureq::Request::call",
-    "ureq::Request::send",
-    "ureq::Request::send_bytes",
-    "ureq::Request::send_form",
-    "ureq::Request::send_json",
-    "ureq::Request::send_string",
-    "rusqlite::Connection::open",
-    "rusqlite::Connection::execute",
-    "rusqlite::Connection::query_row",
-    "rusqlite::Connection::prepare",
 ];
 
-const OFFLOAD_TABLE: &[&str] = &[
-    "tokio::task::spawn_blocking",
-    "tokio::task::block_in_place",
-    "tokio::runtime::Handle::spawn_blocking",
-    "async_std::task::spawn_blocking",
-    "actix_web::web::block",
-    // `smol::unblock` re-exports `blocking::unblock`.
-    "blocking::unblock",
-    "std::thread::spawn",
-    "std::thread::Builder::spawn",
-    "rayon::spawn",
-];
+const STD_OFFLOAD_TABLE: &[&str] = &["std::thread::spawn", "std::thread::Builder::spawn"];
 
 const IO_POOL_SPAWN_TABLE: &[&str] = &[
     "bevy_tasks::TaskPool::spawn",
@@ -108,8 +76,18 @@ const FILE_IO_TRAITS: [&str; 4] = ["Read", "Write", "BufRead", "Seek"];
 /// Buffering wrappers that still block on their inner `File`.
 const FILE_WRAPPERS: [&str; 3] = ["BufReader", "BufWriter", "LineWriter"];
 
-pub fn blocking_call(tcx: TyCtxt<'_>, def_id: DefId) -> Option<&'static str> {
-    paths::lookup(tcx, def_id, BLOCKING_TABLE, |path| path).copied()
+pub fn blocking_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: Option<&TypeckResults<'tcx>>,
+    def_id: DefId,
+    call: &Expr<'_>,
+    models: &ActiveModels,
+) -> Option<String> {
+    if let Some(&hit) = paths::lookup(tcx, def_id, STD_BLOCKING_TABLE, |path| path) {
+        return Some(hit.to_owned());
+    }
+    paths::lookup_call(tcx, typeck, def_id, call, &models.blocking.calls)
+        .map(|pat| paths::display_matched_call(tcx, def_id, pat))
 }
 
 /// A `std::io::{Read, Write, BufRead, Seek}` method called on a `std::fs::File`
@@ -164,8 +142,9 @@ fn is_std_family(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     crate::errors::STD.contains(&tcx.crate_name(def_id.krate).as_str())
 }
 
-pub fn is_blocking_offload(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-    paths::lookup(tcx, def_id, OFFLOAD_TABLE, |path| path).is_some()
+pub fn is_blocking_offload(tcx: TyCtxt<'_>, def_id: DefId, models: &ActiveModels) -> bool {
+    paths::lookup(tcx, def_id, STD_OFFLOAD_TABLE, |path| path).is_some()
+        || paths::lookup_set(tcx, def_id, &models.blocking.offload).is_some()
 }
 
 /// `IoTaskPool::get().spawn(..)`: the pool exists to run blocking I/O, so its tasks may block.

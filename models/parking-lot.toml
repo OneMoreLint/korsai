@@ -1,0 +1,21 @@
+[[crates]]
+name = "parking_lot"
+version = ">=0.11, <1.0"
+
+[crates.blocking]
+calls = [
+    "parking_lot::Condvar::wait",
+    "parking_lot::Condvar::wait_for",
+    "parking_lot::Condvar::wait_until",
+]
+
+[[crates]]
+name = "lock_api"
+version = ">=0.4, <0.5"
+
+[crates.passthrough]
+locks = [
+    "lock_api::Mutex::lock",
+    "lock_api::RwLock::read",
+    "lock_api::RwLock::write",
+]

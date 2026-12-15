@@ -192,6 +192,42 @@ count_test_impls = false
 
 Command-line flags win: `--only` replaces every other selection, `--profile` replaces the settings' `profile`/`only`, and `--ignore` adds to `ignore`. The settings' `ignore` and `rules` tables apply on top of a `--profile`.
 
+#### Crate models
+
+`korsai` embeds built-in declarative TOML models (`models/*.toml`) for major Rust ecosystem crates (`tokio`, `async-std`, `smol`, `futures`, `reqwest`, `hyper`, `axum`, `actix`, `tonic`, `sqlx`, `rusqlite`, `diesel`, `redis`, `chrono`, `time`, `jiff`, `quanta`, `hmac`, `rustls`, `bytes`, `bstr`, `smallvec`, `serde_json`, `alloy`, `anyhow`, `eyre`, `tracing`, `log`, `clap`, and more). They activate automatically when the crate and matching semver range are resolved in `Cargo.lock`.
+
+You can disable built-in presets, load extra model files, or declare project-local rules inline in `korsai.toml` or `[workspace.metadata.korsai]`:
+
+```toml
+# Opt out of specific built-in crate presets (crate or pack name).
+disable_models = ["hmac"]
+
+# Load additional TOML model files (paths relative to the workspace root).
+models = ["tools/korsai-models.toml"]
+
+# Or declare project-local rules inline (use `[models] files = [...]` to combine with files).
+[models.panics]
+infallible = ["my_crate::always_ok"]
+len_methods = ["my_crate::Buf::len"]
+slice_types = ["my_crate::Buf"]
+
+[models.silent_error]
+normal_err = ["my_crate::close"]
+normal_err_types = ["my_crate::AlreadyClosed"]
+optional_api = ["my_crate::try_lookup"]
+
+[models.time_in_test]
+clocks = ["my_crate::Clock"]
+sleep = ["my_crate::sleep_ms"]
+now = ["my_crate::Clock::now"]
+real_io = ["my_crate::HttpClient::send"]
+
+[models.blocking]
+calls = ["my_crate::sync_rpc"]
+```
+
+Editing `korsai.toml`, custom model files, or resolved dependency versions automatically invalidates cached facts.
+
 ### 4. Suppress a finding, with a reason
 
 When the `legit if:` line of a finding applies, keep the code and say why in a comment:

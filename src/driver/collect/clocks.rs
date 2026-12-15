@@ -15,7 +15,7 @@ use crate::walk::{Call, Collector, Cx, FnOwner, Function};
 /// A call that keeps or reads time in a test unit, before whole-program analysis resolves
 /// paused clocks and skipped tests across the workspace call graph.
 struct Timed {
-    call: &'static str,
+    call: String,
     clock: Clock,
     site: Site,
     module: Vec<String>,
@@ -123,27 +123,25 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             && let Res::Local(binding) = path.res
             && self.measured_locals.contains(&binding)
             && clock::in_assertion(cx.tcx, expr.hir_id)
-            && !cx
-                .scope
-                .typeck_of(expr.hir_id)
-                .is_some_and(|typeck| clock::in_bounded_poll_loop(cx.tcx, typeck, expr.hir_id))
+            && !cx.scope.typeck_of(expr.hir_id).is_some_and(|typeck| {
+                clock::in_bounded_poll_loop(cx.tcx, typeck, expr.hir_id, cx.models)
+            })
         {
             self.measured.insert(cx.scope.holder());
         }
     }
 
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
-        if cx.keys.is_workspace_def(call.def_id) {
-            return;
-        }
-        if let Some(io) = clock::real_io_call(cx.tcx, call.def_id) {
+        let typeck = cx.scope.typeck_of(call.expr.hir_id);
+        if let Some(io) = clock::real_io_call(cx.tcx, typeck, call.def_id, call.expr, cx.models) {
             if let Some(holder) = cx.scope.holder() {
                 self.record_context(holder, ClockContextKind::RealIo, io);
             }
-        } else if let Some(wall) = clock::wall_clock_call(cx.tcx, call.def_id)
+        } else if let Some(wall) =
+            clock::wall_clock_call(cx.tcx, typeck, call.def_id, call.expr, cx.models)
             && let Some(holder) = cx.scope.holder()
         {
-            self.record_context(holder, ClockContextKind::WallClock, wall.to_owned());
+            self.record_context(holder, ClockContextKind::WallClock, wall);
         }
         if !self.test_unit {
             return;
@@ -157,12 +155,10 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             }
             return;
         }
-        if clock::is_measurement(cx.tcx, call.def_id, call.args) {
-            if cx
-                .scope
-                .typeck_of(call.expr.hir_id)
-                .is_some_and(|typeck| clock::in_bounded_poll_loop(cx.tcx, typeck, call.expr.hir_id))
-            {
+        if clock::is_measurement(cx.tcx, call.def_id, call.args, cx.models) {
+            if typeck.is_some_and(|typeck| {
+                clock::in_bounded_poll_loop(cx.tcx, typeck, call.expr.hir_id, cx.models)
+            }) {
                 return;
             }
             if clock::in_assertion(cx.tcx, call.expr.hir_id) {
@@ -172,7 +168,9 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             }
             return;
         }
-        let Some((name, clock)) = clock::keeping_time(cx.tcx, call.def_id) else {
+        let Some((name, clock)) =
+            clock::keeping_time(cx.tcx, typeck, call.def_id, call.expr, cx.models)
+        else {
             return;
         };
         if clock == Clock::Fake {
@@ -188,10 +186,9 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             return;
         }
         if clock == Clock::Sleep
-            && cx
-                .scope
-                .typeck_of(call.expr.hir_id)
-                .is_some_and(|typeck| clock::in_bounded_poll_loop(cx.tcx, typeck, call.expr.hir_id))
+            && typeck.is_some_and(|typeck| {
+                clock::in_bounded_poll_loop(cx.tcx, typeck, call.expr.hir_id, cx.models)
+            })
         {
             return;
         }
@@ -249,8 +246,9 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
                     end: timed.site.end,
                     module: timed.module,
                     holder: timed.holder,
-                    call: timed.call.to_owned(),
+                    call: timed.call,
                     in_test: timed.in_test,
+                    is_now: timed.clock == Clock::Now,
                 });
             }
         }

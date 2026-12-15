@@ -11,6 +11,8 @@ use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{BytePos, Span, Symbol, sym};
 
+use korsai::models::schema::ActiveModels;
+
 use crate::paths;
 
 /// The initializer of an immutable local that a `let` statement binds by name.
@@ -94,14 +96,25 @@ pub fn viewed<'tcx>(
     expr
 }
 
-const LENS: &[&str] = &[
+/// Standard-library methods that turn an `Option` into a `Result` with the same value.
+const STD_OK_OR: &[&str] = &[
+    "core::option::Option::ok_or",
+    "core::option::Option::ok_or_else",
+];
+
+/// Whether `def_id` is `Option::ok_or`, `Option::ok_or_else`, or a modeled context method
+/// (`anyhow::Context::context`, `eyre::WrapErr::wrap_err`, ...).
+pub fn is_ok_or(tcx: TyCtxt<'_>, def_id: DefId, models: &ActiveModels) -> bool {
+    paths::lookup(tcx, def_id, STD_OK_OR, |path| path).is_some()
+        || paths::lookup_set(tcx, def_id, &models.panics.context_methods).is_some()
+}
+
+const STD_LENS: &[&str] = &[
     "core::slice::len",
     "core::str::len",
     "alloc::string::String::len",
     "alloc::vec::Vec::len",
     "alloc::collections::VecDeque::len",
-    "bytes::Bytes::len",
-    "alloy_primitives::Bytes::len",
 ];
 
 /// The methods of a `VecDeque` that borrow it mutably and keep the number of its elements.
@@ -163,12 +176,17 @@ pub fn length_of<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Place> {
     let ExprKind::MethodCall(_, receiver, [], _) = expr.kind else {
         return None;
     };
     let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
-    paths::lookup(tcx, def_id, LENS, |path| path)?;
+    if paths::lookup(tcx, def_id, STD_LENS, |path| path).is_none()
+        && paths::lookup_call(tcx, Some(typeck), def_id, expr, &models.panics.len_methods).is_none()
+    {
+        return None;
+    }
     seen(tcx, typeck, receiver)
 }
 

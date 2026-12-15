@@ -1,0 +1,16 @@
+[crate]
+name = "flume"
+version = ">=0.10, <1.0"
+
+[silent_error]
+channel_crates = ["flume"]
+
+[blocking]
+calls = [
+    "flume::Receiver::recv",
+    "flume::Receiver::recv_deadline",
+    "flume::Receiver::recv_timeout",
+    "flume::Sender::send",
+    "flume::Sender::send_deadline",
+    "flume::Sender::send_timeout",
+]

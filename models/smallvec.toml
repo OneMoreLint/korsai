@@ -1,0 +1,7 @@
+[crate]
+name = "smallvec"
+version = ">=1.0, <2.0"
+
+[panics]
+len_methods = ["smallvec::SmallVec::len"]
+slice_types = ["smallvec::SmallVec"]

@@ -1,0 +1,26 @@
+[crate]
+name = "diesel"
+version = ">=2.0, <3.0"
+
+[time_in_test]
+real_io = [
+    "diesel::Connection::establish",
+    "diesel::RunQueryDsl::execute",
+    "diesel::RunQueryDsl::first",
+    "diesel::RunQueryDsl::get_result",
+    "diesel::RunQueryDsl::get_results",
+    "diesel::RunQueryDsl::load",
+]
+
+[silent_error]
+known_error_types = ["diesel::result::Error"]
+
+[blocking]
+calls = [
+    "diesel::Connection::establish",
+    "diesel::RunQueryDsl::execute",
+    "diesel::RunQueryDsl::first",
+    "diesel::RunQueryDsl::get_result",
+    "diesel::RunQueryDsl::get_results",
+    "diesel::RunQueryDsl::load",
+]

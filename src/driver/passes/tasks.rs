@@ -12,6 +12,7 @@ use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::RawDetachedTask;
 
 use crate::errors;
@@ -19,18 +20,21 @@ use crate::files::{one_based, span_end, span_location};
 use crate::keys::KeyBuilder;
 use crate::types;
 
-/// Crates whose `spawn`, `spawn_local` and `spawn_blocking` return a `JoinHandle` that
-/// detaches the task when dropped.
-const SPAWNER_CRATES: [&str; 3] = ["std", "tokio", "async_std"];
 const SPAWNERS: [&str; 3] = ["spawn", "spawn_local", "spawn_blocking"];
 
-pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Vec<RawDetachedTask> {
+pub fn collect(
+    tcx: TyCtxt<'_>,
+    keys: &KeyBuilder<'_, '_>,
+    models: &ActiveModels,
+    ws_root: &Path,
+) -> Vec<RawDetachedTask> {
     let mut found = Vec::new();
     for owner in tcx.hir_body_owners() {
         let body = tcx.hir_body_owned_by(owner);
         let mut finder = Finder {
             tcx,
             typeck: tcx.typeck(owner),
+            models,
             sites: Vec::new(),
         };
         finder.visit_body(body);
@@ -65,20 +69,21 @@ struct Site {
     option_failure: Option<u32>,
 }
 
-struct Finder<'tcx> {
+struct Finder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
+    models: &'a ActiveModels,
     sites: Vec<Site>,
 }
 
-impl<'tcx> Visitor<'tcx> for Finder<'tcx> {
+impl<'tcx> Visitor<'tcx> for Finder<'_, 'tcx> {
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         self.check(expr);
         intravisit::walk_expr(self, expr);
     }
 }
 
-impl<'tcx> Finder<'tcx> {
+impl<'tcx> Finder<'_, 'tcx> {
     fn check(&mut self, expr: &'tcx Expr<'tcx>) {
         let (callee, args) = match expr.kind {
             ExprKind::Call(callee, args) => (self.callee(callee), args),
@@ -92,13 +97,13 @@ impl<'tcx> Finder<'tcx> {
             }
             _ => return,
         };
-        let Some(callee) = callee.filter(|&did| is_spawner(self.tcx, did)) else {
+        let Some(callee) = callee.filter(|&did| is_spawner(self.tcx, did, self.models)) else {
             return;
         };
-        let Some(output) = join_output(self.tcx, self.typeck.expr_ty(expr)) else {
+        let Some(output) = join_output(self.tcx, self.typeck.expr_ty(expr), self.models) else {
             return;
         };
-        let Some(dropped) = drop_site(self.tcx, self.typeck, expr) else {
+        let Some(dropped) = drop_site(self.tcx, self.typeck, expr, self.models) else {
             return;
         };
         self.record(expr.span, callee, output, dropped, args);
@@ -137,7 +142,7 @@ impl<'tcx> Finder<'tcx> {
         args: &'tcx [Expr<'tcx>],
     ) {
         let task = args.first();
-        let option_failure = if is_fallible(self.tcx, output) {
+        let option_failure = if is_fallible(self.tcx, output, self.models) {
             None
         } else if is_option(self.tcx, output) {
             // An `Option` output is a failure only when the task bails out with `?` on one.
@@ -240,9 +245,13 @@ fn plain_path(tcx: TyCtxt<'_>, did: DefId) -> String {
     plain.replace("::::", "::")
 }
 
-fn is_spawner(tcx: TyCtxt<'_>, did: DefId) -> bool {
+fn is_spawner_crate(krate: &str, models: &ActiveModels) -> bool {
+    krate == "std" || models.tasks.spawner_crates.contains(krate)
+}
+
+fn is_spawner(tcx: TyCtxt<'_>, did: DefId, models: &ActiveModels) -> bool {
     matches!(tcx.def_kind(did), DefKind::Fn | DefKind::AssocFn)
-        && SPAWNER_CRATES.contains(&tcx.crate_name(did.krate).as_str())
+        && is_spawner_crate(tcx.crate_name(did.krate).as_str(), models)
         && SPAWNERS.contains(&tcx.item_name(did).as_str())
 }
 
@@ -253,14 +262,14 @@ fn is_detach(tcx: TyCtxt<'_>, did: DefId) -> bool {
         && impl_self_adt(tcx, did).is_some_and(|adt| tcx.item_name(adt).as_str() == "Task")
 }
 
-fn is_join_handle(tcx: TyCtxt<'_>, adt: DefId) -> bool {
-    SPAWNER_CRATES.contains(&tcx.crate_name(adt.krate).as_str())
+fn is_join_handle(tcx: TyCtxt<'_>, adt: DefId, models: &ActiveModels) -> bool {
+    is_spawner_crate(tcx.crate_name(adt.krate).as_str(), models)
         && tcx.item_name(adt).as_str() == "JoinHandle"
 }
 
 /// `T` of the `JoinHandle<T>` a spawner returns, also inside `std::thread::Builder::spawn`'s
 /// `io::Result<JoinHandle<T>>`.
-fn join_output<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+fn join_output<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, models: &ActiveModels) -> Option<Ty<'tcx>> {
     let handle = match ty.kind() {
         ty::Adt(adt, generics) if tcx.is_diagnostic_item(sym::Result, adt.did()) => {
             generics.types().next()?
@@ -270,7 +279,7 @@ fn join_output<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
     let ty::Adt(adt, generics) = handle.kind() else {
         return None;
     };
-    if is_join_handle(tcx, adt.did()) {
+    if is_join_handle(tcx, adt.did(), models) {
         generics.types().next()
     } else {
         None
@@ -279,8 +288,8 @@ fn join_output<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
 
 /// A `Result` whose error is a real failure (not `Infallible`, `!` or a channel's
 /// "the other side is gone").
-fn is_fallible<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    errors::result_err_ty(tcx, ty).is_some_and(|err| !errors::is_ignored_err_type(tcx, err))
+fn is_fallible<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, models: &ActiveModels) -> bool {
+    errors::result_err_ty(tcx, ty).is_some_and(|err| !errors::is_ignored_err_type(tcx, err, models))
 }
 
 fn is_option<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
@@ -306,8 +315,9 @@ fn drop_site<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<String> {
-    match fate(tcx, typeck, expr) {
+    match fate(tcx, typeck, expr, models) {
         Fate::Kept => None,
         Fate::Lost(how) => Some(how),
         Fate::Touched(method) => Some(format!("only used by `.{method}()`")),
@@ -318,6 +328,7 @@ fn fate<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
     mut expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Fate {
     loop {
         expr = match tcx.parent_hir_node(expr.hir_id) {
@@ -329,7 +340,7 @@ fn fate<'tcx>(
                 };
             }
             Node::LetStmt(local) if local.init.is_some_and(|init| init.hir_id == expr.hir_id) => {
-                return pattern_fate(tcx, typeck, local.pat, "discarded by `let _ =`");
+                return pattern_fate(tcx, typeck, local.pat, "discarded by `let _ =`", models);
             }
             Node::Block(block) if block.expr.is_some_and(|tail| tail.hir_id == expr.hir_id) => {
                 let Node::Expr(outer) = tcx.parent_hir_node(block.hir_id) else {
@@ -364,14 +375,14 @@ fn fate<'tcx>(
                         && tcx.crate_name(did.krate) == sym::core
                     {
                         parent
-                    } else if is_touch(tcx, did) {
+                    } else if is_touch(tcx, did, models) {
                         return Fate::Touched(segment.ident.to_string());
                     } else {
                         return Fate::Kept;
                     }
                 }
                 ExprKind::MethodCall(_, receiver, [arg], _) if arg.hir_id == expr.hir_id => {
-                    return pushed_fate(tcx, typeck, parent, receiver);
+                    return pushed_fate(tcx, typeck, parent, receiver, models);
                 }
                 ExprKind::Call(callee, [arg]) if arg.hir_id == expr.hir_id => {
                     let ExprKind::Path(qpath) = &callee.kind else {
@@ -388,11 +399,13 @@ fn fate<'tcx>(
                     }
                     parent
                 }
-                ExprKind::Tup(elements) => return tuple_fate(tcx, typeck, parent, elements, expr),
+                ExprKind::Tup(elements) => {
+                    return tuple_fate(tcx, typeck, parent, elements, expr, models);
+                }
                 ExprKind::Closure(closure)
                     if tcx.hir_body(closure.body).value.hir_id == expr.hir_id =>
                 {
-                    return collected_fate(tcx, typeck, parent);
+                    return collected_fate(tcx, typeck, parent, models);
                 }
                 _ => return Fate::Kept,
             },
@@ -408,11 +421,12 @@ fn pattern_fate<'tcx>(
     typeck: &'tcx TypeckResults<'tcx>,
     pat: &'tcx hir::Pat<'tcx>,
     wild: &str,
+    models: &ActiveModels,
 ) -> Fate {
     match pat.kind {
         PatKind::Wild => Fate::Lost(wild.to_owned()),
         PatKind::Binding(hir::BindingMode(hir::ByRef::No, _), binding, ident, None) => {
-            match binding_fate(tcx, typeck, binding) {
+            match binding_fate(tcx, typeck, binding, models) {
                 Fate::Lost(how) => Fate::Lost(format!("bound to `{ident}`, {how}")),
                 kept => kept,
             }
@@ -428,6 +442,7 @@ fn tuple_fate<'tcx>(
     tuple: &'tcx Expr<'tcx>,
     elements: &'tcx [Expr<'tcx>],
     element: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Fate {
     let Node::LetStmt(local) = tcx.parent_hir_node(tuple.hir_id) else {
         return Fate::Kept;
@@ -445,7 +460,7 @@ fn tuple_fate<'tcx>(
         .iter()
         .position(|part| part.hir_id == element.hir_id);
     match index.and_then(|index| pats.get(index)) {
-        Some(pat) => pattern_fate(tcx, typeck, pat, "discarded by a `_` pattern"),
+        Some(pat) => pattern_fate(tcx, typeck, pat, "discarded by a `_` pattern", models),
         None => Fate::Kept,
     }
 }
@@ -456,6 +471,7 @@ fn pushed_fate<'tcx>(
     typeck: &'tcx TypeckResults<'tcx>,
     call: &'tcx Expr<'tcx>,
     receiver: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Fate {
     let is_push = typeck
         .type_dependent_def_id(call.hir_id)
@@ -463,7 +479,7 @@ fn pushed_fate<'tcx>(
     let Some(binding) = let_local(tcx, receiver).filter(|_| is_push) else {
         return Fate::Kept;
     };
-    match binding_fate(tcx, typeck, binding) {
+    match binding_fate(tcx, typeck, binding, models) {
         Fate::Lost(how) => Fate::Lost(format!("pushed into `{}`, {how}", tcx.hir_name(binding))),
         kept => kept,
     }
@@ -474,6 +490,7 @@ fn collected_fate<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
     closure: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Fate {
     let Node::Expr(map) = tcx.parent_hir_node(closure.hir_id) else {
         return Fate::Kept;
@@ -488,7 +505,7 @@ fn collected_fate<'tcx>(
     if !(is_map && is_collect) {
         return Fate::Kept;
     }
-    match fate(tcx, typeck, collect) {
+    match fate(tcx, typeck, collect, models) {
         Fate::Lost(how) => Fate::Lost(format!("collected and {how}")),
         other => other,
     }
@@ -500,11 +517,12 @@ fn binding_fate<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
     binding: hir::HirId,
+    models: &ActiveModels,
 ) -> Fate {
     let mut lost = None;
     let mut touched: Vec<String> = Vec::new();
     for found in local_uses(tcx, binding) {
-        match fate(tcx, typeck, found) {
+        match fate(tcx, typeck, found, models) {
             Fate::Kept => return Fate::Kept,
             Fate::Lost(how) => {
                 lost.get_or_insert(how);
@@ -543,10 +561,12 @@ fn let_local(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> Option<hir::HirId> {
 
 /// A method that reads a handle or a `Vec` of handles without keeping or dropping it:
 /// `JoinHandle::is_finished`, `Vec::push`, `len`, `is_empty`, `capacity`, `reserve`.
-fn is_touch(tcx: TyCtxt<'_>, did: DefId) -> bool {
+fn is_touch(tcx: TyCtxt<'_>, did: DefId, models: &ActiveModels) -> bool {
     let name = tcx.item_name(did);
     match name.as_str() {
-        "is_finished" => impl_self_adt(tcx, did).is_some_and(|adt| is_join_handle(tcx, adt)),
+        "is_finished" => {
+            impl_self_adt(tcx, did).is_some_and(|adt| is_join_handle(tcx, adt, models))
+        }
         "push" | "len" | "is_empty" | "capacity" | "reserve" => is_vec_method(tcx, did),
         _ => false,
     }

@@ -1,0 +1,13 @@
+[crate]
+name = "axum"
+version = "*"
+
+[time_in_test]
+real_io = ["axum::serve"]
+
+[config]
+extractors = [
+    "axum::extract::Query",
+    "axum::Form",
+    "axum::Json",
+]

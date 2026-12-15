@@ -74,6 +74,7 @@ impl<'tcx> Collector<'tcx> for Panics {
             cx.scope.typeck_of(call.expr.hir_id),
             call.def_id,
             call.expr,
+            cx.models,
         ) {
             if !panics::in_const_context(cx.tcx, call.expr.hir_id) {
                 self.site(cx, call.span.to(call.expr.span), kind, label);
@@ -124,10 +125,12 @@ impl<'tcx> Collector<'tcx> for Panics {
             tcx: cx.tcx,
             typeck,
             at: expr,
+            models: cx.models,
         };
         if panics::in_const_context(cx.tcx, expr.hir_id)
-            || panics::searched_index(cx.tcx, typeck, base, index, Bound::Below)
-            || panics::proofs::index_proven(cx.tcx, typeck, base, index) && bounds.no_wrap(index)
+            || panics::searched_index(cx.tcx, typeck, base, index, Bound::Below, cx.models)
+            || panics::proofs::index_proven(cx.tcx, typeck, base, index, cx.models)
+                && bounds.no_wrap(index)
             || bounds.index_fits(base, index)
             || bounds.newtype_index_fits(base, index)
         {

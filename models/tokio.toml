@@ -1,0 +1,89 @@
+[[crates]]
+name = "tokio"
+version = ">=1.0, <2.0"
+
+[crates.time_in_test]
+clocks = ["tokio::time::Instant"]
+sleep = [
+    "tokio::time::sleep",
+    "tokio::time::sleep_until",
+    "tokio::time::interval",
+    "tokio::time::interval_at",
+]
+now = ["tokio::time::Instant::now"]
+fake = [
+    "tokio::time::pause",
+    "tokio::time::advance",
+]
+timeouts = [
+    "tokio::time::timeout",
+    "tokio::time::timeout_at",
+]
+test_macros = ["tokio::test"]
+real_io = [
+    "tokio::fs::*",
+    "tokio::net::lookup_host",
+    "tokio::net::TcpListener::*",
+    "tokio::net::TcpSocket::*",
+    "tokio::net::TcpStream::*",
+    "tokio::net::ToSocketAddrs::*",
+    "tokio::net::UdpSocket::*",
+    "tokio::net::UnixDatagram::*",
+    "tokio::net::UnixListener::*",
+    "tokio::net::UnixStream::*",
+    "tokio::process::Command::output",
+    "tokio::process::Command::spawn",
+    "tokio::process::Command::status",
+    "tokio::runtime::Handle::spawn_blocking",
+    "tokio::task::block_in_place",
+    "tokio::task::spawn_blocking",
+]
+
+[crates.silent_error]
+channel_crates = ["tokio"]
+normal_err = [
+    "tokio::io::AsyncWriteExt::flush",
+    "tokio::sync::OnceCell::set",
+    "tokio::sync::SetOnce::set",
+]
+normal_err_types = [
+    "tokio::sync::SetError",
+    "tokio::sync::TryAcquireError",
+    "tokio::sync::TryLockError",
+    "tokio::task::AccessError",
+]
+timeout_waits = [
+    "tokio::sync::Notify::notified",
+    "tokio::sync::Notify::notified_owned",
+]
+
+[crates.blocking]
+calls = [
+    "tokio::runtime::Handle::block_on",
+    "tokio::runtime::Runtime::block_on",
+]
+offload = [
+    "tokio::runtime::Handle::spawn_blocking",
+    "tokio::task::block_in_place",
+    "tokio::task::spawn_blocking",
+]
+
+[crates.tasks]
+spawner_crates = ["tokio"]
+
+[crates.passthrough]
+locks = [
+    "tokio::sync::Mutex::lock",
+    "tokio::sync::RwLock::read",
+    "tokio::sync::RwLock::write",
+]
+
+[[crates]]
+name = "tokio-util"
+version = ">=0.6, <1.0"
+
+[crates.silent_error]
+timeout_waits = [
+    "tokio_util::sync::CancellationToken::cancelled",
+    "tokio_util::sync::CancellationToken::cancelled_owned",
+]

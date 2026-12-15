@@ -1,0 +1,27 @@
+[[crates]]
+name = "alloy-primitives"
+version = "*"
+
+[crates.panics]
+len_methods = ["alloy_primitives::Bytes::len"]
+slice_types = ["alloy_primitives::Bytes"]
+
+[[crates]]
+name = "alloy-provider"
+version = "*"
+
+[crates.time_in_test]
+real_io = ["alloy_provider::Provider::*"]
+
+[[crates]]
+name = "alloy-transport"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "alloy_transport::Transport::*",
+    "alloy_transport::TransportConnect::*",
+]
+
+[crates.silent_error]
+known_error_types = ["alloy_transport::RpcError"]

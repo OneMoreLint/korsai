@@ -1,0 +1,17 @@
+[crate]
+name = "eyre"
+version = ">=0.6, <0.7"
+
+[panics]
+context_methods = [
+    "eyre::ContextCompat::wrap_err",
+    "eyre::ContextCompat::wrap_err_with",
+    "eyre::OptionExt::ok_or_eyre",
+    "eyre::WrapErr::context",
+    "eyre::WrapErr::with_context",
+    "eyre::WrapErr::wrap_err",
+    "eyre::WrapErr::wrap_err_with",
+]
+
+[silent_error]
+error_containers = ["eyre::Report"]

@@ -5,10 +5,11 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-use super::cargo::CargoCheck;
+use super::cargo::{CargoCheck, toml_string};
 use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::config::Configuration;
 use crate::diagnostic::Error;
+use crate::models::schema::ModelsConfig;
 use crate::wire::{
     BUG_REPORT_URL, CrateFacts, PackageInfo, Role, StableHash, TargetInfo, TargetKind,
     WorkspacePlan,
@@ -146,6 +147,7 @@ pub(super) fn locate(configuration: &Configuration) -> Result<Located, Error> {
 pub(super) fn load(
     located: Located,
     configuration: &Configuration,
+    models_config: &ModelsConfig,
 ) -> Result<LoadedWorkspace, Error> {
     let Located {
         sysroot,
@@ -184,6 +186,21 @@ pub(super) fn load(
     fs::write(&plan_path, &plan_bytes)
         .map_err(|e| format!("failed to write workspace plan: {e}"))?;
 
+    let lockfile = seed_lockfile(&workspace_root, &target_dir)?;
+    let resolved_crates = query_resolved_crates(
+        &cargo_bin,
+        &rustc_bin,
+        &workspace_root,
+        &lockfile,
+        configuration,
+    )?;
+    let active_models = crate::models::resolve(&resolved_crates, models_config, &workspace_root)?;
+    let models_path = target_dir.join("models.json");
+    let models_bytes = serde_json::to_vec(&active_models)
+        .map_err(|e| format!("failed to serialize crate models: {e}"))?;
+    fs::write(&models_path, &models_bytes)
+        .map_err(|e| format!("failed to write crate models: {e}"))?;
+
     // Units of excluded members match no plan target and are skipped by `Build::units`.
     let members: HashMap<String, String> = metadata
         .packages
@@ -192,8 +209,10 @@ pub(super) fn load(
         .map(|pkg| (pkg.id.clone(), package_crate_name(pkg)))
         .collect();
     let check = CargoCheck {
-        lockfile: seed_lockfile(&workspace_root, &target_dir)?,
+        lockfile,
         plan_hash: format!("{:016x}", hash_bytes(&plan_bytes)),
+        models_path,
+        models_hash: format!("{:016x}", hash_bytes(&models_bytes)),
         driver_stamp: driver_stamp(&driver_bin),
         sysroot,
         cargo_bin,
@@ -441,6 +460,85 @@ fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Met
     }
     serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("failed to parse cargo metadata: {e}"))
+}
+
+#[derive(Deserialize)]
+struct ResolvedMetadata {
+    packages: Vec<ResolvedPackage>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedPackage {
+    name: String,
+    version: String,
+    #[serde(default)]
+    targets: Vec<ResolvedTarget>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedTarget {
+    name: String,
+    #[serde(default)]
+    kind: Vec<String>,
+}
+
+/// Resolves all workspace and dependency crate versions via `cargo metadata` using the
+/// isolated `target/korsai/Cargo.lock`, so the user's `Cargo.lock` stays untouched.
+fn query_resolved_crates(
+    cargo_bin: &Path,
+    rustc_bin: &Path,
+    workspace_root: &Path,
+    lockfile: &Path,
+    configuration: &Configuration,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let mut cmd = Command::new(cargo_bin);
+    cmd.current_dir(workspace_root)
+        .args(["metadata", "--format-version=1"])
+        .arg("--config")
+        .arg(format!(
+            "resolver.lockfile-path={}",
+            toml_string(&lockfile.to_string_lossy())
+        ))
+        .env("RUSTC", rustc_bin)
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "");
+    if configuration.all_features {
+        cmd.arg("--all-features");
+    } else {
+        if configuration.no_default_features {
+            cmd.arg("--no-default-features");
+        }
+        if !configuration.features.is_empty() {
+            cmd.arg("--features").arg(configuration.features.join(","));
+        }
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to execute cargo metadata: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("cargo metadata failed:\n{}", stderr.trim()));
+    }
+    let resolved: ResolvedMetadata = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("failed to parse cargo metadata: {e}"))?;
+    let mut crates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for pkg in resolved.packages {
+        let pkg_key = crate::models::normalize_crate_name(&pkg.name);
+        crates
+            .entry(pkg_key)
+            .or_default()
+            .insert(pkg.version.clone());
+        for target in pkg.targets {
+            if is_lib(&target.kind) {
+                let lib_key = crate::models::normalize_crate_name(&target.name);
+                crates
+                    .entry(lib_key)
+                    .or_default()
+                    .insert(pkg.version.clone());
+            }
+        }
+    }
+    Ok(crates)
 }
 
 /// korsai's nightly Cargo may rewrite or create `Cargo.lock` (a newer lockfile

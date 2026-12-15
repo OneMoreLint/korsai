@@ -1,0 +1,6 @@
+[crate]
+name = "rayon"
+version = ">=1.0, <2.0"
+
+[blocking]
+offload = ["rayon::spawn"]

@@ -1,0 +1,13 @@
+[crate]
+name = "bytes"
+version = ">=1.0, <2.0"
+
+[panics]
+len_methods = [
+    "bytes::Bytes::len",
+    "bytes::BytesMut::len",
+]
+slice_types = [
+    "bytes::Bytes",
+    "bytes::BytesMut",
+]

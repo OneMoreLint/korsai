@@ -1,0 +1,23 @@
+[crate]
+name = "rusqlite"
+version = "*"
+
+[time_in_test]
+real_io = [
+    "rusqlite::Connection::execute",
+    "rusqlite::Connection::open",
+    "rusqlite::Connection::open_with_flags",
+    "rusqlite::Connection::query_row",
+]
+
+[silent_error]
+known_error_types = ["rusqlite::Error"]
+
+[blocking]
+calls = [
+    "rusqlite::Connection::execute",
+    "rusqlite::Connection::open",
+    "rusqlite::Connection::open_with_flags",
+    "rusqlite::Connection::prepare",
+    "rusqlite::Connection::query_row",
+]

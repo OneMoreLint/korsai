@@ -1,0 +1,33 @@
+[[crates]]
+name = "futures-util"
+version = ">=0.3, <0.4"
+
+[crates.silent_error]
+normal_err = [
+    "futures_util::io::AsyncWriteExt::flush",
+    "futures_util::sink::SinkExt::flush",
+]
+
+[crates.passthrough]
+locks = ["futures_util::lock::Mutex::lock"]
+
+[[crates]]
+name = "futures-channel"
+version = ">=0.3, <0.4"
+
+[crates.silent_error]
+channel_crates = ["futures_channel"]
+
+[[crates]]
+name = "futures-io"
+version = ">=0.3, <0.4"
+
+[crates.silent_error]
+normal_err = ["futures_io::AsyncWriteExt::flush"]
+
+[[crates]]
+name = "futures-executor"
+version = ">=0.3, <0.4"
+
+[crates.blocking]
+calls = ["futures_executor::block_on"]

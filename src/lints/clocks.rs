@@ -304,8 +304,8 @@ fn report(
 ) -> Option<Diagnostic> {
     let path = &program.file(file)?.path;
     let test = subject(program, file, holder)?;
-    let waits = uses.iter().any(|clock| !clock.call.ends_with("::now"));
-    let reads = uses.iter().any(|clock| clock.call.ends_with("::now"));
+    let waits = uses.iter().any(|clock| !clock.is_now);
+    let reads = uses.iter().any(|clock| clock.is_now);
     let real_io = holder.and_then(|id| context.real_io.get(&id).copied());
     let wall_clock = holder.and_then(|id| context.wall_clock.get(&id).copied());
     let wait_context = if real_io.is_some() {
@@ -322,8 +322,8 @@ fn report(
             line: clock.line,
             column: clock.column,
             end: clock.end,
-            label: clock.call,
-            here: if clock.call.ends_with("::now") {
+            label: &clock.call,
+            here: if clock.is_now {
                 format!(
                     "`{}` reads the system clock, so what the test sees depends on how fast it runs",
                     clock.call

@@ -1,0 +1,71 @@
+[[crates]]
+name = "sqlx"
+version = "*"
+
+[crates.time_in_test]
+test_macros = ["sqlx::test"]
+
+[[crates]]
+name = "sqlx-core"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "sqlx_core::connection::Connection::connect",
+    "sqlx_core::executor::Executor::*",
+    "sqlx_core::migrate::Migrator::run",
+    "sqlx_core::pool::Pool::*",
+    "sqlx_core::pool::PoolOptions::connect",
+    "sqlx_core::pool::PoolOptions::connect_lazy",
+    "sqlx_core::pool::PoolOptions::connect_lazy_with",
+    "sqlx_core::pool::PoolOptions::connect_with",
+    "sqlx_core::query::Query::execute",
+    "sqlx_core::query::Query::fetch",
+    "sqlx_core::query::Query::fetch_all",
+    "sqlx_core::query::Query::fetch_one",
+    "sqlx_core::query::Query::fetch_optional",
+    "sqlx_core::query_as::QueryAs::fetch",
+    "sqlx_core::query_as::QueryAs::fetch_all",
+    "sqlx_core::query_as::QueryAs::fetch_one",
+    "sqlx_core::query_as::QueryAs::fetch_optional",
+    "sqlx_core::query_scalar::QueryScalar::fetch",
+    "sqlx_core::query_scalar::QueryScalar::fetch_all",
+    "sqlx_core::query_scalar::QueryScalar::fetch_one",
+    "sqlx_core::query_scalar::QueryScalar::fetch_optional",
+]
+
+[crates.silent_error]
+known_error_types = ["sqlx_core::Error"]
+
+[[crates]]
+name = "sqlx-postgres"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "sqlx_postgres::PgConnection::connect",
+    "sqlx_postgres::PgPoolOptions::connect",
+    "sqlx_postgres::PgPoolOptions::connect_with",
+]
+
+[[crates]]
+name = "sqlx-sqlite"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "sqlx_sqlite::SqliteConnection::connect",
+    "sqlx_sqlite::SqlitePoolOptions::connect",
+    "sqlx_sqlite::SqlitePoolOptions::connect_with",
+]
+
+[[crates]]
+name = "sqlx-mysql"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "sqlx_mysql::MySqlConnection::connect",
+    "sqlx_mysql::MySqlPoolOptions::connect",
+    "sqlx_mysql::MySqlPoolOptions::connect_with",
+]

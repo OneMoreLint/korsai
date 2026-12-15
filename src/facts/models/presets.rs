@@ -1,0 +1,63 @@
+//! Built-in crate model packs embedded at compile time via `include_str!`.
+//!
+//! Standalone release bundles stay 100% self-contained with zero runtime file or network lookups.
+
+/// `(pack_name, raw_toml)` pairs in deterministic alphabetical order.
+pub const BUILTIN: &[(&str, &str)] = &[
+    ("actix", include_str!("../../../models/actix.toml")),
+    ("alloy", include_str!("../../../models/alloy.toml")),
+    ("anyhow", include_str!("../../../models/anyhow.toml")),
+    ("async-std", include_str!("../../../models/async-std.toml")),
+    ("axum", include_str!("../../../models/axum.toml")),
+    ("bstr", include_str!("../../../models/bstr.toml")),
+    ("bytes", include_str!("../../../models/bytes.toml")),
+    ("chrono", include_str!("../../../models/chrono.toml")),
+    ("clap", include_str!("../../../models/clap.toml")),
+    ("crossbeam", include_str!("../../../models/crossbeam.toml")),
+    ("csv", include_str!("../../../models/csv.toml")),
+    ("diesel", include_str!("../../../models/diesel.toml")),
+    ("eyre", include_str!("../../../models/eyre.toml")),
+    ("flume", include_str!("../../../models/flume.toml")),
+    ("futures", include_str!("../../../models/futures.toml")),
+    ("hmac", include_str!("../../../models/hmac.toml")),
+    ("hyper", include_str!("../../../models/hyper.toml")),
+    ("jiff", include_str!("../../../models/jiff.toml")),
+    ("log", include_str!("../../../models/log.toml")),
+    ("once-cell", include_str!("../../../models/once-cell.toml")),
+    (
+        "parking-lot",
+        include_str!("../../../models/parking-lot.toml"),
+    ),
+    ("quanta", include_str!("../../../models/quanta.toml")),
+    ("rayon", include_str!("../../../models/rayon.toml")),
+    ("redis", include_str!("../../../models/redis.toml")),
+    ("reqwest", include_str!("../../../models/reqwest.toml")),
+    ("rusqlite", include_str!("../../../models/rusqlite.toml")),
+    ("rustls", include_str!("../../../models/rustls.toml")),
+    (
+        "serde-json",
+        include_str!("../../../models/serde-json.toml"),
+    ),
+    (
+        "serde-yaml",
+        include_str!("../../../models/serde-yaml.toml"),
+    ),
+    ("smallvec", include_str!("../../../models/smallvec.toml")),
+    ("smol", include_str!("../../../models/smol.toml")),
+    ("sqlx", include_str!("../../../models/sqlx.toml")),
+    ("time", include_str!("../../../models/time.toml")),
+    ("tokio", include_str!("../../../models/tokio.toml")),
+    (
+        "tokio-postgres",
+        include_str!("../../../models/tokio-postgres.toml"),
+    ),
+    ("toml", include_str!("../../../models/toml.toml")),
+    ("tonic", include_str!("../../../models/tonic.toml")),
+    ("tracing", include_str!("../../../models/tracing.toml")),
+    (
+        "tungstenite",
+        include_str!("../../../models/tungstenite.toml"),
+    ),
+    ("ureq", include_str!("../../../models/ureq.toml")),
+    ("url", include_str!("../../../models/url.toml")),
+];

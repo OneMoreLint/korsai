@@ -1,0 +1,78 @@
+[[crates]]
+name = "smol"
+version = ">=1.0, <3.0"
+
+[crates.time_in_test]
+sleep = [
+    "smol::Timer::after",
+    "smol::Timer::at",
+    "smol::Timer::interval",
+    "smol::Timer::interval_at",
+]
+real_io = [
+    "smol::fs::*",
+    "smol::net::*",
+    "smol::process::Command::output",
+    "smol::process::Command::spawn",
+    "smol::process::Command::status",
+    "smol::unblock",
+]
+
+[crates.blocking]
+calls = ["smol::block_on"]
+offload = ["smol::unblock"]
+
+[[crates]]
+name = "async-io"
+version = ">=1.0, <3.0"
+
+[crates.time_in_test]
+sleep = [
+    "async_io::Timer::after",
+    "async_io::Timer::at",
+    "async_io::Timer::interval",
+    "async_io::Timer::interval_at",
+]
+
+[[crates]]
+name = "async-net"
+version = ">=1.0, <3.0"
+
+[crates.time_in_test]
+real_io = [
+    "async_net::resolve",
+    "async_net::TcpListener::*",
+    "async_net::TcpStream::*",
+    "async_net::UdpSocket::*",
+    "async_net::unix::UnixDatagram::*",
+    "async_net::unix::UnixListener::*",
+    "async_net::unix::UnixStream::*",
+]
+
+[[crates]]
+name = "async-channel"
+version = "*"
+
+[crates.silent_error]
+channel_crates = ["async_channel"]
+
+[[crates]]
+name = "async-lock"
+version = "*"
+
+[crates.passthrough]
+locks = [
+    "async_lock::Mutex::lock",
+    "async_lock::RwLock::read",
+    "async_lock::RwLock::write",
+]
+
+[[crates]]
+name = "blocking"
+version = ">=1.0, <2.0"
+
+[crates.time_in_test]
+real_io = ["blocking::unblock"]
+
+[crates.blocking]
+offload = ["blocking::unblock"]

@@ -11,6 +11,7 @@ use rustc_hir::{
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{CanonicalKey, ClockContextKind};
 
 use super::keys::KeyBuilder;
@@ -26,26 +27,34 @@ pub enum Clock {
     Fake,
 }
 
-const TABLE: &[(&str, Clock)] = &[
+const STD_CLOCKS: &[(&str, Clock)] = &[
     ("std::thread::sleep", Clock::Sleep),
     ("std::thread::sleep_ms", Clock::Sleep),
     ("std::thread::park_timeout", Clock::Sleep),
     ("std::time::Instant::now", Clock::Now),
     ("std::time::SystemTime::now", Clock::Now),
-    ("tokio::time::sleep", Clock::Sleep),
-    ("tokio::time::sleep_until", Clock::Sleep),
-    ("tokio::time::interval", Clock::Sleep),
-    ("tokio::time::interval_at", Clock::Sleep),
-    ("tokio::time::Instant::now", Clock::Now),
-    ("async_std::task::sleep", Clock::Sleep),
-    ("chrono::Utc::now", Clock::Now),
-    ("chrono::Local::now", Clock::Now),
-    ("tokio::time::pause", Clock::Fake),
-    ("tokio::time::advance", Clock::Fake),
 ];
 
-pub fn keeping_time(tcx: TyCtxt<'_>, def_id: DefId) -> Option<(&'static str, Clock)> {
-    paths::lookup(tcx, def_id, TABLE, |(path, _)| path).copied()
+pub fn keeping_time<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: Option<&TypeckResults<'tcx>>,
+    def_id: DefId,
+    call: &Expr<'_>,
+    models: &ActiveModels,
+) -> Option<(String, Clock)> {
+    if let Some(&(path, clock)) = paths::lookup(tcx, def_id, STD_CLOCKS, |(path, _)| path) {
+        return Some((path.to_owned(), clock));
+    }
+    if let Some(pat) = paths::lookup_call(tcx, typeck, def_id, call, &models.time_in_test.sleep) {
+        return Some((paths::display_matched_call(tcx, def_id, pat), Clock::Sleep));
+    }
+    if let Some(pat) = paths::lookup_call(tcx, typeck, def_id, call, &models.time_in_test.now) {
+        return Some((paths::display_matched_call(tcx, def_id, pat), Clock::Now));
+    }
+    if let Some(pat) = paths::lookup_call(tcx, typeck, def_id, call, &models.time_in_test.fake) {
+        return Some((paths::display_matched_call(tcx, def_id, pat), Clock::Fake));
+    }
+    None
 }
 
 pub fn is_tokio_start_paused_true<'tcx>(
@@ -64,19 +73,50 @@ pub fn is_tokio_start_paused_true<'tcx>(
     )
 }
 
-/// `start.elapsed()` or `later.duration_since(start)` on a std or Tokio clock (a
+/// `start.elapsed()` or `later.duration_since(start)` on a std or modeled clock (a
 /// `duration_since(UNIX_EPOCH)` timestamp is a nonce, not a measurement).
-pub fn is_measurement(tcx: TyCtxt<'_>, def_id: DefId, args: &[Expr<'_>]) -> bool {
-    if !matches!(tcx.crate_name(def_id.krate).as_str(), "std" | "tokio") {
+pub fn is_measurement(
+    tcx: TyCtxt<'_>,
+    def_id: DefId,
+    args: &[Expr<'_>],
+    models: &ActiveModels,
+) -> bool {
+    let krate = tcx.crate_name(def_id.krate);
+    let known_clock = krate.as_str() == "std" || is_modeled_clock_owner(tcx, def_id, models);
+    if !known_clock {
         return false;
     }
     match tcx.item_name(def_id).as_str() {
         "elapsed" => true,
-        "duration_since" | "checked_duration_since" | "saturating_duration_since" => {
-            !args.first().is_some_and(references_unix_epoch)
-        }
+        "duration_since"
+        | "checked_duration_since"
+        | "saturating_duration_since"
+        | "signed_duration_since" => !args.first().is_some_and(references_unix_epoch),
         _ => false,
     }
+}
+
+fn is_modeled_clock_owner(tcx: TyCtxt<'_>, def_id: DefId, models: &ActiveModels) -> bool {
+    if models.time_in_test.clocks.is_empty() {
+        return false;
+    }
+    let krate = tcx.crate_name(def_id.krate);
+    if models.time_in_test.clocks.contains(krate.as_str()) {
+        return true;
+    }
+    let Some(parent) = tcx.opt_parent(def_id) else {
+        return false;
+    };
+    if matches!(tcx.def_kind(parent), rustc_hir::def::DefKind::Impl { .. }) {
+        let self_ty = tcx
+            .type_of(parent)
+            .instantiate_identity()
+            .skip_normalization();
+        if let ty::Adt(adt, _) = self_ty.peel_refs().kind() {
+            return paths::lookup_set(tcx, adt.did(), &models.time_in_test.clocks).is_some();
+        }
+    }
+    false
 }
 
 /// Whether the expression sits inside an `assert!`-family macro (`assert_eq!`,
@@ -201,38 +241,42 @@ pub fn starts_paused_attr(attrs: &[Attribute]) -> bool {
 }
 
 /// A system wall-clock read that a paused Tokio clock does not advance.
-pub fn wall_clock_call(tcx: TyCtxt<'_>, def_id: DefId) -> Option<&'static str> {
-    keeping_time(tcx, def_id)
+pub fn wall_clock_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: Option<&TypeckResults<'tcx>>,
+    def_id: DefId,
+    call: &Expr<'_>,
+    models: &ActiveModels,
+) -> Option<String> {
+    keeping_time(tcx, typeck, def_id, call, models)
         .filter(|(path, clock)| *clock == Clock::Now && !path.starts_with("tokio::"))
         .map(|(path, _)| path)
 }
 
 /// Real external/concurrent I/O where `#[tokio::test(start_paused = true)]` auto-advances
 /// past in-flight work and fires timeouts prematurely.
-pub fn real_io_call(tcx: TyCtxt<'_>, def_id: DefId) -> Option<String> {
-    const EXACT: &[&str] = &[
+pub fn real_io_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: Option<&TypeckResults<'tcx>>,
+    def_id: DefId,
+    call: &Expr<'_>,
+    models: &ActiveModels,
+) -> Option<String> {
+    const STD_EXACT: &[&str] = &[
         "std::process::Command::spawn",
         "std::process::Command::output",
         "std::process::Command::status",
         "std::thread::spawn",
         "std::thread::Builder::spawn",
-        "tokio::process::Command::spawn",
-        "tokio::process::Command::output",
-        "tokio::process::Command::status",
-        "tokio::task::spawn_blocking",
-        "tokio::task::block_in_place",
-        "tokio::runtime::Handle::spawn_blocking",
-        "tokio::net::lookup_host",
-        "axum::serve",
     ];
-    if let Some(&hit) = paths::lookup(tcx, def_id, EXACT, |path| *path) {
+    if let Some(&hit) = paths::lookup(tcx, def_id, STD_EXACT, |path| *path) {
         return Some(hit.to_owned());
     }
     let krate = tcx.crate_name(def_id.krate);
     let krate = krate.as_str();
     let name = tcx.item_name(def_id);
     let name = name.as_str();
-    if matches!(krate, "std" | "tokio")
+    if krate == "std"
         && errors::in_module(tcx, def_id, "net")
         && let Some(ty) = paths::owner_name(tcx, def_id)
         && matches!(
@@ -247,64 +291,10 @@ pub fn real_io_call(tcx: TyCtxt<'_>, def_id: DefId) -> Option<String> {
                 | "ToSocketAddrs"
         )
     {
-        return Some(format!("{krate}::net::{ty}::{name}"));
+        return Some(format!("std::net::{ty}::{name}"));
     }
-    if krate == "tokio" && errors::in_module(tcx, def_id, "fs") {
-        return Some(match paths::owner_name(tcx, def_id) {
-            Some(ty) => format!("tokio::fs::{ty}::{name}"),
-            None => format!("tokio::fs::{name}"),
-        });
-    }
-    let matched = match krate {
-        "reqwest" => matches!(name, "get" | "send" | "execute"),
-        "hyper" | "hyper_util" => matches!(name, "handshake" | "serve_connection" | "send_request"),
-        "tonic" => matches!(
-            name,
-            "connect" | "connect_lazy" | "serve" | "serve_with_incoming"
-        ),
-        "tokio_tungstenite" | "tungstenite" => {
-            matches!(
-                name,
-                "connect_async" | "accept_async" | "connect" | "accept"
-            )
-        }
-        "ureq" => matches!(
-            name,
-            "get" | "post" | "put" | "delete" | "call" | "send" | "run"
-        ),
-        "sqlx" | "sqlx_core" | "sqlx_postgres" | "sqlx_sqlite" | "sqlx_mysql" => matches!(
-            name,
-            "connect"
-                | "connect_with"
-                | "connect_lazy"
-                | "connect_lazy_with"
-                | "execute"
-                | "fetch"
-                | "fetch_one"
-                | "fetch_all"
-                | "fetch_optional"
-                | "begin"
-                | "acquire"
-                | "run"
-        ),
-        "tokio_postgres" => matches!(
-            name,
-            "connect" | "query" | "query_one" | "query_opt" | "execute"
-        ),
-        "rusqlite" => matches!(name, "open" | "open_with_flags" | "execute" | "query_row"),
-        "redis" => matches!(
-            name,
-            "open" | "get_connection" | "get_multiplexed_async_connection"
-        ),
-        _ => false,
-    };
-    if matched {
-        return Some(match paths::owner_name(tcx, def_id) {
-            Some(ty) => format!("{krate}::{ty}::{name}"),
-            None => format!("{krate}::{name}"),
-        });
-    }
-    None
+    paths::lookup_call(tcx, typeck, def_id, call, &models.time_in_test.real_io)
+        .map(|pat| paths::display_matched_call(tcx, def_id, pat))
 }
 
 /// Whether `hir_id` sits inside a bounded polling loop: a loop with a conditional early exit
@@ -314,6 +304,7 @@ pub fn in_bounded_poll_loop<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     hir_id: HirId,
+    models: &ActiveModels,
 ) -> bool {
     for (_, node) in tcx.hir_parent_iter(hir_id) {
         match node {
@@ -323,7 +314,7 @@ pub fn in_bounded_poll_loop<'tcx>(
                     ..
                 },
             ) => {
-                if is_bounded_poll_loop(tcx, typeck, loop_expr, block, *source) {
+                if is_bounded_poll_loop(tcx, typeck, loop_expr, block, *source, models) {
                     return true;
                 }
             }
@@ -344,12 +335,13 @@ fn is_bounded_poll_loop<'tcx>(
     loop_expr: &'tcx Expr<'tcx>,
     block: &'tcx Block<'tcx>,
     source: LoopSource,
+    models: &ActiveModels,
 ) -> bool {
     match source {
         LoopSource::Loop => {
             has_conditional_exit_block(block)
-                && (has_deadline_in_block(tcx, typeck, block)
-                    || enclosed_in_timeout(tcx, typeck, loop_expr.hir_id))
+                && (has_deadline_in_block(tcx, typeck, block, models)
+                    || enclosed_in_timeout(tcx, typeck, loop_expr.hir_id, models))
         }
         LoopSource::While => {
             let Some(Expr {
@@ -359,11 +351,11 @@ fn is_bounded_poll_loop<'tcx>(
             else {
                 return false;
             };
-            let bounded = has_deadline_in_expr(tcx, typeck, cond)
-                || has_deadline_in_expr(tcx, typeck, body)
-                || enclosed_in_timeout(tcx, typeck, loop_expr.hir_id);
+            let bounded = has_deadline_in_expr(tcx, typeck, cond, models)
+                || has_deadline_in_expr(tcx, typeck, body, models)
+                || enclosed_in_timeout(tcx, typeck, loop_expr.hir_id, models);
             let exits_on_condition =
-                !is_pure_time_cond(tcx, typeck, cond) || has_conditional_exit_expr(body);
+                !is_pure_time_cond(tcx, typeck, cond, models) || has_conditional_exit_expr(body);
             bounded && exits_on_condition
         }
         LoopSource::ForLoop => for_loop_body(block).is_some_and(has_conditional_exit_expr),
@@ -471,10 +463,12 @@ fn has_deadline_in_block<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     block: &'tcx Block<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     let mut finder = DeadlineCheck {
         tcx,
         typeck,
+        models,
         found: false,
     };
     finder.visit_block(block);
@@ -485,10 +479,12 @@ fn has_deadline_in_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     let mut finder = DeadlineCheck {
         tcx,
         typeck,
+        models,
         found: false,
     };
     finder.visit_expr(expr);
@@ -498,6 +494,7 @@ fn has_deadline_in_expr<'tcx>(
 struct DeadlineCheck<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     typeck: &'a TypeckResults<'tcx>,
+    models: &'a ActiveModels,
     found: bool,
 }
 
@@ -512,14 +509,17 @@ impl<'tcx> Visitor<'tcx> for DeadlineCheck<'_, 'tcx> {
                     && self
                         .typeck
                         .type_dependent_def_id(expr.hir_id)
-                        .is_some_and(|did| is_measurement(self.tcx, did, args)) =>
+                        .is_some_and(|did| is_measurement(self.tcx, did, args, self.models)) =>
             {
                 self.found = true;
                 return;
             }
             ExprKind::Call(callee, _)
                 if errors::fn_def(self.typeck, callee).is_some_and(|did| {
-                    matches!(keeping_time(self.tcx, did), Some((_, Clock::Now)))
+                    matches!(
+                        keeping_time(self.tcx, Some(self.typeck), did, expr, self.models),
+                        Some((_, Clock::Now))
+                    )
                 }) =>
             {
                 self.found = true;
@@ -538,6 +538,7 @@ fn is_pure_time_cond<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     mut cond: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     loop {
         match cond.kind {
@@ -545,12 +546,12 @@ fn is_pure_time_cond<'tcx>(
             ExprKind::Binary(op, left, right) => {
                 return match op.node {
                     BinOpKind::And | BinOpKind::Or => {
-                        is_pure_time_cond(tcx, typeck, left)
-                            && is_pure_time_cond(tcx, typeck, right)
+                        is_pure_time_cond(tcx, typeck, left, models)
+                            && is_pure_time_cond(tcx, typeck, right, models)
                     }
                     BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge => {
-                        has_deadline_in_expr(tcx, typeck, left)
-                            || has_deadline_in_expr(tcx, typeck, right)
+                        has_deadline_in_expr(tcx, typeck, left, models)
+                            || has_deadline_in_expr(tcx, typeck, right, models)
                     }
                     _ => false,
                 };
@@ -560,16 +561,21 @@ fn is_pure_time_cond<'tcx>(
     }
 }
 
-/// Whether `hir_id` sits inside an argument to `tokio::time::timeout` / `timeout_at`.
-fn enclosed_in_timeout(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, hir_id: HirId) -> bool {
-    const TIMEOUTS: &[&str] = &["tokio::time::timeout", "tokio::time::timeout_at"];
+/// Whether `hir_id` sits inside an argument to a modeled timeout wrapper (`tokio::time::timeout`, ...).
+fn enclosed_in_timeout(
+    tcx: TyCtxt<'_>,
+    typeck: &TypeckResults<'_>,
+    hir_id: HirId,
+    models: &ActiveModels,
+) -> bool {
     for (_, node) in tcx.hir_parent_iter(hir_id).take(32) {
         match node {
             Node::Expr(Expr {
                 kind: ExprKind::Call(callee, _),
                 ..
-            }) if errors::fn_def(typeck, callee)
-                .is_some_and(|did| paths::lookup(tcx, did, TIMEOUTS, |path| *path).is_some()) =>
+            }) if errors::fn_def(typeck, callee).is_some_and(|did| {
+                paths::lookup_set(tcx, did, &models.time_in_test.timeouts).is_some()
+            }) =>
             {
                 return true;
             }

@@ -11,7 +11,7 @@ use super::program::{
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
     CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawForwarder, RawLayerFn, Role,
-    TargetKind, WireAccess, WireBoundKind, WireLayer, WireParam, WireTyArg, intern_clock_call,
+    TargetKind, WireAccess, WireBoundKind, WireLayer, WireParam, WireTyArg,
 };
 
 type RefDedupKey = (
@@ -84,7 +84,7 @@ pub fn merge(
     program.item_ids = key_to_id;
     program
         .clock_uses
-        .sort_by(|a, b| (a.file, a.line, a.call).cmp(&(b.file, b.line, b.call)));
+        .sort_by(|a, b| (a.file, a.line, a.call.as_str()).cmp(&(b.file, b.line, b.call.as_str())));
     program
 }
 
@@ -677,7 +677,7 @@ fn merge_references_and_clocks<'a>(
     let mut references: Vec<(Reference, WireAccess)> = Vec::new();
     let mut raw_forwarders: Vec<&'a RawForwarder> = Vec::new();
     let mut raw_accessors: Vec<&'a RawAccessor> = Vec::new();
-    let mut seen_clocks: HashSet<(FileId, u32, Option<ItemId>, &'static str)> = HashSet::new();
+    let mut seen_clocks: HashSet<(FileId, u32, Option<ItemId>, String)> = HashSet::new();
     let mut clock_contexts: BTreeMap<(ItemId, crate::wire::ClockContextKind), String> =
         BTreeMap::new();
     let mut env_gate_calls: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
@@ -786,7 +786,7 @@ fn merge_crate_clocks(
     package: NodeId,
     file_ids: &HashMap<String, FileId>,
     key_to_id: &HashMap<CanonicalKey, ItemId>,
-    seen_clocks: &mut HashSet<(FileId, u32, Option<ItemId>, &'static str)>,
+    seen_clocks: &mut HashSet<(FileId, u32, Option<ItemId>, String)>,
     clock_contexts: &mut BTreeMap<(ItemId, crate::wire::ClockContextKind), String>,
     env_gate_calls: &mut BTreeSet<(ItemId, ItemId)>,
     program: &mut Program,
@@ -815,9 +815,6 @@ fn merge_crate_clocks(
         let Some(&file_id) = file_ids.get(&clock.file) else {
             continue;
         };
-        let Some(call) = intern_clock_call(&clock.call) else {
-            continue;
-        };
         let module = ensure_module(&mut program.tree, package, &clock.module);
         let holder = clock
             .holder
@@ -832,14 +829,15 @@ fn merge_crate_clocks(
         if !is_test_clock {
             continue;
         }
-        if seen_clocks.insert((file_id, clock.line, holder, call)) {
+        if seen_clocks.insert((file_id, clock.line, holder, clock.call.clone())) {
             program.clock_uses.push(ClockUse {
                 file: file_id,
                 line: clock.line,
                 column: clock.column,
                 end: clock.end,
                 holder,
-                call,
+                call: clock.call.clone(),
+                is_now: clock.is_now,
             });
         }
     }

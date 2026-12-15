@@ -38,14 +38,20 @@ use rustc_middle::ty::TyCtxt;
 use rustc_session::Session;
 use rustc_span::Symbol;
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{BUG_REPORT_URL, TargetInfo, WIRE_VERSION, WorkspacePlan};
 
 /// Environment variables `korsai` sets for every `cargo check`, recorded in each
 /// workspace unit's dep-info so that Cargo re-runs the driver when one changes.
-/// `KORSAI_DRIVER_STAMP` identifies the driver binary (version, size, mtime) and
-/// `KORSAI_PLAN_HASH` the content of the workspace plan; the plan file itself is
-/// rewritten on every run, so tracking it as a file would defeat caching.
-const TRACKED_ENV: [&str; 2] = ["KORSAI_DRIVER_STAMP", "KORSAI_PLAN_HASH"];
+/// `KORSAI_DRIVER_STAMP` identifies the driver binary (version, size, mtime),
+/// `KORSAI_PLAN_HASH` the content of the workspace plan, and `KORSAI_MODELS_HASH`
+/// the resolved crate models; the JSON files themselves are rewritten on every run,
+/// so tracking them as files would defeat caching.
+const TRACKED_ENV: [&str; 3] = [
+    "KORSAI_DRIVER_STAMP",
+    "KORSAI_PLAN_HASH",
+    "KORSAI_MODELS_HASH",
+];
 
 struct DefaultCallbacks;
 
@@ -53,6 +59,7 @@ impl Callbacks for DefaultCallbacks {}
 
 struct ExtractCallbacks {
     plan: WorkspacePlan,
+    models: ActiveModels,
     target: TargetInfo,
     is_test_harness: bool,
     facts_file: String,
@@ -64,7 +71,13 @@ impl Callbacks for ExtractCallbacks {
     }
 
     fn after_analysis(&mut self, _compiler: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
-        let mut facts = extract::extract(tcx, &self.plan, &self.target, self.is_test_harness);
+        let mut facts = extract::extract(
+            tcx,
+            &self.plan,
+            &self.models,
+            &self.target,
+            self.is_test_harness,
+        );
         facts.wire_version = WIRE_VERSION;
         if let Err(error) = write_facts(&self.plan.facts_dir, &self.facts_file, &facts) {
             // Failing the unit keeps Cargo from recording it as fresh, so the
@@ -151,6 +164,19 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     })?;
     let plan: WorkspacePlan = serde_json::from_slice(&bytes)
         .map_err(|e| format!("failed to parse workspace plan: {e}"))?;
+    let models = match std::env::var_os("KORSAI_MODELS") {
+        Some(models_path) => {
+            let bytes = fs::read(&models_path).map_err(|e| {
+                format!(
+                    "failed to read crate models `{}`: {e}",
+                    Path::new(&models_path).display()
+                )
+            })?;
+            serde_json::from_slice::<ActiveModels>(&bytes)
+                .map_err(|e| format!("failed to parse crate models: {e}"))?
+        }
+        None => ActiveModels::default(),
+    };
 
     let is_test_harness = args.iter().any(|arg| arg == "--test");
     let crate_name = flag_value(args, "--crate-name");
@@ -179,6 +205,7 @@ fn load_context(args: &[String], probe: bool) -> Result<Option<ExtractCallbacks>
     Ok(target.map(|target| ExtractCallbacks {
         facts_file: facts_file_name(args, &target),
         plan,
+        models,
         target,
         is_test_harness,
     }))

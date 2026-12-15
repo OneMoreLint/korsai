@@ -1,0 +1,26 @@
+[[crates]]
+name = "tracing"
+version = ">=0.1, <0.2"
+
+[crates.silent_error]
+log_crates = ["tracing"]
+normal_err = ["tracing::subscriber::set_global_default"]
+
+[[crates]]
+name = "tracing-core"
+version = ">=0.1, <0.2"
+
+[crates.silent_error]
+log_crates = ["tracing_core"]
+normal_err = ["tracing_core::dispatcher::set_global_default"]
+
+[[crates]]
+name = "tracing-subscriber"
+version = "*"
+
+[crates.silent_error]
+normal_err = ["tracing_subscriber::util::SubscriberInitExt::try_init"]
+optional_api = [
+    "tracing_subscriber::EnvFilter::try_from_default_env",
+    "tracing_subscriber::EnvFilter::try_from_env",
+]

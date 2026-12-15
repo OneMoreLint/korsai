@@ -2,12 +2,14 @@ mod cargo;
 mod instances;
 mod load;
 mod merge;
+pub mod models;
 mod program;
 mod toolchain;
 mod tree;
 
 use crate::config::Configuration;
 use crate::diagnostic::Error;
+use models::schema::ModelsConfig;
 
 pub use crate::wire::TargetKind;
 pub use load::Located;
@@ -25,8 +27,12 @@ pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
     load::locate(configuration)
 }
 
-pub fn analyze(located: Located, configuration: &Configuration) -> Result<Program, Error> {
-    let loaded = load::load(located, configuration)?;
+pub fn analyze(
+    located: Located,
+    configuration: &Configuration,
+    models: &ModelsConfig,
+) -> Result<Program, Error> {
+    let loaded = load::load(located, configuration, models)?;
     Ok(merge::merge(
         loaded.crates,
         &loaded.publishable_packages,

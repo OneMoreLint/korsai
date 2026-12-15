@@ -12,20 +12,20 @@ pub struct BlockingCalls {
 impl<'tcx> Collector<'tcx> for BlockingCalls {
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
         let scope = cx.scope;
-        if scope.test
-            || scope.in_offload
-            || cx.keys.is_workspace_def(call.def_id)
-            || cx.sites.written_by_another_package(call.span)
-        {
+        if scope.test || scope.in_offload || cx.sites.written_by_another_package(call.span) {
             return;
         }
-        let Some(name) = blocking::blocking_call(cx.tcx, call.def_id)
-            .map(str::to_owned)
-            .or_else(|| {
-                call.receiver
-                    .and_then(|ty| blocking::blocking_file_io(cx.tcx, call.def_id, ty))
-            })
-        else {
+        let Some(name) = blocking::blocking_call(
+            cx.tcx,
+            scope.typeck_of(call.expr.hir_id),
+            call.def_id,
+            call.expr,
+            cx.models,
+        )
+        .or_else(|| {
+            call.receiver
+                .and_then(|ty| blocking::blocking_file_io(cx.tcx, call.def_id, ty))
+        }) else {
             return;
         };
         // From the callee to the closing parenthesis.

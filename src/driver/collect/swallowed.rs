@@ -55,7 +55,7 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
     fn stmt(&mut self, cx: &mut Cx<'_, 'tcx>, stmt: &'tcx hir::Stmt<'tcx>) {
         if Self::judged(cx, stmt.span)
             && let Some(typeck) = cx.scope.typeck_of(stmt.hir_id)
-            && let Some(error) = errors::check_stmt(cx.tcx, typeck, stmt)
+            && let Some(error) = errors::check_stmt(cx.tcx, typeck, stmt, cx.models)
         {
             // `fallible().ok();` is reported at the `.ok()` that discards the error; a `let`
             // reads up to its value, without the `;`.
@@ -82,7 +82,7 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
     fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
         if Self::judged(cx, expr.span)
             && let Some(typeck) = cx.scope.typeck_of(expr.hir_id)
-            && let Some(error) = errors::check_expr(cx.tcx, typeck, expr)
+            && let Some(error) = errors::check_expr(cx.tcx, typeck, expr, cx.models)
         {
             // From the `unwrap_or*` call to its end, the arm that drops the error, or the
             // `if let Ok(..) = fallible()` head.

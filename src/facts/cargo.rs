@@ -28,6 +28,8 @@ pub(super) struct CargoCheck<'a> {
     pub(super) target_dir: PathBuf,
     pub(super) plan_path: PathBuf,
     pub(super) plan_hash: String,
+    pub(super) models_path: PathBuf,
+    pub(super) models_hash: String,
     pub(super) driver_stamp: String,
     pub(super) lockfile: PathBuf,
     pub(super) configuration: &'a Configuration,
@@ -107,6 +109,8 @@ impl CargoCheck<'_> {
             .env("RUSTC_WORKSPACE_WRAPPER", &self.driver_bin)
             .env("KORSAI_PLAN", &self.plan_path)
             .env("KORSAI_PLAN_HASH", &self.plan_hash)
+            .env("KORSAI_MODELS", &self.models_path)
+            .env("KORSAI_MODELS_HASH", &self.models_hash)
             .env("KORSAI_DRIVER_STAMP", &self.driver_stamp)
             .env("KORSAI_RUNTIME_SYSROOT", &self.sysroot)
             .env("CARGO_TERM_COLOR", "never");
@@ -686,6 +690,6 @@ impl Progress {
     }
 }
 
-fn toml_string(value: &str) -> String {
+pub(super) fn toml_string(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }

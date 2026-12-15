@@ -11,11 +11,12 @@ use rustc_hir::{self as hir, BodyId, ConstItemRhs, Expr, ExprKind, ItemKind};
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{ExpnKind, MacroKind, Symbol, sym};
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo};
 
 use crate::files::{file_stats, relative_path, span_file_path, span_line_count};
 use crate::keys::KeyBuilder;
-use crate::types;
+use crate::{paths, types};
 
 /// The features named by `#[cfg(...)]` on one HIR node that a build without `cfg(test)` needs on.
 pub fn hir_cfg_features(tcx: TyCtxt<'_>, hir_id: hir::HirId) -> Vec<String> {
@@ -88,6 +89,7 @@ impl CrateScan {
     pub fn new<'tcx>(
         tcx: TyCtxt<'tcx>,
         keys: &KeyBuilder<'_, 'tcx>,
+        models: &ActiveModels,
         ws_root: &Path,
         target: &TargetInfo,
     ) -> CrateScan {
@@ -120,6 +122,9 @@ impl CrateScan {
             let local_did = item.owner_id.def_id;
             if let ItemKind::Fn { ident, .. } = item.kind {
                 fns.insert((tcx.parent(local_did.to_def_id()), ident.name), local_did);
+                if has_model_test_macro(tcx, item.hir_id(), item.span, models) {
+                    scan.test_fns.insert(local_did);
+                }
             }
             let attrs = tcx.hir_attrs(item.hir_id());
             if attrs
@@ -148,7 +153,7 @@ impl CrateScan {
                 scan.synthetic.insert(local_did);
                 continue;
             }
-            scan.item(tcx, keys, ws_root, item, test_only);
+            scan.item(tcx, keys, models, ws_root, item, test_only);
         }
         for (parent, name, ignored) in markers {
             if let Some(&def_id) = fns.get(&(parent, name)) {
@@ -165,6 +170,7 @@ impl CrateScan {
         &mut self,
         tcx: TyCtxt<'tcx>,
         keys: &KeyBuilder<'_, 'tcx>,
+        models: &ActiveModels,
         ws_root: &Path,
         item: &hir::Item<'tcx>,
         test_only: bool,
@@ -182,7 +188,7 @@ impl CrateScan {
                 }
             }
             ItemKind::Impl(imp) if imp.of_trait.is_some() => {
-                if let Some(adt) = cli_parser_type(tcx, local_did) {
+                if let Some(adt) = cli_parser_type(tcx, local_did, models) {
                     self.cli_dto_types.insert(adt);
                 }
             }
@@ -242,23 +248,14 @@ impl CrateScan {
     }
 }
 
-/// The type an `impl clap::Parser`/`Args`/`Subcommand` (or `structopt::StructOpt`) is for.
-fn cli_parser_type(tcx: TyCtxt<'_>, impl_did: LocalDefId) -> Option<DefId> {
+/// The type an `impl clap::Parser`/`Args`/`Subcommand` (or other modeled CLI trait) is for.
+fn cli_parser_type(tcx: TyCtxt<'_>, impl_did: LocalDefId, models: &ActiveModels) -> Option<DefId> {
     let trait_did = tcx
         .impl_opt_trait_ref(impl_did.to_def_id())?
         .instantiate_identity()
         .skip_normalization()
         .def_id;
-    let is_cli_trait = matches!(
-        (
-            tcx.crate_name(trait_did.krate).as_str(),
-            tcx.item_name(trait_did).as_str()
-        ),
-        ("clap" | "clap_builder", "Parser" | "Args" | "Subcommand") | ("structopt", "StructOpt")
-    );
-    if !is_cli_trait {
-        return None;
-    }
+    paths::lookup_set(tcx, trait_did, &models.config.cli_traits)?;
     let self_ty = types::peel_refs(
         tcx.type_of(impl_did.to_def_id())
             .instantiate_identity()
@@ -268,6 +265,59 @@ fn cli_parser_type(tcx: TyCtxt<'_>, impl_did: LocalDefId) -> Option<DefId> {
         ty::Adt(adt, _) => Some(adt.did()),
         _ => None,
     }
+}
+
+/// Whether `hir_id` carries (or was expanded from) an attribute macro listed in
+/// `models.time_in_test.test_macros`.
+fn has_model_test_macro(
+    tcx: TyCtxt<'_>,
+    hir_id: hir::HirId,
+    mut span: rustc_span::Span,
+    models: &ActiveModels,
+) -> bool {
+    if models.time_in_test.test_macros.is_empty() {
+        return false;
+    }
+    let matches_macro = |krate: Option<&str>, name: &str| {
+        models.time_in_test.test_macros.iter().any(|pat| {
+            if let Some((pat_krate, pat_name)) = pat.rsplit_once("::") {
+                let first = pat_krate.split("::").next().unwrap_or(pat_krate);
+                pat_name == name && krate.is_some_and(|k| k == first)
+            } else {
+                pat == name
+            }
+        })
+    };
+    if tcx.hir_attrs(hir_id).iter().any(|attr| match attr {
+        Attribute::Tool { item, .. } => {
+            let segs: Vec<&str> = item.path.segments.iter().map(Symbol::as_str).collect();
+            let path = segs.join("::");
+            models.time_in_test.test_macros.contains(&path)
+                || segs
+                    .last()
+                    .is_some_and(|last| models.time_in_test.test_macros.contains(*last))
+        }
+        _ => false,
+    }) {
+        return true;
+    }
+    for _ in 0..8 {
+        if !span.from_expansion() {
+            break;
+        }
+        let expn = span.ctxt().outer_expn_data();
+        if let ExpnKind::Macro(MacroKind::Attr, name) = expn.kind {
+            let krate = expn.macro_def_id.map(|did| tcx.crate_name(did.krate));
+            if matches_macro(
+                krate.as_ref().map(rustc_span::Symbol::as_str),
+                name.as_str(),
+            ) {
+                return true;
+            }
+        }
+        span = expn.call_site;
+    }
+    false
 }
 
 fn uniffi_exports(tcx: TyCtxt<'_>) -> HashSet<String> {

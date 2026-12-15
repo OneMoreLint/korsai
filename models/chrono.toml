@@ -1,0 +1,14 @@
+[crate]
+name = "chrono"
+version = "*"
+
+[time_in_test]
+clocks = ["chrono::DateTime"]
+now = [
+    "chrono::Local::now",
+    "chrono::Utc::now",
+]
+
+[silent_error]
+normal_err_types = ["chrono::OutOfRangeError"]
+known_error_types = ["chrono::ParseError"]

@@ -18,6 +18,7 @@ use rustc_hir::{
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::Span;
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{CanonicalKey, CrateFacts, WireAccess};
 
 use self::scan::CrateScan;
@@ -83,6 +84,7 @@ impl<'tcx> Scope<'tcx> {
 pub struct Cx<'c, 'tcx> {
     pub tcx: TyCtxt<'tcx>,
     pub keys: &'c KeyBuilder<'c, 'tcx>,
+    pub models: &'c ActiveModels,
     pub scope: &'c Scope<'tcx>,
     pub sites: &'c mut Sites<'tcx>,
 }
@@ -177,6 +179,7 @@ pub struct Walker<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     scan: &'a CrateScan,
+    models: &'a ActiveModels,
     /// Whether the crate is test code as a whole (a test or bench target).
     test_target: bool,
     crate_scope: Scope<'tcx>,
@@ -191,6 +194,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         tcx: TyCtxt<'tcx>,
         keys: &'a KeyBuilder<'a, 'tcx>,
         scan: &'a CrateScan,
+        models: &'a ActiveModels,
         test_target: bool,
         sites: Sites<'tcx>,
     ) -> Walker<'a, 'tcx> {
@@ -212,6 +216,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             tcx,
             keys,
             scan,
+            models,
             test_target,
             crate_scope,
             scopes: Vec::new(),
@@ -302,6 +307,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         let mut cx = Cx {
             tcx: self.tcx,
             keys: self.keys,
+            models: self.models,
             scope,
             sites: &mut self.sites,
         };
@@ -734,7 +740,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     receiver: None,
                 };
                 self.each(|collector, cx| collector.call(cx, &call));
-                if blocking::is_blocking_offload(self.tcx, def_id) {
+                if blocking::is_blocking_offload(self.tcx, def_id, self.models) {
                     offload = Offload::Thread;
                 }
             }
@@ -773,7 +779,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 receiver: Some(typeck.expr_ty_adjusted(receiver)),
             };
             self.each(|collector, cx| collector.call(cx, &call));
-            if blocking::is_blocking_offload(self.tcx, def_id) {
+            if blocking::is_blocking_offload(self.tcx, def_id, self.models) {
                 offload = Offload::Thread;
             } else if blocking::is_io_pool_spawn(self.tcx, def_id, typeck.expr_ty(receiver)) {
                 offload = Offload::IoPool;

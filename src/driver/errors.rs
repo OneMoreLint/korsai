@@ -15,6 +15,8 @@ use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 use rustc_structures::CrateType;
 
+use korsai::models::schema::ActiveModels;
+
 use crate::panics::places::Place;
 use crate::paths;
 
@@ -240,9 +242,6 @@ pub fn result_err_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx>> 
 /// Standard-library crates (`std` re-exports items defined in `core` and `alloc`).
 pub(crate) const STD: [&str; 3] = ["std", "core", "alloc"];
 
-/// Crates whose macros log.
-const LOG_CRATES: [&str; 3] = ["log", "tracing", "tracing_core"];
-
 /// Standard-library printing macros, by diagnostic item.
 const PRINT_MACROS: [&str; 5] = [
     "eprintln_macro",
@@ -258,12 +257,17 @@ pub(crate) enum LogFilter {
     Problems,
 }
 
-/// The outermost logging macro `span` was expanded from: a macro of `log` or `tracing`, or
-/// std's `eprintln!` / `println!` / `eprint!` / `print!` / `dbg!`. Under
-/// [`LogFilter::Problems`], only `warn!` / `error!` and the printing macros count: `debug!` /
-/// `info!` / `trace!` say the outcome is expected, and `log!` / `event!` carry their level as
-/// an argument.
-pub(crate) fn logging_macro(tcx: TyCtxt<'_>, mut span: Span, filter: LogFilter) -> Option<String> {
+/// The outermost logging macro `span` was expanded from: a macro of a modeled logging crate
+/// (`log`, `tracing`, ...), or std's `eprintln!` / `println!` / `eprint!` / `print!` / `dbg!`.
+/// Under [`LogFilter::Problems`], only `warn!` / `error!` and the printing macros count:
+/// `debug!` / `info!` / `trace!` say the outcome is expected, and `log!` / `event!` carry their
+/// level as an argument.
+pub(crate) fn logging_macro(
+    tcx: TyCtxt<'_>,
+    mut span: Span,
+    filter: LogFilter,
+    models: &ActiveModels,
+) -> Option<String> {
     let mut found = None;
     for _ in 0..16 {
         if !span.from_expansion() {
@@ -272,7 +276,7 @@ pub(crate) fn logging_macro(tcx: TyCtxt<'_>, mut span: Span, filter: LogFilter) 
         let expn = span.ctxt().outer_expn_data();
         if let Some(did) = expn.macro_def_id {
             let krate = tcx.crate_name(did.krate);
-            if LOG_CRATES.contains(&krate.as_str()) {
+            if models.silent_error.log_crates.contains(krate.as_str()) {
                 let name = tcx.item_name(did);
                 found = (filter == LogFilter::Any || matches!(name.as_str(), "warn" | "error"))
                     .then(|| format!("{krate}::{name}!"));
@@ -290,14 +294,15 @@ pub(crate) fn logging_macro(tcx: TyCtxt<'_>, mut span: Span, filter: LogFilter) 
 
 /// A closure whose body logs at any level (`|e| warn!("{e}")`): the error it is handed is
 /// not dropped silently.
-fn closure_logs(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
-    struct Logs<'tcx> {
+fn closure_logs(tcx: TyCtxt<'_>, expr: &Expr<'_>, models: &ActiveModels) -> bool {
+    struct Logs<'a, 'tcx> {
         tcx: TyCtxt<'tcx>,
+        models: &'a ActiveModels,
         found: bool,
     }
-    impl<'tcx> Visitor<'tcx> for Logs<'tcx> {
+    impl<'tcx> Visitor<'tcx> for Logs<'_, 'tcx> {
         fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-            self.found |= logging_macro(self.tcx, expr.span, LogFilter::Any).is_some();
+            self.found |= logging_macro(self.tcx, expr.span, LogFilter::Any, self.models).is_some();
             if !self.found {
                 intravisit::walk_expr(self, expr);
             }
@@ -306,34 +311,35 @@ fn closure_logs(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
     let ExprKind::Closure(closure) = expr.kind else {
         return false;
     };
-    let mut logs = Logs { tcx, found: false };
+    let mut logs = Logs {
+        tcx,
+        models,
+        found: false,
+    };
     logs.visit_expr(tcx.hir_body(closure.body).value);
     logs.found
 }
 
 /// `r.map_err(|e| warn!(..))` / `r.inspect_err(|e| warn!(..))`: a `Result` whose error was
 /// logged before it is dropped (`log-and-swallow`'s, not `silent-error`'s).
-pub fn logged_result(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> bool {
+pub fn logged_result(tcx: TyCtxt<'_>, expr: &Expr<'_>, models: &ActiveModels) -> bool {
     matches!(
         peel_await_and_drop(expr).kind,
         ExprKind::MethodCall(seg, _, [closure], _)
-            if matches!(seg.ident.as_str(), "map_err" | "inspect_err") && closure_logs(tcx, closure)
+            if matches!(seg.ident.as_str(), "map_err" | "inspect_err")
+                && closure_logs(tcx, closure, models)
     )
 }
 
-/// Crates whose channel `send`/`try_send`/`try_recv` errors only mean "the other side is gone".
-const CHANNELS: [&str; 8] = [
-    "std",
-    "core",
-    "alloc",
-    "tokio",
-    "crossbeam_channel",
-    "futures_channel",
-    "async_channel",
-    "flume",
-];
+fn is_channel_crate(krate: &str, models: &ActiveModels) -> bool {
+    STD.contains(&krate) || models.silent_error.channel_crates.contains(krate)
+}
 
-pub fn is_ignored_err_type<'tcx>(tcx: TyCtxt<'tcx>, err_ty: Ty<'tcx>) -> bool {
+pub fn is_ignored_err_type<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    err_ty: Ty<'tcx>,
+    models: &ActiveModels,
+) -> bool {
     match err_ty.kind() {
         ty::Never | ty::Int(_) | ty::Uint(_) | ty::Bool => true,
         // The unparsed rest of the input (`Result<char, &OsStr>`): data, not an error.
@@ -364,15 +370,11 @@ pub fn is_ignored_err_type<'tcx>(tcx: TyCtxt<'tcx>, err_ty: Ty<'tcx>) -> bool {
                         | "TryLockError"
                         | "TryReserveError"
                 ))
-                || (CHANNELS.contains(&krate)
+                || (is_channel_crate(krate, models)
                     && matches!(name, "SendError" | "TrySendError" | "TryRecvError"))
-                || (krate == "tokio"
-                    && matches!(
-                        name,
-                        "TryLockError" | "TryAcquireError" | "AccessError" | "SetError"
-                    ))
-                || (krate == "chrono" && name == "OutOfRangeError")
                 || (STD.contains(&krate) && name == "Error" && in_module(tcx, adt.did(), "fmt"))
+                || paths::lookup_set(tcx, adt.did(), &models.silent_error.normal_err_types)
+                    .is_some()
         }
         _ => false,
     }
@@ -384,12 +386,13 @@ pub fn check_stmt<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     stmt: &'tcx Stmt<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Ty<'tcx>> {
     if stmt.span.from_expansion() {
         return None;
     }
-    let error = detect_stmt(tcx, typeck, stmt)?;
-    (!is_deliberate(tcx, typeck, stmt.hir_id, stmt.span)).then_some(error)
+    let error = detect_stmt(tcx, typeck, stmt, models)?;
+    (!is_deliberate(tcx, typeck, stmt.hir_id, stmt.span, models)).then_some(error)
 }
 
 /// Checks expressions for `Result::unwrap_or[_default|_else(|_| ...)]`, silent `Err(_) => {}`
@@ -399,12 +402,13 @@ pub fn check_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Ty<'tcx>> {
     if expr.span.from_expansion() {
         return None;
     }
-    let error = detect_expr(tcx, typeck, expr)?;
-    (!is_deliberate(tcx, typeck, expr.hir_id, expr.span)).then_some(error)
+    let error = detect_expr(tcx, typeck, expr, models)?;
+    (!is_deliberate(tcx, typeck, expr.hir_id, expr.span, models)).then_some(error)
 }
 
 /// A fallible `Result`'s error type when worth reporting if discarded: not an ignored error
@@ -413,14 +417,15 @@ fn discarded_result<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Ty<'tcx>> {
     if expr.span.from_expansion() {
         return None;
     }
     let err_ty = result_err_ty(tcx, typeck.expr_ty_adjusted(expr))?;
-    (!is_ignored_err_type(tcx, err_ty)
-        && !is_benign_discarded_expr(tcx, typeck, expr)
-        && !logged_result(tcx, expr))
+    (!is_ignored_err_type(tcx, err_ty, models)
+        && !is_benign_discarded_expr(tcx, typeck, expr, models)
+        && !logged_result(tcx, expr, models))
     .then_some(err_ty)
 }
 
@@ -428,11 +433,12 @@ fn detect_stmt<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     stmt: &'tcx Stmt<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Ty<'tcx>> {
     let (expr, error) = match stmt.kind {
         StmtKind::Let(local) => {
             let init = local.init?;
-            let error = discarded_result(tcx, typeck, init)?;
+            let error = discarded_result(tcx, typeck, init, models)?;
             match local.pat.kind {
                 PatKind::Wild => (init, error),
                 PatKind::Binding(_, binding, ident, None)
@@ -446,10 +452,10 @@ fn detect_stmt<'tcx>(
         }
         StmtKind::Semi(expr) => match expr.kind {
             ExprKind::MethodCall(seg, receiver, [], _) if seg.ident.as_str() == "ok" => {
-                (receiver, discarded_result(tcx, typeck, receiver)?)
+                (receiver, discarded_result(tcx, typeck, receiver, models)?)
             }
             ExprKind::Call(callee, [arg]) if is_mem_drop(tcx, typeck, callee) => {
-                (arg, discarded_result(tcx, typeck, arg)?)
+                (arg, discarded_result(tcx, typeck, arg, models)?)
             }
             _ => return None,
         },
@@ -462,6 +468,7 @@ pub fn detect_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> Option<Ty<'tcx>> {
     match expr.kind {
         ExprKind::MethodCall(seg, receiver, args, _) => {
@@ -472,13 +479,15 @@ pub fn detect_expr<'tcx>(
             let err_ty = result_err_ty(tcx, typeck.expr_ty_adjusted(receiver))?;
             // `.map_err(|e| warn!(..)).unwrap_or_default()` and
             // `.unwrap_or_else(|_| { warn!(..); x })` log the error: `log-and-swallow`'s.
-            if is_ignored_err_type(tcx, err_ty)
-                || is_benign_fallback_receiver(tcx, typeck, receiver)
-                || logged_result(tcx, receiver)
-                || in_log_macro(tcx, expr.hir_id)
+            if is_ignored_err_type(tcx, err_ty, models)
+                || is_benign_fallback_receiver(tcx, typeck, receiver, models)
+                || logged_result(tcx, receiver, models)
+                || in_log_macro(tcx, expr.hir_id, models)
                 || borrowed_result_handled_later(tcx, typeck, expr, receiver)
                 || (name == "unwrap_or_else"
-                    && args.first().is_some_and(|arg| closure_logs(tcx, arg)))
+                    && args
+                        .first()
+                        .is_some_and(|arg| closure_logs(tcx, arg, models)))
             {
                 return None;
             }
@@ -498,7 +507,7 @@ pub fn detect_expr<'tcx>(
         }
         ExprKind::Match(scrutinee, arms, MatchSource::Normal) => {
             let err_ty = result_err_ty(tcx, typeck.expr_ty_adjusted(scrutinee))?;
-            if is_ignored_err_type(tcx, err_ty) {
+            if is_ignored_err_type(tcx, err_ty, models) {
                 return None;
             }
             arms.iter()
@@ -518,8 +527,8 @@ pub fn detect_expr<'tcx>(
             {
                 return None;
             }
-            let err_ty = discarded_result(tcx, typeck, let_expr.init)?;
-            is_io_or_parse_error(tcx, err_ty).then_some(err_ty)
+            let err_ty = discarded_result(tcx, typeck, let_expr.init, models)?;
+            is_io_or_parse_error(tcx, err_ty, models).then_some(err_ty)
         }
         _ => None,
     }
@@ -527,10 +536,16 @@ pub fn detect_expr<'tcx>(
 
 /// A discard the author chose visibly: explained by a comment on the same or the previous
 /// line, made while already returning another error, or inside a function that builds errors.
-fn is_deliberate(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, hir_id: HirId, span: Span) -> bool {
+fn is_deliberate(
+    tcx: TyCtxt<'_>,
+    typeck: &TypeckResults<'_>,
+    hir_id: HirId,
+    span: Span,
+    models: &ActiveModels,
+) -> bool {
     explained_by_comment(tcx, span)
         || on_error_path(tcx, hir_id)
-        || builds_errors(tcx, typeck.hir_owner.def_id)
+        || builds_errors(tcx, typeck.hir_owner.def_id, models)
 }
 
 /// `let _ = self.print(); // Swallow broken pipe errors`, or such a comment on the line above.
@@ -712,7 +727,7 @@ fn returns_err_after(block: &Block<'_>, child: HirId) -> bool {
 
 /// `#[cold]` error paths and functions that return an error value are building the error the
 /// caller will see; a fallback inside them is part of that construction.
-pub fn builds_errors(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
+pub fn builds_errors(tcx: TyCtxt<'_>, owner: LocalDefId, models: &ActiveModels) -> bool {
     if !matches!(tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn) {
         return false;
     }
@@ -729,47 +744,27 @@ pub fn builds_errors(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
         .skip_normalization()
         .skip_binder()
         .output();
-    is_error_type(tcx, output)
+    is_error_type(tcx, output, models)
 }
 
 pub(crate) fn error_trait(tcx: TyCtxt<'_>) -> Option<DefId> {
     tcx.get_diagnostic_item(Symbol::intern("Error"))
 }
 
-/// A type implementing `std::error::Error` (or `anyhow::Error` / `eyre::Report`).
-pub fn is_error_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+/// A type implementing `std::error::Error` (or a modeled error container like `anyhow::Error` / `eyre::Report`).
+pub fn is_error_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, models: &ActiveModels) -> bool {
     let ty::Adt(adt, _) = ty.kind() else {
         return false;
     };
-    let krate = tcx.crate_name(adt.did().krate);
-    let name = tcx.item_name(adt.did());
-    if matches!(
-        (krate.as_str(), name.as_str()),
-        ("anyhow", "Error") | ("eyre", "Report")
-    ) {
+    if paths::lookup_set(tcx, adt.did(), &models.silent_error.error_containers).is_some() {
         return true;
     }
     error_trait(tcx).is_some_and(|error| tcx.non_blanket_impls_for_ty(error, ty).next().is_some())
 }
 
-/// Third-party I/O, network, database and parse errors worth handling when ignored.
-const IO_OR_PARSE_ERRORS: [(&str, &str); 11] = [
-    ("serde_json", "Error"),
-    ("serde_yaml", "Error"),
-    ("toml", "Error"),
-    ("csv", "Error"),
-    ("url", "ParseError"),
-    ("reqwest", "Error"),
-    ("hyper", "Error"),
-    ("ureq", "Error"),
-    ("rusqlite", "Error"),
-    ("sqlx_core", "Error"),
-    ("tokio_postgres", "Error"),
-];
-
-/// `std::io::Error`, the standard parse errors, and well-known I/O, network, database and
+/// `std::io::Error`, the standard parse errors, and modeled third-party I/O, network, database and
 /// parse errors: the failures an `if let Ok(..)` without `else` hides from the user.
-fn is_io_or_parse_error<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+fn is_io_or_parse_error<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, models: &ActiveModels) -> bool {
     let ty::Adt(adt, _) = ty.kind() else {
         return false;
     };
@@ -789,7 +784,7 @@ fn is_io_or_parse_error<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
                 | "FromUtf16Error"
         ) || (name == "Error" && in_module(tcx, adt.did(), "io"));
     }
-    IO_OR_PARSE_ERRORS.contains(&(krate, name))
+    paths::lookup_set(tcx, adt.did(), &models.silent_error.known_error_types).is_some()
 }
 
 pub fn in_module(tcx: TyCtxt<'_>, def_id: DefId, module: &str) -> bool {
@@ -806,18 +801,7 @@ pub fn in_module(tcx: TyCtxt<'_>, def_id: DefId, module: &str) -> bool {
     false
 }
 
-pub(crate) fn fn_def(typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> Option<DefId> {
-    let ExprKind::Path(ref qpath) = callee.kind else {
-        return None;
-    };
-    if typeck.hir_owner != callee.hir_id.owner {
-        return None;
-    }
-    match typeck.qpath_res(qpath, callee.hir_id) {
-        Res::Def(DefKind::Fn | DefKind::AssocFn, did) => Some(did),
-        _ => None,
-    }
-}
+pub(crate) use crate::paths::fn_def;
 
 /// `if let Ok(entries) = fs::read_dir(dir) { .. }`: walk what exists; a missing directory
 /// means there is nothing to do.
@@ -925,49 +909,64 @@ pub fn is_benign_discarded_expr<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     let expr = peel_await_and_drop(expr);
     match expr.kind {
         ExprKind::MethodCall(seg, receiver, _, _) => {
             let method = seg.ident.as_str();
-            if method == "flush" {
-                return is_known_flush(tcx, typeck, expr);
+            if method == "flush" && is_std_flush(tcx, typeck, expr) {
+                return true;
             }
-            if matches!(method, "write_all" | "write" | "write_fmt") {
-                return is_stdio_ty(tcx, typeck.expr_ty_adjusted(receiver));
+            if matches!(method, "write_all" | "write" | "write_fmt")
+                && is_stdio_ty(tcx, typeck.expr_ty_adjusted(receiver))
+            {
+                return true;
             }
-            if matches!(method, "send" | "try_send") {
-                return is_channel_sender_ty(tcx, typeck.expr_ty_adjusted(receiver));
+            if matches!(method, "send" | "try_send")
+                && is_channel_sender_ty(tcx, typeck.expr_ty_adjusted(receiver), models)
+            {
+                return true;
             }
-            if method == "set" {
-                return is_once_cell_ty(tcx, typeck.expr_ty_adjusted(receiver));
+            if method == "set" && is_std_once_cell_ty(tcx, typeck.expr_ty_adjusted(receiver)) {
+                return true;
             }
-            if method == "install_default" {
-                return is_rustls_install_default(tcx, typeck, expr);
-            }
-            false
+            typeck.hir_owner == expr.hir_id.owner
+                && typeck
+                    .type_dependent_def_id(expr.hir_id)
+                    .is_some_and(|did| {
+                        paths::lookup_call(
+                            tcx,
+                            Some(typeck),
+                            did,
+                            expr,
+                            &models.silent_error.normal_err,
+                        )
+                        .is_some()
+                    })
         }
         ExprKind::Call(callee, args) => fn_def(typeck, callee).is_some_and(|did| {
             (tcx.crate_name(did.krate).as_str() == "js_sys" && tcx.item_name(did).as_str() == "set")
-                || is_timeout_on_signal(tcx, typeck, did, args)
+                || is_timeout_on_signal(tcx, typeck, did, args, models)
+                || paths::lookup_call(
+                    tcx,
+                    Some(typeck),
+                    did,
+                    expr,
+                    &models.silent_error.normal_err,
+                )
+                .is_some()
         }),
         _ => false,
     }
 }
 
-/// `flush()` of the standard, Tokio or futures writer traits: a best-effort flush.
-fn is_known_flush(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>) -> bool {
+/// `flush()` of the standard library writer trait: a best-effort flush.
+fn is_std_flush(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>) -> bool {
     typeck.hir_owner == call.hir_id.owner
         && typeck
             .type_dependent_def_id(call.hir_id)
-            .is_some_and(|did| {
-                let krate = tcx.crate_name(did.krate);
-                STD.contains(&krate.as_str())
-                    || matches!(
-                        krate.as_str(),
-                        "tokio" | "futures_util" | "futures_io" | "async_std"
-                    )
-            })
+            .is_some_and(|did| STD.contains(&tcx.crate_name(did.krate).as_str()))
 }
 
 fn is_stdio_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
@@ -981,41 +980,25 @@ fn is_stdio_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
         )
 }
 
-fn is_channel_sender_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+fn is_channel_sender_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, models: &ActiveModels) -> bool {
     let ty::Adt(adt, _) = ty.peel_refs().kind() else {
         return false;
     };
-    CHANNELS.contains(&tcx.crate_name(adt.did().krate).as_str())
+    is_channel_crate(tcx.crate_name(adt.did().krate).as_str(), models)
         && matches!(
             tcx.item_name(adt.did()).as_str(),
             "Sender" | "SyncSender" | "UnboundedSender"
         )
 }
 
-/// `OnceLock::set`, `OnceCell::set` and `SetOnce::set`: `Err` only means another caller
+/// `std::sync::OnceLock::set` / `core::cell::OnceCell::set`: `Err` only means another caller
 /// initialized the cell first.
-fn is_once_cell_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+fn is_std_once_cell_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     let ty::Adt(adt, _) = ty.peel_refs().kind() else {
         return false;
     };
-    let krate = tcx.crate_name(adt.did().krate);
-    let name = tcx.item_name(adt.did());
-    match krate.as_str() {
-        k if STD.contains(&k) => matches!(name.as_str(), "OnceLock" | "OnceCell"),
-        "once_cell" => name.as_str() == "OnceCell",
-        "tokio" => matches!(name.as_str(), "OnceCell" | "SetOnce"),
-        _ => false,
-    }
-}
-
-/// `rustls::crypto::CryptoProvider::install_default()`: `Err` only means a default provider was
-/// already installed.
-fn is_rustls_install_default(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>) -> bool {
-    const TABLE: &[&str] = &["rustls::CryptoProvider::install_default"];
-    typeck.hir_owner == call.hir_id.owner
-        && typeck
-            .type_dependent_def_id(call.hir_id)
-            .is_some_and(|did| paths::lookup(tcx, did, TABLE, |path| *path).is_some())
+    STD.contains(&tcx.crate_name(adt.did().krate).as_str())
+        && matches!(tcx.item_name(adt.did()).as_str(), "OnceLock" | "OnceCell")
 }
 
 /// `tokio::time::timeout(d, notify.notified()).await` / `timeout(d, token.cancelled()).await`:
@@ -1025,15 +1008,9 @@ fn is_timeout_on_signal<'tcx>(
     typeck: &TypeckResults<'tcx>,
     did: DefId,
     args: &'tcx [Expr<'tcx>],
+    models: &ActiveModels,
 ) -> bool {
-    const TIMEOUTS: &[&str] = &["tokio::time::timeout", "tokio::time::timeout_at"];
-    const SIGNALS: &[&str] = &[
-        "tokio::sync::Notify::notified",
-        "tokio::sync::Notify::notified_owned",
-        "tokio_util::sync::CancellationToken::cancelled",
-        "tokio_util::sync::CancellationToken::cancelled_owned",
-    ];
-    if paths::lookup(tcx, did, TIMEOUTS, |path| *path).is_none() {
+    if paths::lookup_set(tcx, did, &models.time_in_test.timeouts).is_none() {
         return false;
     }
     let Some(mut fut) = args.get(1) else {
@@ -1055,7 +1032,16 @@ fn is_timeout_on_signal<'tcx>(
         && typeck.hir_owner == fut.hir_id.owner
         && typeck
             .type_dependent_def_id(fut.hir_id)
-            .is_some_and(|sig_did| paths::lookup(tcx, sig_did, SIGNALS, |path| *path).is_some())
+            .is_some_and(|sig_did| {
+                paths::lookup_call(
+                    tcx,
+                    Some(typeck),
+                    sig_did,
+                    fut,
+                    &models.silent_error.timeout_waits,
+                )
+                .is_some()
+            })
 }
 
 /// `handle.abort(); let _ = handle.await;`: awaiting a `tokio::task::JoinHandle` after
@@ -1106,9 +1092,9 @@ fn aborted_join_handle<'tcx>(
         })
 }
 
-/// A fallback evaluated directly as an argument of a `log::*` or `tracing::*` macro is
+/// A fallback evaluated directly as an argument of a modeled logging macro is
 /// diagnostic formatting only and cannot affect program behavior.
-fn in_log_macro(tcx: TyCtxt<'_>, hir_id: HirId) -> bool {
+fn in_log_macro(tcx: TyCtxt<'_>, hir_id: HirId, models: &ActiveModels) -> bool {
     for (_, node) in tcx.hir_parent_iter(hir_id).take(32) {
         match node {
             Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => return false,
@@ -1116,7 +1102,7 @@ fn in_log_macro(tcx: TyCtxt<'_>, hir_id: HirId) -> bool {
                 if matches!(parent.kind, ExprKind::Closure(_)) && !parent.span.from_expansion() {
                     return false;
                 }
-                if from_log_crate(tcx, parent.span) {
+                if from_log_crate(tcx, parent.span, models) {
                     return true;
                 }
             }
@@ -1126,14 +1112,17 @@ fn in_log_macro(tcx: TyCtxt<'_>, hir_id: HirId) -> bool {
     false
 }
 
-fn from_log_crate(tcx: TyCtxt<'_>, mut span: Span) -> bool {
+fn from_log_crate(tcx: TyCtxt<'_>, mut span: Span, models: &ActiveModels) -> bool {
     for _ in 0..16 {
         if !span.from_expansion() {
             return false;
         }
         let expn = span.ctxt().outer_expn_data();
         if let Some(did) = expn.macro_def_id
-            && LOG_CRATES.contains(&tcx.crate_name(did.krate).as_str())
+            && models
+                .silent_error
+                .log_crates
+                .contains(tcx.crate_name(did.krate).as_str())
         {
             return true;
         }
@@ -1304,6 +1293,7 @@ fn is_benign_fallback_receiver<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     mut expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
 ) -> bool {
     for _ in 0..4 {
         expr = peel_await_and_drop(expr);
@@ -1314,11 +1304,23 @@ fn is_benign_fallback_receiver<'tcx>(
                     expr = receiver;
                     continue;
                 }
-                if matches!(name, "canonicalize" | "metadata" | "symlink_metadata")
-                    && let Some(did) = typeck.type_dependent_def_id(expr.hir_id)
-                    && tcx.crate_name(did.krate).as_str() == "std"
-                {
-                    return true;
+                if let Some(did) = typeck.type_dependent_def_id(expr.hir_id) {
+                    if matches!(name, "canonicalize" | "metadata" | "symlink_metadata")
+                        && tcx.crate_name(did.krate).as_str() == "std"
+                    {
+                        return true;
+                    }
+                    if paths::lookup_call(
+                        tcx,
+                        Some(typeck),
+                        did,
+                        expr,
+                        &models.silent_error.optional_api,
+                    )
+                    .is_some()
+                    {
+                        return true;
+                    }
                 }
                 return false;
             }
@@ -1345,8 +1347,14 @@ fn is_benign_fallback_receiver<'tcx>(
                     {
                         return true;
                     }
-                    if krate.as_str() == "tracing_subscriber"
-                        && matches!(name.as_str(), "try_from_default_env" | "try_from_env")
+                    if paths::lookup_call(
+                        tcx,
+                        Some(typeck),
+                        did,
+                        expr,
+                        &models.silent_error.optional_api,
+                    )
+                    .is_some()
                     {
                         return true;
                     }

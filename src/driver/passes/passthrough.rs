@@ -21,6 +21,7 @@ use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, GenericArgKind, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{
     CanonicalKey, ConversionTrait, CrateFacts, RawConversion, RawLayerFn, RawLayerType, WireLayer,
 };
@@ -31,27 +32,18 @@ use crate::files::span_location;
 use crate::keys::KeyBuilder;
 use crate::paths;
 
-/// Lock methods whose guard a forwarder may call through: `self.repo.lock().await.get(id)`.
-const LOCKS: [&str; 13] = [
+/// Standard library lock methods whose guard a forwarder may call through.
+const STD_LOCKS: [&str; 3] = [
     "std::sync::Mutex::lock",
     "std::sync::RwLock::read",
     "std::sync::RwLock::write",
-    "tokio::sync::Mutex::lock",
-    "tokio::sync::RwLock::read",
-    "tokio::sync::RwLock::write",
-    "lock_api::Mutex::lock",
-    "lock_api::RwLock::read",
-    "lock_api::RwLock::write",
-    "futures_util::lock::Mutex::lock",
-    "async_lock::Mutex::lock",
-    "async_lock::RwLock::read",
-    "async_lock::RwLock::write",
 ];
 
 /// Adds this unit's layer functions and their types to `facts` (production units only).
 pub fn extract<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
+    models: &ActiveModels,
     ws_root: &Path,
     facts: &mut CrateFacts,
 ) {
@@ -77,7 +69,7 @@ pub fn extract<'tcx>(
             types.insert(key.clone(), layer_type(tcx, ws_root, key, adt, &derefs));
         }
         let (file, line, column) = span_location(tcx, ws_root, span);
-        let target = forwards_to(tcx, keys, owner)
+        let target = forwards_to(tcx, keys, models, owner)
             .filter(|&callee| callee != owner.to_def_id())
             .and_then(|callee| Some((keys.key_for_def(callee)?, target_layer(tcx, keys, callee)?)))
             .filter(|(_, target)| *target != layer);
@@ -548,12 +540,14 @@ fn is_ffi(tcx: TyCtxt<'_>, owner: LocalDefId, span: Span) -> bool {
 fn forwards_to<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
+    models: &ActiveModels,
     owner: LocalDefId,
 ) -> Option<DefId> {
     let body = tcx.hir_body_owned_by(owner);
     let reader = Reader {
         tcx,
         keys,
+        models,
         typeck: tcx.typeck(owner),
         params: body.params,
     };
@@ -563,6 +557,7 @@ fn forwards_to<'tcx>(
 struct Reader<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
+    models: &'a ActiveModels,
     typeck: &'tcx TypeckResults<'tcx>,
     params: &'tcx [hir::Param<'tcx>],
 }
@@ -711,7 +706,10 @@ impl<'tcx> Reader<'_, 'tcx> {
     fn is_lock(&self, call: &Expr<'_>) -> bool {
         self.typeck
             .type_dependent_def_id(call.hir_id)
-            .is_some_and(|did| paths::lookup(self.tcx, did, &LOCKS, |path| path).is_some())
+            .is_some_and(|did| {
+                paths::lookup(self.tcx, did, &STD_LOCKS, |path| path).is_some()
+                    || paths::lookup_set(self.tcx, did, &self.models.passthrough.locks).is_some()
+            })
     }
 
     /// An argument that hands on a parameter, `self`, or a field of either unchanged.

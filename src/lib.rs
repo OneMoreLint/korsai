@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 pub use config::{Color, Configuration, Fixing, Format, Request, USAGE, parse};
 pub use diagnostic::{Change, Diagnostic, Edit, Error, Lint, Location, Note};
+pub use facts::models;
 pub use fix::{Fixed, fix, render as render_fixed};
 pub use rules::Profile;
 
@@ -66,7 +67,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
     };
-    let program = facts::analyze(located, configuration)?;
+    let program = facts::analyze(located, configuration, settings.models())?;
     let mut diagnostics = lints::check(&program, settings.options(), |file| {
         settings.generated(file)
     });

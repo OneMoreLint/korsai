@@ -11,6 +11,8 @@ use serde::de::DeserializeOwned;
 
 use crate::config::Configuration;
 use crate::diagnostic::{Error, Lint};
+use crate::models::normalize_crate_name;
+use crate::models::schema::{InlineModels, ModelsConfig};
 use crate::rules::{Profile, RULES, parse_profile, parse_rule};
 
 pub const FILE_NAME: &str = "korsai.toml";
@@ -31,6 +33,12 @@ struct File {
     include_xtask: bool,
     #[serde(default)]
     rules: BTreeMap<String, toml::Table>,
+    /// Either a list of external model TOML paths (`models = ["a.toml"]`) or an inline
+    /// `[models]` table with project-local rules (and optional `files = [...]`).
+    models: Option<toml::Value>,
+    /// Built-in crate model names to disable (`disable_models = ["hmac"]`).
+    #[serde(default)]
+    disable_models: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +114,7 @@ pub struct Settings {
     pub workspace: PathBuf,
     selected: BTreeSet<Lint>,
     options: RuleOptions,
+    models: ModelsConfig,
     exclude_paths: Vec<String>,
     generated: Vec<String>,
 }
@@ -130,11 +139,13 @@ impl Settings {
         let (file, source) = read(&workspace)?;
         let in_file = |error: Error| Error::new(format!("{source}: {error}"));
         let (switches, options) = rule_tables(&file.rules).map_err(in_file)?;
+        let models = parse_models(&file).map_err(in_file)?;
         let selected = select(configuration, &file, &switches).map_err(in_file)?;
         Ok(Settings {
             workspace,
             selected,
             options,
+            models,
             exclude_paths: file
                 .exclude_paths
                 .into_iter()
@@ -152,6 +163,11 @@ impl Settings {
     #[must_use]
     pub fn options(&self) -> &RuleOptions {
         &self.options
+    }
+
+    #[must_use]
+    pub fn models(&self) -> &ModelsConfig {
+        &self.models
     }
 
     #[must_use]
@@ -258,6 +274,40 @@ fn typed<T: DeserializeOwned>(table: toml::Table) -> Result<T, String> {
         .map_err(|error: toml::de::Error| error.message().to_owned())
 }
 
+fn parse_models(file: &File) -> Result<ModelsConfig, Error> {
+    let mut config = ModelsConfig {
+        disable_models: file
+            .disable_models
+            .iter()
+            .map(|name| normalize_crate_name(name))
+            .collect(),
+        ..ModelsConfig::default()
+    };
+    let Some(value) = &file.models else {
+        return Ok(config);
+    };
+    match value {
+        toml::Value::Array(_) => {
+            config.files = value
+                .clone()
+                .try_into::<Vec<String>>()
+                .map_err(|error| Error::new(format!("`models`: {}", error.message())))?;
+        }
+        toml::Value::Table(_) => {
+            config.inline = value
+                .clone()
+                .try_into::<InlineModels>()
+                .map_err(|error| Error::new(format!("[models]: {}", error.message())))?;
+        }
+        _ => {
+            return Err(Error::new(
+                "`models` must be a list of file paths or a `[models]` table",
+            ));
+        }
+    }
+    Ok(config)
+}
+
 fn select(
     configuration: &Configuration,
     file: &File,
@@ -352,7 +402,7 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::matches_path;
+    use super::{File, matches_path, parse_models};
 
     #[test]
     fn globs_match_files_and_directories() {
@@ -368,5 +418,68 @@ mod tests {
         assert!(!matches_path("src/*.rs", "src/net/mod.rs/x"));
         assert!(!matches_path("src/gen", "src/generated/a.rs"));
         assert!(!matches_path("*.rs", "src/lib.rs"));
+    }
+
+    #[test]
+    fn models_list_and_disable_models_parse_and_normalize() {
+        let file: File = toml::from_str(
+            r#"
+models = ["models/a.toml", "models/b.toml"]
+disable_models = ["hmac", "serde-json"]
+"#,
+        )
+        .unwrap();
+        let models = parse_models(&file).unwrap();
+        assert_eq!(models.files, vec!["models/a.toml", "models/b.toml"]);
+        assert!(models.disable_models.contains("hmac"));
+        assert!(models.disable_models.contains("serde_json"));
+    }
+
+    #[test]
+    fn inline_models_table_parses_all_sections_and_files() {
+        let file: File = toml::from_str(
+            r#"
+[models]
+files = ["extra.toml"]
+
+[models.time_in_test]
+sleep = ["custom::sleep"]
+now = ["custom::now"]
+
+[models.panics]
+infallible = ["custom::ok"]
+
+[models.silent_error]
+normal_err = ["custom::close"]
+
+[models.blocking]
+calls = ["custom::sync_io"]
+"#,
+        )
+        .unwrap();
+        let models = parse_models(&file).unwrap();
+        assert_eq!(models.inline.files, vec!["extra.toml"]);
+        assert!(models.inline.time_in_test.sleep.contains("custom::sleep"));
+        assert!(models.inline.time_in_test.now.contains("custom::now"));
+        assert!(models.inline.panics.infallible.contains("custom::ok"));
+        assert!(
+            models
+                .inline
+                .silent_error
+                .normal_err
+                .contains("custom::close")
+        );
+        assert!(models.inline.blocking.calls.contains("custom::sync_io"));
+    }
+
+    #[test]
+    fn unknown_field_or_bad_type_in_models_is_rejected() {
+        let bad_field: File = toml::from_str("[models.panics]\nbogus = [\"a::b\"]\n").unwrap();
+        let err = parse_models(&bad_field).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let bad_type: File = toml::from_str("models = 123\n").unwrap();
+        let err = parse_models(&bad_type).unwrap_err();
+        assert!(err.to_string().contains("list of file paths"), "{err}");
     }
 }

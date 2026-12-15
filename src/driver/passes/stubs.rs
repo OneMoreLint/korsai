@@ -13,6 +13,7 @@ use rustc_hir::{self as hir, Expr, ExprKind, LocalSource, PatKind, QPath, StmtKi
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::RawStubFn;
 
 use crate::errors;
@@ -61,10 +62,15 @@ const TARGET_CFGS: [&str; 6] = [
     "target_env",
 ];
 
-pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Vec<RawStubFn> {
+pub fn collect(
+    tcx: TyCtxt<'_>,
+    keys: &KeyBuilder<'_, '_>,
+    models: &ActiveModels,
+    ws_root: &Path,
+) -> Vec<RawStubFn> {
     let mut found = Vec::new();
     for owner in tcx.hir_body_owners() {
-        if let Some(stub) = stub(tcx, keys, ws_root, owner) {
+        if let Some(stub) = stub(tcx, keys, models, ws_root, owner) {
             found.push(stub);
         }
     }
@@ -74,6 +80,7 @@ pub fn collect(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>, ws_root: &Path) -> Ve
 fn stub(
     tcx: TyCtxt<'_>,
     keys: &KeyBuilder<'_, '_>,
+    models: &ActiveModels,
     ws_root: &Path,
     owner: LocalDefId,
 ) -> Option<RawStubFn> {
@@ -94,6 +101,7 @@ fn stub(
         tcx.typeck(owner),
         body.value,
         tcx.asyncness(did).is_async(),
+        models,
     )?;
     if is_noop_by_name(tcx, did) || is_platform_variant(tcx, owner) {
         return None;
@@ -173,6 +181,7 @@ fn constant_body<'tcx>(
     typeck: &'tcx TypeckResults<'tcx>,
     mut expr: &'tcx Expr<'tcx>,
     mut in_async_fn: bool,
+    models: &ActiveModels,
 ) -> Option<&'tcx Expr<'tcx>> {
     loop {
         expr = match expr.kind {
@@ -189,7 +198,7 @@ fn constant_body<'tcx>(
                 } else {
                     return None;
                 };
-                if !rest.iter().all(|stmt| is_ignorable(tcx, stmt)) {
+                if !rest.iter().all(|stmt| is_ignorable(tcx, stmt, models)) {
                     return None;
                 }
                 last
@@ -204,9 +213,9 @@ fn constant_body<'tcx>(
     }
 }
 
-fn is_ignorable(tcx: TyCtxt<'_>, stmt: &hir::Stmt<'_>) -> bool {
+fn is_ignorable(tcx: TyCtxt<'_>, stmt: &hir::Stmt<'_>, models: &ActiveModels) -> bool {
     // Everything a printing or logging macro expands to, its own `let`s and items included.
-    if errors::logging_macro(tcx, stmt.span, errors::LogFilter::Any).is_some() {
+    if errors::logging_macro(tcx, stmt.span, errors::LogFilter::Any, models).is_some() {
         return true;
     }
     match stmt.kind {
@@ -217,9 +226,10 @@ fn is_ignorable(tcx: TyCtxt<'_>, stmt: &hir::Stmt<'_>) -> bool {
         }
         StmtKind::Item(_) => true,
         StmtKind::Semi(expr) | StmtKind::Expr(expr) => {
-            errors::logging_macro(tcx, expr.span, errors::LogFilter::Any).is_some()
+            errors::logging_macro(tcx, expr.span, errors::LogFilter::Any, models).is_some()
                 || matches!(expr.kind, ExprKind::Block(block, None)
-                    if block.expr.is_none() && block.stmts.iter().all(|stmt| is_ignorable(tcx, stmt)))
+                    if block.expr.is_none()
+                        && block.stmts.iter().all(|stmt| is_ignorable(tcx, stmt, models)))
         }
     }
 }

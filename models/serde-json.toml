@@ -1,0 +1,6 @@
+[crate]
+name = "serde_json"
+version = "*"
+
+[silent_error]
+known_error_types = ["serde_json::Error"]

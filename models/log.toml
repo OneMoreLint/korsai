@@ -1,0 +1,10 @@
+[crate]
+name = "log"
+version = "*"
+
+[silent_error]
+log_crates = ["log"]
+normal_err = [
+    "log::set_boxed_logger",
+    "log::set_logger",
+]

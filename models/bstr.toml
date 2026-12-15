@@ -1,0 +1,13 @@
+[crate]
+name = "bstr"
+version = ">=1.0, <2.0"
+
+[panics]
+len_methods = [
+    "bstr::BStr::len",
+    "bstr::BString::len",
+]
+slice_types = [
+    "bstr::BStr",
+    "bstr::BString",
+]

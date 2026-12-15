@@ -1,0 +1,16 @@
+[crate]
+name = "tonic"
+version = "*"
+
+[time_in_test]
+real_io = [
+    "tonic::transport::Endpoint::connect",
+    "tonic::transport::Endpoint::connect_lazy",
+    "tonic::transport::Router::serve",
+    "tonic::transport::Router::serve_with_incoming",
+    "tonic::transport::Server::serve",
+    "tonic::transport::Server::serve_with_incoming",
+]
+
+[silent_error]
+known_error_types = ["tonic::Status"]

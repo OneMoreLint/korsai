@@ -1703,6 +1703,7 @@ fn exclude_and_setup_target_options() {
     assert!(korsai::parse(args("setup somewhere")).is_err());
 }
 
+mod models;
 mod ux;
 
 fn located(found: &[korsai::Diagnostic]) -> BTreeSet<(String, String, String)> {

@@ -7,8 +7,10 @@ use rustc_hir::{
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::sym;
 
+use korsai::models::schema::ActiveModels;
+
 use super::places::{
-    Place, Range, callee, calls, dominating, immutable_let_init, length_of, range, seen,
+    Place, Range, callee, calls, dominating, immutable_let_init, is_ok_or, length_of, range, seen,
     stable_between,
 };
 use super::{int_literal, is_variant_pattern};
@@ -21,6 +23,7 @@ pub struct Bounds<'a, 'tcx> {
     pub tcx: TyCtxt<'tcx>,
     pub typeck: &'a TypeckResults<'tcx>,
     pub at: &'tcx Expr<'tcx>,
+    pub models: &'a ActiveModels,
 }
 
 /// The largest value an expression may have.
@@ -63,14 +66,6 @@ const SUBSLICES: &[&str] = &["core::slice::get", "core::slice::get_mut"];
 
 /// The methods that cut a slice in two at a position.
 const SPLITS: &[&str] = &["core::slice::split_at"];
-
-/// The methods that turn an `Option` into a `Result` with the same value.
-const OK_OR: &[&str] = &[
-    "core::option::Option::ok_or",
-    "core::option::Option::ok_or_else",
-    "anyhow::Context::context",
-    "anyhow::Context::with_context",
-];
 
 /// The sums that return `None` on overflow instead of a wrong value.
 const CHECKED_ADD: &[&str] = &["core::num::checked_add"];
@@ -209,19 +204,14 @@ impl<'tcx> Bounds<'_, 'tcx> {
         }
     }
 
-    /// A slice, an array, a `Vec` or a byte buffer, behind any references or deref coercion.
+    /// A slice, an array, a `Vec` or a modeled byte buffer/sequence, behind any references or deref coercion.
     fn has_positions(&self, expr: &Expr<'_>) -> bool {
         match self.typeck.expr_ty_adjusted(expr).peel_refs().kind() {
             ty::Slice(_) | ty::Array(..) => true,
             ty::Adt(adt, _) => {
                 self.tcx.is_diagnostic_item(sym::Vec, adt.did())
-                    || paths::lookup(
-                        self.tcx,
-                        adt.did(),
-                        &["bytes::Bytes", "alloy_primitives::Bytes"],
-                        |path| path,
-                    )
-                    .is_some()
+                    || paths::lookup_set(self.tcx, adt.did(), &self.models.panics.slice_types)
+                        .is_some()
             }
             _ => false,
         }
@@ -380,7 +370,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
             }
             ExprKind::MethodCall(segment, receiver, args, _) => {
                 let def_id = self.typeck.type_dependent_def_id(expr.hir_id)?;
-                if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
+                if is_ok_or(self.tcx, def_id, self.models) {
                     return self.fixed_len(receiver);
                 }
                 if args.is_empty()
@@ -518,7 +508,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
             };
         }
         if let Limit::Len(place, 0) = limit
-            && length_of(self.tcx, self.typeck, expr).as_ref() == Some(place)
+            && length_of(self.tcx, self.typeck, expr, self.models).as_ref() == Some(place)
         {
             return stable_between(self.tcx, self.typeck, place, expr, self.at);
         }
@@ -642,8 +632,15 @@ impl<'tcx> Bounds<'_, 'tcx> {
         if let Some(value) = self.constant(expr) {
             return value >= least;
         }
-        if let Some(place) = length_of(self.tcx, self.typeck, expr) {
-            return super::proofs::length_at_least(self.tcx, self.typeck, self.at, &place, least);
+        if let Some(place) = length_of(self.tcx, self.typeck, expr, self.models) {
+            return super::proofs::length_at_least(
+                self.tcx,
+                self.typeck,
+                self.at,
+                &place,
+                least,
+                self.models,
+            );
         }
         match expr.kind {
             ExprKind::DropTemps(inner) => self.at_least(inner, least, hops),
@@ -763,7 +760,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
             (Extent::Of(first), Extent::Of(second)) => first == second,
             (Extent::Of(place), Extent::Value(value))
             | (Extent::Value(value), Extent::Of(place)) => {
-                length_of(self.tcx, self.typeck, value).as_ref() == Some(place)
+                length_of(self.tcx, self.typeck, value, self.models).as_ref() == Some(place)
                     && stable_between(self.tcx, self.typeck, place, value, self.at)
             }
             (Extent::Value(first), Extent::Value(second)) => {
@@ -977,7 +974,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
             return None;
         };
         let def_id = self.typeck.type_dependent_def_id(call.hir_id)?;
-        if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
+        if is_ok_or(self.tcx, def_id, self.models) {
             return self.subslice(receiver);
         }
         paths::lookup(self.tcx, def_id, SUBSLICES, |path| path)?;
@@ -1019,7 +1016,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
             }
             ExprKind::MethodCall(_, receiver, args, _) => {
                 let def_id = self.typeck.type_dependent_def_id(end.hir_id)?;
-                if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
+                if is_ok_or(self.tcx, def_id, self.models) {
                     return self.added_to(start, receiver, hops);
                 }
                 paths::lookup(self.tcx, def_id, CHECKED_ADD, |path| path)?;
@@ -1089,8 +1086,9 @@ impl<'tcx> Bounds<'_, 'tcx> {
                     && Place::of(first).is_some_and(|place| Place::of(second) == Some(place))
             }
             (ExprKind::MethodCall(..), ExprKind::MethodCall(..)) => {
-                length_of(self.tcx, self.typeck, a)
-                    .is_some_and(|place| length_of(self.tcx, self.typeck, b) == Some(place))
+                length_of(self.tcx, self.typeck, a, self.models).is_some_and(|place| {
+                    length_of(self.tcx, self.typeck, b, self.models) == Some(place)
+                })
             }
             _ => false,
         }
@@ -1218,7 +1216,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
         let Some(def_id) = self.typeck.type_dependent_def_id(expr.hir_id) else {
             return false;
         };
-        if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
+        if is_ok_or(self.tcx, def_id, self.models) {
             return self.positive_filtered(receiver);
         }
         let [predicate] = args else {

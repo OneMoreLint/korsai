@@ -1,0 +1,19 @@
+[[crates]]
+name = "serde_yaml"
+version = "*"
+
+[crates.silent_error]
+known_error_types = ["serde_yaml::Error"]
+
+[crates.config]
+config_crates = ["serde_yaml"]
+
+[[crates]]
+name = "serde_yml"
+version = "*"
+
+[crates.silent_error]
+known_error_types = ["serde_yml::Error"]
+
+[crates.config]
+config_crates = ["serde_yml"]

@@ -1,0 +1,23 @@
+[crate]
+name = "async-std"
+version = ">=1.0, <2.0"
+
+[time_in_test]
+sleep = ["async_std::task::sleep"]
+timeouts = ["async_std::future::timeout"]
+test_macros = ["async_std::test"]
+real_io = [
+    "async_std::fs::*",
+    "async_std::net::*",
+    "async_std::task::spawn_blocking",
+]
+
+[silent_error]
+normal_err = ["async_std::io::WriteExt::flush"]
+
+[blocking]
+calls = ["async_std::task::block_on"]
+offload = ["async_std::task::spawn_blocking"]
+
+[tasks]
+spawner_crates = ["async_std"]

@@ -1,0 +1,37 @@
+[crate]
+name = "ureq"
+version = "*"
+
+[time_in_test]
+real_io = [
+    "ureq::Agent::run",
+    "ureq::delete",
+    "ureq::get",
+    "ureq::post",
+    "ureq::put",
+    "ureq::Request::call",
+    "ureq::Request::send",
+    "ureq::RequestBuilder::call",
+    "ureq::RequestBuilder::send",
+    "ureq::run",
+]
+
+[silent_error]
+known_error_types = ["ureq::Error"]
+
+[blocking]
+calls = [
+    "ureq::Agent::run",
+    "ureq::Request::call",
+    "ureq::Request::send",
+    "ureq::Request::send_bytes",
+    "ureq::Request::send_form",
+    "ureq::Request::send_json",
+    "ureq::Request::send_string",
+    "ureq::RequestBuilder::call",
+    "ureq::RequestBuilder::send",
+    "ureq::RequestBuilder::send_empty",
+    "ureq::RequestBuilder::send_form",
+    "ureq::RequestBuilder::send_json",
+    "ureq::run",
+]

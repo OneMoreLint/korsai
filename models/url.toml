@@ -1,0 +1,6 @@
+[crate]
+name = "url"
+version = ">=2.0, <3.0"
+
+[silent_error]
+known_error_types = ["url::ParseError"]

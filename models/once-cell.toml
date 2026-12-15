@@ -1,0 +1,9 @@
+[crate]
+name = "once_cell"
+version = ">=1.0, <2.0"
+
+[silent_error]
+normal_err = [
+    "once_cell::sync::OnceCell::set",
+    "once_cell::unsync::OnceCell::set",
+]

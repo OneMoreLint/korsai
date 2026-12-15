@@ -1,0 +1,22 @@
+[crate]
+name = "redis"
+version = "*"
+
+[time_in_test]
+real_io = [
+    "redis::Client::get_connection",
+    "redis::Client::get_multiplexed_async_connection",
+    "redis::Client::get_multiplexed_tokio_connection",
+    "redis::Client::open",
+]
+
+[silent_error]
+known_error_types = ["redis::RedisError"]
+
+[blocking]
+calls = [
+    "redis::Client::get_connection",
+    "redis::ConnectionLike::req_command",
+    "redis::ConnectionLike::req_packed_command",
+    "redis::ConnectionLike::req_packed_commands",
+]

@@ -187,7 +187,8 @@ pub struct ClockUse {
     /// The last line and the column after the code the fact is about.
     pub end: (u32, u32),
     pub holder: Option<ItemId>,
-    pub call: &'static str,
+    pub call: String,
+    pub is_now: bool,
 }
 
 #[derive(Debug, Clone)]

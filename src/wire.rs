@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 41;
+pub const WIRE_VERSION: u32 = 42;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -670,6 +670,9 @@ pub struct RawClock {
     pub holder: Option<CanonicalKey>,
     pub call: String,
     pub in_test: bool,
+    /// Whether this call reads a clock timestamp (`now`) rather than waiting (`sleep`).
+    #[serde(default)]
+    pub is_now: bool,
 }
 
 /// Whole-program context for `time-in-test` attached to a function.
@@ -877,27 +880,6 @@ pub struct RawSourceErasure {
     /// Where the conversion is written: "`map_err`", "the `Err` arm", "the `if let Err` branch".
     #[serde(default)]
     pub shape: String,
-}
-
-pub const CLOCK_CALLS: &[&str] = &[
-    "std::thread::sleep",
-    "std::thread::sleep_ms",
-    "std::thread::park_timeout",
-    "std::time::Instant::now",
-    "std::time::SystemTime::now",
-    "tokio::time::sleep",
-    "tokio::time::sleep_until",
-    "tokio::time::interval",
-    "tokio::time::interval_at",
-    "tokio::time::Instant::now",
-    "async_std::task::sleep",
-    "chrono::Utc::now",
-    "chrono::Local::now",
-];
-
-#[must_use]
-pub fn intern_clock_call(call: &str) -> Option<&'static str> {
-    CLOCK_CALLS.iter().copied().find(|&known| known == call)
 }
 
 /// A spawned task or thread whose fallible output is lost: its handle is dropped.

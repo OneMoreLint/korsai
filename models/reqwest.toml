@@ -1,0 +1,23 @@
+[crate]
+name = "reqwest"
+version = "*"
+
+[time_in_test]
+real_io = [
+    "reqwest::blocking::Client::execute",
+    "reqwest::blocking::get",
+    "reqwest::blocking::RequestBuilder::send",
+    "reqwest::Client::execute",
+    "reqwest::get",
+    "reqwest::RequestBuilder::send",
+]
+
+[silent_error]
+known_error_types = ["reqwest::Error"]
+
+[blocking]
+calls = [
+    "reqwest::blocking::Client::execute",
+    "reqwest::blocking::get",
+    "reqwest::blocking::RequestBuilder::send",
+]

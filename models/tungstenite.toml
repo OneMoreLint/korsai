@@ -1,0 +1,31 @@
+[[crates]]
+name = "tungstenite"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "tungstenite::accept",
+    "tungstenite::connect",
+]
+
+[crates.silent_error]
+known_error_types = ["tungstenite::Error"]
+
+[crates.blocking]
+calls = [
+    "tungstenite::accept",
+    "tungstenite::connect",
+]
+
+[[crates]]
+name = "tokio-tungstenite"
+version = "*"
+
+[crates.time_in_test]
+real_io = [
+    "tokio_tungstenite::accept_async",
+    "tokio_tungstenite::accept_hdr_async",
+    "tokio_tungstenite::connect_async",
+    "tokio_tungstenite::connect_async_tls_with_config",
+    "tokio_tungstenite::connect_async_with_config",
+]

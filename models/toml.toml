@@ -1,0 +1,23 @@
+[[crates]]
+name = "toml"
+version = "*"
+
+[crates.silent_error]
+known_error_types = [
+    "toml::de::Error",
+    "toml::Error",
+    "toml::ser::Error",
+]
+
+[crates.config]
+config_crates = ["toml"]
+
+[[crates]]
+name = "toml_edit"
+version = "*"
+
+[crates.silent_error]
+known_error_types = ["toml_edit::TomlError"]
+
+[crates.config]
+config_crates = ["toml_edit"]

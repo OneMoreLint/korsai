@@ -1,0 +1,21 @@
+[crate]
+name = "tokio-postgres"
+version = "*"
+
+[time_in_test]
+real_io = [
+    "tokio_postgres::Client::batch_execute",
+    "tokio_postgres::Client::execute",
+    "tokio_postgres::Client::prepare",
+    "tokio_postgres::Client::query",
+    "tokio_postgres::Client::query_one",
+    "tokio_postgres::Client::query_opt",
+    "tokio_postgres::connect",
+    "tokio_postgres::Transaction::execute",
+    "tokio_postgres::Transaction::query",
+    "tokio_postgres::Transaction::query_one",
+    "tokio_postgres::Transaction::query_opt",
+]
+
+[silent_error]
+known_error_types = ["tokio_postgres::Error"]

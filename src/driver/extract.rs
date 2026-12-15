@@ -2,6 +2,7 @@ use std::path::Path;
 
 use rustc_middle::ty::TyCtxt;
 
+use korsai::models::schema::ActiveModels;
 use korsai::wire::{CrateFacts, Role, TargetInfo, WorkspacePlan};
 
 use crate::collect::blocking::BlockingCalls;
@@ -23,6 +24,7 @@ use crate::walk::sites::Sites;
 pub fn extract(
     tcx: TyCtxt<'_>,
     plan: &WorkspacePlan,
+    models: &ActiveModels,
     target: &TargetInfo,
     is_test_harness: bool,
 ) -> CrateFacts {
@@ -35,7 +37,7 @@ pub fn extract(
         .map_or(plan.workspace_root.as_str(), |p| p.manifest_dir.as_str());
     let test_target = target.role != Role::Normal;
 
-    let mut scan = CrateScan::new(tcx, &keys, ws_root, target);
+    let mut scan = CrateScan::new(tcx, &keys, models, ws_root, target);
     let module_files = std::mem::take(&mut scan.module_files);
     let mut facts = CrateFacts {
         package: target.package.clone(),
@@ -49,7 +51,7 @@ pub fn extract(
     };
 
     let sites = Sites::new(tcx, ws_root, Path::new(manifest_dir), module_files);
-    let mut walker = Walker::new(tcx, &keys, &scan, test_target, sites);
+    let mut walker = Walker::new(tcx, &keys, &scan, models, test_target, sites);
     // Collectors finish in this order; `Clocks` reads the items and references.
     walker.add(Definitions::new(&scan, test_target));
     walker.add(SwallowedErrors::default());
@@ -68,6 +70,6 @@ pub fn extract(
     walker.add(Clocks::new(&scan, test_unit));
     walker.walk_crate();
     walker.finish(&mut facts);
-    crate::passes::run(tcx, &keys, ws_root, production, &mut facts);
+    crate::passes::run(tcx, &keys, models, ws_root, production, &mut facts);
     facts
 }

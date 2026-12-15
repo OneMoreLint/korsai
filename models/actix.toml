@@ -1,0 +1,36 @@
+[[crates]]
+name = "actix-web"
+version = ">=4.0, <5.0"
+
+[crates.time_in_test]
+real_io = [
+    "actix_web::HttpServer::bind",
+    "actix_web::HttpServer::run",
+]
+test_macros = ["actix_web::test"]
+
+[crates.blocking]
+offload = ["actix_web::web::block"]
+
+[crates.config]
+extractors = [
+    "actix_web::web::Form",
+    "actix_web::web::Json",
+    "actix_web::web::Query",
+]
+
+[[crates]]
+name = "actix-rt"
+version = ">=2.0, <3.0"
+
+[crates.time_in_test]
+sleep = [
+    "actix_rt::time::interval",
+    "actix_rt::time::interval_at",
+    "actix_rt::time::sleep",
+    "actix_rt::time::sleep_until",
+]
+test_macros = ["actix_rt::test"]
+
+[crates.tasks]
+spawner_crates = ["actix_rt"]
