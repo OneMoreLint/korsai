@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-15
+
 ### Changed
 
 - `time-in-test` tailors its evidence and fix when a reported test reaches real external/async I/O (sockets, HTTP/DB clients, subprocesses, `tokio::fs`, OS threads) or production wall-clock reads (`std::time::Instant::now`, `SystemTime::now`, `chrono::{Utc, Local}::now`, including project clock wrappers) through the workspace call graph: it notes the reached call, stops recommending `#[tokio::test(start_paused = true)]` where real I/O would auto-advance past in-flight work, and for elapsed-time assertions over real I/O suggests `tokio::time::timeout` or asserting on the fast-fail error/counter instead of injecting a clock.
@@ -275,7 +277,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.8.1...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/OneMoreLint/korsai/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/OneMoreLint/korsai/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/OneMoreLint/korsai/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/OneMoreLint/korsai/compare/v0.6.0...v0.7.0
