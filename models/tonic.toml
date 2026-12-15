@@ -13,4 +13,4 @@ real_io = [
 ]
 
 [silent_error]
-known_error_types = ["tonic::Status"]
+strict_errors = ["tonic::Status"]

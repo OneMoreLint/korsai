@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::semver::VersionReq;
+
 /// A parsed model TOML file (`models/*.toml` or a user-supplied `models = ["..."]` file).
 ///
 /// A file may use one of three forms:
@@ -29,16 +31,16 @@ pub struct ModelFile {
 #[serde(deny_unknown_fields)]
 pub struct CrateHeader {
     pub name: String,
-    #[serde(default = "default_version")]
-    pub version: String,
+    #[serde(default)]
+    pub version: VersionReq,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CratePackEntry {
     pub name: String,
-    #[serde(default = "default_version")]
-    pub version: String,
+    #[serde(default)]
+    pub version: VersionReq,
     #[serde(default)]
     pub time_in_test: TimeInTestModel,
     #[serde(default)]
@@ -53,10 +55,6 @@ pub struct CratePackEntry {
     pub config: ConfigModel,
     #[serde(default)]
     pub passthrough: PassthroughModel,
-}
-
-fn default_version() -> String {
-    "*".to_owned()
 }
 
 /// Inline `[models]` table in `korsai.toml` / `[workspace.metadata.korsai]`.
@@ -134,8 +132,8 @@ pub struct SilentErrorModel {
     pub log_crates: BTreeSet<String>,
     /// Crates whose channel send/recv errors mean the peer dropped (`tokio`, `flume`, ...).
     pub channel_crates: BTreeSet<String>,
-    /// Third-party I/O, network, database, and parse error types flagged on `if let Ok(..)`.
-    pub known_error_types: BTreeSet<String>,
+    /// Third-party I/O, network, database, and parse error types flagged even on `if let Ok(..)`.
+    pub strict_errors: BTreeSet<String>,
     /// Signal futures returning `()` whose `timeout(d, sig)` is a pure wait (`tokio::sync::Notify::notified`, ...).
     pub timeout_waits: BTreeSet<String>,
     /// Error chain containers that do not directly implement `std::error::Error` (`anyhow::Error`, `eyre::Report`).
@@ -194,178 +192,97 @@ pub struct ActiveModels {
     pub passthrough: PassthroughModel,
 }
 
-impl ModelFile {
-    /// Whether any top-level rule section is non-empty.
-    #[must_use]
-    pub fn has_top_level_rules(&self) -> bool {
-        !self.time_in_test.is_empty()
-            || !self.panics.is_empty()
-            || !self.silent_error.is_empty()
-            || !self.blocking.is_empty()
-            || !self.tasks.is_empty()
-            || !self.config.is_empty()
-            || !self.passthrough.is_empty()
-    }
+macro_rules! impl_rule_section {
+    ($ty:ty { $($field:ident),+ $(,)? }) => {
+        impl $ty {
+            #[must_use]
+            pub fn is_empty(&self) -> bool {
+                $(self.$field.is_empty())&&+
+            }
+
+            pub fn merge_from(&mut self, other: &Self) {
+                $(self.$field.extend(other.$field.iter().cloned());)+
+            }
+        }
+    };
 }
 
-impl TimeInTestModel {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.clocks.is_empty()
-            && self.real_io.is_empty()
-            && self.sleep.is_empty()
-            && self.now.is_empty()
-            && self.fake.is_empty()
-            && self.timeouts.is_empty()
-            && self.test_macros.is_empty()
-    }
+impl_rule_section!(TimeInTestModel {
+    clocks,
+    real_io,
+    sleep,
+    now,
+    fake,
+    timeouts,
+    test_macros,
+});
+impl_rule_section!(PanicsModel {
+    infallible,
+    len_methods,
+    slice_types,
+    context_methods,
+});
+impl_rule_section!(SilentErrorModel {
+    normal_err,
+    normal_err_types,
+    optional_api,
+    log_crates,
+    channel_crates,
+    strict_errors,
+    timeout_waits,
+    error_containers,
+});
+impl_rule_section!(BlockingModel { calls, offload });
+impl_rule_section!(TasksModel { spawner_crates });
+impl_rule_section!(ConfigModel {
+    cli_traits,
+    extractors,
+    config_crates,
+});
+impl_rule_section!(PassthroughModel { locks });
 
-    pub fn merge_from(&mut self, other: &Self) {
-        self.clocks.extend(other.clocks.iter().cloned());
-        self.real_io.extend(other.real_io.iter().cloned());
-        self.sleep.extend(other.sleep.iter().cloned());
-        self.now.extend(other.now.iter().cloned());
-        self.fake.extend(other.fake.iter().cloned());
-        self.timeouts.extend(other.timeouts.iter().cloned());
-        self.test_macros.extend(other.test_macros.iter().cloned());
-    }
+macro_rules! impl_has_rules {
+    ($ty:ty, $method:ident) => {
+        impl $ty {
+            /// Whether any rule section is non-empty.
+            #[must_use]
+            pub fn $method(&self) -> bool {
+                !self.time_in_test.is_empty()
+                    || !self.panics.is_empty()
+                    || !self.silent_error.is_empty()
+                    || !self.blocking.is_empty()
+                    || !self.tasks.is_empty()
+                    || !self.config.is_empty()
+                    || !self.passthrough.is_empty()
+            }
+        }
+    };
 }
 
-impl PanicsModel {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.infallible.is_empty()
-            && self.len_methods.is_empty()
-            && self.slice_types.is_empty()
-            && self.context_methods.is_empty()
-    }
+impl_has_rules!(ModelFile, has_top_level_rules);
+#[cfg(test)]
+impl_has_rules!(CratePackEntry, has_rules);
 
-    pub fn merge_from(&mut self, other: &Self) {
-        self.infallible.extend(other.infallible.iter().cloned());
-        self.len_methods.extend(other.len_methods.iter().cloned());
-        self.slice_types.extend(other.slice_types.iter().cloned());
-        self.context_methods
-            .extend(other.context_methods.iter().cloned());
-    }
+macro_rules! impl_active_merge {
+    ($($method:ident($ty:ty)),+ $(,)?) => {
+        impl ActiveModels {
+            $(
+                pub fn $method(&mut self, source: &$ty) {
+                    self.time_in_test.merge_from(&source.time_in_test);
+                    self.panics.merge_from(&source.panics);
+                    self.silent_error.merge_from(&source.silent_error);
+                    self.blocking.merge_from(&source.blocking);
+                    self.tasks.merge_from(&source.tasks);
+                    self.config.merge_from(&source.config);
+                    self.passthrough.merge_from(&source.passthrough);
+                }
+            )+
+        }
+    };
 }
 
-impl SilentErrorModel {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.normal_err.is_empty()
-            && self.normal_err_types.is_empty()
-            && self.optional_api.is_empty()
-            && self.log_crates.is_empty()
-            && self.channel_crates.is_empty()
-            && self.known_error_types.is_empty()
-            && self.timeout_waits.is_empty()
-            && self.error_containers.is_empty()
-    }
-
-    pub fn merge_from(&mut self, other: &Self) {
-        self.normal_err.extend(other.normal_err.iter().cloned());
-        self.normal_err_types
-            .extend(other.normal_err_types.iter().cloned());
-        self.optional_api.extend(other.optional_api.iter().cloned());
-        self.log_crates.extend(other.log_crates.iter().cloned());
-        self.channel_crates
-            .extend(other.channel_crates.iter().cloned());
-        self.known_error_types
-            .extend(other.known_error_types.iter().cloned());
-        self.timeout_waits
-            .extend(other.timeout_waits.iter().cloned());
-        self.error_containers
-            .extend(other.error_containers.iter().cloned());
-    }
-}
-
-impl BlockingModel {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.calls.is_empty() && self.offload.is_empty()
-    }
-
-    pub fn merge_from(&mut self, other: &Self) {
-        self.calls.extend(other.calls.iter().cloned());
-        self.offload.extend(other.offload.iter().cloned());
-    }
-}
-
-impl TasksModel {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.spawner_crates.is_empty()
-    }
-
-    pub fn merge_from(&mut self, other: &Self) {
-        self.spawner_crates
-            .extend(other.spawner_crates.iter().cloned());
-    }
-}
-
-impl ConfigModel {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.cli_traits.is_empty() && self.extractors.is_empty() && self.config_crates.is_empty()
-    }
-
-    pub fn merge_from(&mut self, other: &Self) {
-        self.cli_traits.extend(other.cli_traits.iter().cloned());
-        self.extractors.extend(other.extractors.iter().cloned());
-        self.config_crates
-            .extend(other.config_crates.iter().cloned());
-    }
-}
-
-impl PassthroughModel {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.locks.is_empty()
-    }
-
-    pub fn merge_from(&mut self, other: &Self) {
-        self.locks.extend(other.locks.iter().cloned());
-    }
-}
-
-impl ActiveModels {
-    pub fn merge_inline(&mut self, inline: &InlineModels) {
-        self.time_in_test.merge_from(&inline.time_in_test);
-        self.panics.merge_from(&inline.panics);
-        self.silent_error.merge_from(&inline.silent_error);
-        self.blocking.merge_from(&inline.blocking);
-        self.tasks.merge_from(&inline.tasks);
-        self.config.merge_from(&inline.config);
-        self.passthrough.merge_from(&inline.passthrough);
-    }
-
-    pub fn merge_entry(&mut self, entry: &CratePackEntry) {
-        self.time_in_test.merge_from(&entry.time_in_test);
-        self.panics.merge_from(&entry.panics);
-        self.silent_error.merge_from(&entry.silent_error);
-        self.blocking.merge_from(&entry.blocking);
-        self.tasks.merge_from(&entry.tasks);
-        self.config.merge_from(&entry.config);
-        self.passthrough.merge_from(&entry.passthrough);
-    }
-
-    pub fn merge_file_top(&mut self, file: &ModelFile) {
-        self.time_in_test.merge_from(&file.time_in_test);
-        self.panics.merge_from(&file.panics);
-        self.silent_error.merge_from(&file.silent_error);
-        self.blocking.merge_from(&file.blocking);
-        self.tasks.merge_from(&file.tasks);
-        self.config.merge_from(&file.config);
-        self.passthrough.merge_from(&file.passthrough);
-    }
-
-    /// Crates that declare at least one `fake` clock call (e.g. `tokio`), extracted from the
-    /// leading segment of each `time_in_test.fake` path.
-    #[must_use]
-    pub fn has_fake_clock_for_crate(&self, krate: &str) -> bool {
-        self.time_in_test
-            .fake
-            .iter()
-            .any(|path| path.split_once("::").is_some_and(|(c, _)| c == krate))
-    }
-}
+impl_active_merge!(
+    merge_inline(InlineModels),
+    merge_entry(CratePackEntry),
+    merge_file_top(ModelFile),
+);

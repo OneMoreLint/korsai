@@ -13,7 +13,7 @@ real_io = [
 ]
 
 [silent_error]
-known_error_types = ["diesel::result::Error"]
+strict_errors = ["diesel::result::Error"]
 
 [blocking]
 calls = [

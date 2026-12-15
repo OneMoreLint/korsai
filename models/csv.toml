@@ -3,4 +3,4 @@ name = "csv"
 version = ">=1.0, <2.0"
 
 [silent_error]
-known_error_types = ["csv::Error"]
+strict_errors = ["csv::Error"]

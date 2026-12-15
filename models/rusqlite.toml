@@ -11,7 +11,7 @@ real_io = [
 ]
 
 [silent_error]
-known_error_types = ["rusqlite::Error"]
+strict_errors = ["rusqlite::Error"]
 
 [blocking]
 calls = [

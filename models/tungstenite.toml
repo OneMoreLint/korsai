@@ -9,7 +9,7 @@ real_io = [
 ]
 
 [crates.silent_error]
-known_error_types = ["tungstenite::Error"]
+strict_errors = ["tungstenite::Error"]
 
 [crates.blocking]
 calls = [

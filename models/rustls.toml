@@ -4,4 +4,4 @@ version = "*"
 
 [silent_error]
 normal_err = ["rustls::CryptoProvider::install_default"]
-known_error_types = ["rustls::Error"]
+strict_errors = ["rustls::Error"]

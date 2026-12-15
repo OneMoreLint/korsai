@@ -784,7 +784,7 @@ fn is_io_or_parse_error<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, models: &ActiveMo
                 | "FromUtf16Error"
         ) || (name == "Error" && in_module(tcx, adt.did(), "io"));
     }
-    paths::lookup_set(tcx, adt.did(), &models.silent_error.known_error_types).is_some()
+    paths::lookup_set(tcx, adt.did(), &models.silent_error.strict_errors).is_some()
 }
 
 pub fn in_module(tcx: TyCtxt<'_>, def_id: DefId, module: &str) -> bool {

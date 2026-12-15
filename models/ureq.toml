@@ -17,7 +17,7 @@ real_io = [
 ]
 
 [silent_error]
-known_error_types = ["ureq::Error"]
+strict_errors = ["ureq::Error"]
 
 [blocking]
 calls = [

@@ -5,7 +5,8 @@
 //! pre-release ordering and opt-in matching rules.
 
 use std::cmp::Ordering;
-use std::fmt;
+
+use serde::{Deserialize, Deserializer, de};
 
 use crate::diagnostic::Error;
 
@@ -37,22 +38,6 @@ impl Ord for PreIdent {
 }
 
 impl PartialOrd for PreIdent {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.major
-            .cmp(&other.major)
-            .then_with(|| self.minor.cmp(&other.minor))
-            .then_with(|| self.patch.cmp(&other.patch))
-            .then_with(|| compare_pre(&self.pre, &other.pre))
-    }
-}
-
-impl PartialOrd for Version {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
@@ -116,29 +101,19 @@ impl Version {
     }
 }
 
-impl fmt::Display for Version {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
-        if !self.pre.is_empty() {
-            f.write_str("-")?;
-            for (index, ident) in self.pre.iter().enumerate() {
-                if index > 0 {
-                    f.write_str(".")?;
-                }
-                match ident {
-                    PreIdent::Numeric(n) => write!(f, "{n}")?,
-                    PreIdent::AlphaNumeric(s) => f.write_str(s)?,
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 /// A Cargo-style semver requirement (comma-separated AND list of comparators).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The default requirement has no comparators and matches any version (`*`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VersionReq {
     comparators: Vec<Comparator>,
+}
+
+impl<'de> Deserialize<'de> for VersionReq {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        VersionReq::parse(&raw).map_err(de::Error::custom)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,10 +273,10 @@ impl Comparator {
     fn matches(&self, v: &Version) -> bool {
         match self.op {
             Op::Exact | Op::Wildcard => self.matches_exact(v),
-            Op::Greater => self.matches_greater(v),
-            Op::GreaterEq => self.matches_exact(v) || self.matches_greater(v),
-            Op::Less => self.matches_less(v),
-            Op::LessEq => self.matches_exact(v) || self.matches_less(v),
+            Op::Greater => self.cmp_specified(v) == Ordering::Greater,
+            Op::GreaterEq => self.matches_exact(v) || self.cmp_specified(v) == Ordering::Greater,
+            Op::Less => self.cmp_specified(v) == Ordering::Less,
+            Op::LessEq => self.matches_exact(v) || self.cmp_specified(v) == Ordering::Less,
             Op::Tilde => self.matches_tilde(v),
             Op::Caret => self.matches_caret(v),
         }
@@ -324,50 +299,26 @@ impl Comparator {
         v.pre == self.pre
     }
 
-    fn matches_greater(&self, v: &Version) -> bool {
+    /// Compares `v` against the version components specified on this comparator, returning
+    /// `Ordering::Equal` when `v` matches all specified components (including when `minor` or
+    /// `patch` is omitted).
+    fn cmp_specified(&self, v: &Version) -> Ordering {
         if v.major != self.major {
-            return v.major > self.major;
+            return v.major.cmp(&self.major);
         }
-        match self.minor {
-            None => false,
-            Some(minor) => {
-                if v.minor != minor {
-                    return v.minor > minor;
-                }
-                match self.patch {
-                    None => false,
-                    Some(patch) => {
-                        if v.patch != patch {
-                            return v.patch > patch;
-                        }
-                        compare_pre(&v.pre, &self.pre) == Ordering::Greater
-                    }
-                }
-            }
+        let Some(minor) = self.minor else {
+            return Ordering::Equal;
+        };
+        if v.minor != minor {
+            return v.minor.cmp(&minor);
         }
-    }
-
-    fn matches_less(&self, v: &Version) -> bool {
-        if v.major != self.major {
-            return v.major < self.major;
+        let Some(patch) = self.patch else {
+            return Ordering::Equal;
+        };
+        if v.patch != patch {
+            return v.patch.cmp(&patch);
         }
-        match self.minor {
-            None => false,
-            Some(minor) => {
-                if v.minor != minor {
-                    return v.minor < minor;
-                }
-                match self.patch {
-                    None => false,
-                    Some(patch) => {
-                        if v.patch != patch {
-                            return v.patch < patch;
-                        }
-                        compare_pre(&v.pre, &self.pre) == Ordering::Less
-                    }
-                }
-            }
-        }
+        compare_pre(&v.pre, &self.pre)
     }
 
     fn matches_tilde(&self, v: &Version) -> bool {

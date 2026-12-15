@@ -3,9 +3,9 @@
 //! Built-in packs are embedded into the binary via `include_str!` and activated automatically
 //! when a matching crate name and semver version are resolved by Cargo (`cargo metadata`).
 
-pub mod presets;
+mod presets;
 pub mod schema;
-pub mod semver;
+mod semver;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,11 +14,6 @@ use std::path::Path;
 use crate::diagnostic::Error;
 use schema::{ActiveModels, ModelFile, ModelsConfig};
 use semver::{Version, VersionReq};
-
-pub use schema::{
-    BlockingModel, ConfigModel, InlineModels, PanicsModel, PassthroughModel, SilentErrorModel,
-    TasksModel, TimeInTestModel,
-};
 
 /// Normalizes a Cargo package or crate name to rustc's crate name form (`-` -> `_`).
 #[must_use]
@@ -51,12 +46,11 @@ pub fn resolve(
         let source = format!("built-in model `{pack_name}`");
         let file = parse_model_file(&source, toml_src)?;
         apply_model_file(
-            &source,
             &file,
             &parsed_crates,
             Some(&config.disable_models),
             &mut active,
-        )?;
+        );
     }
 
     let mut seen_files = BTreeSet::new();
@@ -77,7 +71,7 @@ pub fn resolve(
         })?;
         let source = path.display().to_string();
         let file = parse_model_file(&source, &text)?;
-        apply_model_file(&source, &file, &parsed_crates, None, &mut active)?;
+        apply_model_file(&file, &parsed_crates, None, &mut active);
     }
 
     active.merge_inline(&config.inline);
@@ -101,12 +95,7 @@ fn parse_resolved_versions(
 }
 
 /// Parses and validates one model TOML file.
-///
-/// # Errors
-///
-/// Fails on TOML syntax errors, unknown fields, conflicting `[crate]`/`[[crates]]` headers,
-/// or malformed semver requirements.
-pub fn parse_model_file(source: &str, text: &str) -> Result<ModelFile, Error> {
+fn parse_model_file(source: &str, text: &str) -> Result<ModelFile, Error> {
     let file: ModelFile =
         toml::from_str(text).map_err(|error| Error::new(format!("{source}: {error}")))?;
     if file.krate.is_some() && !file.crates.is_empty() {
@@ -119,83 +108,52 @@ pub fn parse_model_file(source: &str, text: &str) -> Result<ModelFile, Error> {
             "{source}: top-level rule sections cannot be combined with `[[crates]]`; put them under `[crates.<rule>]`"
         )));
     }
-    if let Some(header) = &file.krate {
-        VersionReq::parse(&header.version)
-            .map_err(|error| Error::new(format!("{source}: `[crate].version`: {error}")))?;
-    }
-    for entry in &file.crates {
-        VersionReq::parse(&entry.version).map_err(|error| {
-            Error::new(format!(
-                "{source}: `[[crates]]` (`{}`) version: {error}",
-                entry.name
-            ))
-        })?;
-    }
     Ok(file)
 }
 
 fn apply_model_file(
-    source: &str,
     file: &ModelFile,
     resolved: &BTreeMap<String, Vec<Version>>,
     disabled: Option<&BTreeSet<String>>,
     active: &mut ActiveModels,
-) -> Result<(), Error> {
+) {
     if !file.crates.is_empty() {
         for entry in &file.crates {
-            if entry_matches(source, &entry.name, &entry.version, resolved, disabled)? {
+            if entry_matches(&entry.name, &entry.version, resolved, disabled) {
                 active.merge_entry(entry);
             }
         }
-        return Ok(());
+        return;
     }
     if let Some(header) = &file.krate {
-        if entry_matches(source, &header.name, &header.version, resolved, disabled)? {
+        if entry_matches(&header.name, &header.version, resolved, disabled) {
             active.merge_file_top(file);
         }
-        return Ok(());
+        return;
     }
     // No `[crate]` or `[[crates]]`: project-local rules, always active.
     active.merge_file_top(file);
-    Ok(())
 }
 
 fn entry_matches(
-    source: &str,
     crate_name: &str,
-    version_req: &str,
+    req: &VersionReq,
     resolved: &BTreeMap<String, Vec<Version>>,
     disabled: Option<&BTreeSet<String>>,
-) -> Result<bool, Error> {
+) -> bool {
     let norm = normalize_crate_name(crate_name);
     if disabled.is_some_and(|set| set.contains(&norm)) {
-        return Ok(false);
+        return false;
     }
     let Some(versions) = resolved.get(&norm) else {
-        return Ok(false);
+        return false;
     };
-    let req = VersionReq::parse(version_req).map_err(|error| {
-        Error::new(format!(
-            "{source}: invalid version `{version_req}`: {error}"
-        ))
-    })?;
-    Ok(versions.iter().any(|version| req.matches(version)))
+    versions.iter().any(|version| req.matches(version))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use schema::CratePackEntry;
-
-    fn entry_is_non_empty(entry: &CratePackEntry) -> bool {
-        !entry.time_in_test.is_empty()
-            || !entry.panics.is_empty()
-            || !entry.silent_error.is_empty()
-            || !entry.blocking.is_empty()
-            || !entry.tasks.is_empty()
-            || !entry.config.is_empty()
-            || !entry.passthrough.is_empty()
-    }
 
     fn resolved(pairs: &[(&str, &str)]) -> BTreeMap<String, BTreeSet<String>> {
         let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -226,7 +184,7 @@ mod tests {
             } else {
                 for entry in &file.crates {
                     assert!(
-                        entry_is_non_empty(entry),
+                        entry.has_rules(),
                         "built-in preset `{pack_name}` entry `{}` has no rules",
                         entry.name
                     );

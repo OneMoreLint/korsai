@@ -13,4 +13,4 @@ now = [
 ]
 
 [silent_error]
-known_error_types = ["jiff::Error"]
+strict_errors = ["jiff::Error"]

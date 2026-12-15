@@ -110,22 +110,16 @@ impl DefPath {
     }
 
     fn matches_wildcard(&self, prefix: &str) -> bool {
-        let mut parts = prefix.split("::");
-        let Some(first) = parts.next() else {
-            return false;
+        let (first, middle) = match prefix.split_once("::") {
+            Some((first, rest)) => (first, Some(rest)),
+            None => (prefix, None),
         };
         if first != self.krate.as_str() {
             return false;
         }
-        let rest: Vec<&str> = parts.collect();
-        match rest.as_slice() {
-            [] => true,
-            [mods @ .., last] if last.starts_with(char::is_uppercase) => {
-                self.owner.as_ref().map(Symbol::as_str) == Some(*last)
-                    && is_subsequence(mods.iter().copied(), &self.modules)
-            }
-            mods => is_subsequence(mods.iter().copied(), &self.modules),
-        }
+        let (modules, owner) = split_middle(middle);
+        owner.is_none_or(|o| self.owner.as_ref().map(Symbol::as_str) == Some(o))
+            && modules.is_none_or(|mods| is_subsequence(mods.split("::"), &self.modules))
     }
 }
 
@@ -200,8 +194,7 @@ pub fn lookup_set<'a>(
 /// 3. Trait methods invoked on a concrete `Self` ADT (`hmac::Hmac::new_from_slice` matching
 ///    `<hmac::Hmac<Sha256> as crypto_common::KeyInit>::new_from_slice`, while rejecting generic `Self`
 ///    and other concrete `Self` types like `aes_gcm::Aes256Gcm`),
-/// 4. Parameterized concrete `Self` ADTs (`digest::CoreWrapper<hmac::HmacCore>::new_from_slice`) and
-///    explicit trait-qualified syntax (`<hmac::Hmac as crypto_common::KeyInit>::new_from_slice`).
+/// 4. Parameterized concrete `Self` ADTs (`digest::CoreWrapper<hmac::HmacCore>::new_from_slice`).
 pub fn lookup_call<'a, 'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: Option<&TypeckResults<'tcx>>,
@@ -220,7 +213,7 @@ pub fn lookup_call<'a, 'tcx>(
 }
 
 /// Matches a method `def_id` called with concrete `self_ty` against `patterns`.
-pub fn lookup_self_ty_method<'a, 'tcx>(
+fn lookup_self_ty_method<'a, 'tcx>(
     tcx: TyCtxt<'tcx>,
     def_id: DefId,
     self_ty: Ty<'tcx>,
@@ -232,7 +225,6 @@ pub fn lookup_self_ty_method<'a, 'tcx>(
     let method_name = tcx.item_name(def_id);
     let self_krate = tcx.crate_name(self_adt.did().krate);
     let synthetic = DefPath::on_self_adt(tcx, self_adt.did(), method_name);
-    let trait_did = tcx.trait_of_assoc(def_id);
 
     for pat in patterns {
         if !pat.contains('<') {
@@ -243,14 +235,7 @@ pub fn lookup_self_ty_method<'a, 'tcx>(
             }
             continue;
         }
-        if matches_qualified_pattern(
-            tcx,
-            self_adt.did(),
-            self_args,
-            trait_did,
-            method_name.as_str(),
-            pat,
-        ) {
+        if matches_parameterized_self(tcx, self_adt.did(), self_args, method_name.as_str(), pat) {
             return Some(pat.as_str());
         }
     }
@@ -303,14 +288,11 @@ fn concrete_self_ty<'tcx>(
     }
 }
 
-/// Matches either:
-/// - `<SelfType as TraitPath>::method`
-/// - `OuterType<InnerType>::method` (e.g. `digest::CoreWrapper<hmac::HmacCore>::new_from_slice`)
-fn matches_qualified_pattern<'tcx>(
+/// Matches `OuterType<InnerType>::method` (e.g. `digest::CoreWrapper<hmac::HmacCore>::new_from_slice`).
+fn matches_parameterized_self<'tcx>(
     tcx: TyCtxt<'tcx>,
     self_adt: DefId,
     self_args: ty::GenericArgs<'tcx>,
-    trait_did: Option<DefId>,
     method_name: &str,
     pattern: &str,
 ) -> bool {
@@ -320,43 +302,22 @@ fn matches_qualified_pattern<'tcx>(
     if pat_method != "*" && pat_method != method_name {
         return false;
     }
-    // `<SelfPath as TraitPath>::method`
-    if let Some(inner) = lhs.strip_prefix('<').and_then(|s| s.strip_suffix('>'))
-        && let Some((self_pat, trait_pat)) = inner.split_once(" as ")
-    {
-        let Some(trait_did) = trait_did else {
-            return false;
-        };
-        return matches_item(tcx, self_adt, self_pat.trim())
-            && matches_item(tcx, trait_did, trait_pat.trim());
-    }
-    // `OuterPath<InnerPath>::method`
-    if let Some((outer_pat, rest)) = lhs.split_once('<')
-        && let Some(inner_pat) = rest.strip_suffix('>')
-    {
-        if !matches_item(tcx, self_adt, outer_pat.trim()) {
-            return false;
-        }
-        let Some(first_ty) = self_args.types().next() else {
-            return false;
-        };
-        let ty::Adt(inner_adt, _) = first_ty.peel_refs().kind() else {
-            return false;
-        };
-        return matches_item(tcx, inner_adt.did(), inner_pat.trim());
-    }
-    false
-}
-
-/// Matches a single item `DefId` (ADT or trait) against an exact path like `hmac::HmacCore`
-/// or `crypto_common::KeyInit`.
-pub fn matches_item(tcx: TyCtxt<'_>, def_id: DefId, pattern: &str) -> bool {
-    let krate = tcx.crate_name(def_id.krate);
-    let name = tcx.item_name(def_id);
-    if !quick_may_match(pattern, krate.as_str(), name.as_str()) {
+    let Some((outer_pat, rest)) = lhs.split_once('<') else {
+        return false;
+    };
+    let Some(inner_pat) = rest.strip_suffix('>') else {
+        return false;
+    };
+    if lookup(tcx, self_adt, &[outer_pat.trim()], |p| *p).is_none() {
         return false;
     }
-    DefPath::of(tcx, def_id, krate, name).matches(pattern)
+    let Some(first_ty) = self_args.types().next() else {
+        return false;
+    };
+    let ty::Adt(inner_adt, _) = first_ty.peel_refs().kind() else {
+        return false;
+    };
+    lookup(tcx, inner_adt.did(), &[inner_pat.trim()], |p| *p).is_some()
 }
 
 fn quick_may_match(pattern: &str, krate: &str, name: &str) -> bool {

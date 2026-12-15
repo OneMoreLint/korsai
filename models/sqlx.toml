@@ -35,7 +35,7 @@ real_io = [
 ]
 
 [crates.silent_error]
-known_error_types = ["sqlx_core::Error"]
+strict_errors = ["sqlx_core::Error"]
 
 [[crates]]
 name = "sqlx-postgres"

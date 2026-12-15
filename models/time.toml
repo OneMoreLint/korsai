@@ -13,4 +13,4 @@ now = [
 ]
 
 [silent_error]
-known_error_types = ["time::error::Parse"]
+strict_errors = ["time::error::Parse"]

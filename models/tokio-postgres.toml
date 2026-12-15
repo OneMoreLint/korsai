@@ -18,4 +18,4 @@ real_io = [
 ]
 
 [silent_error]
-known_error_types = ["tokio_postgres::Error"]
+strict_errors = ["tokio_postgres::Error"]

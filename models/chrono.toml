@@ -11,4 +11,4 @@ now = [
 
 [silent_error]
 normal_err_types = ["chrono::OutOfRangeError"]
-known_error_types = ["chrono::ParseError"]
+strict_errors = ["chrono::ParseError"]

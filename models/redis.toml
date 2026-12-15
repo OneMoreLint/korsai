@@ -11,7 +11,7 @@ real_io = [
 ]
 
 [silent_error]
-known_error_types = ["redis::RedisError"]
+strict_errors = ["redis::RedisError"]
 
 [blocking]
 calls = [
