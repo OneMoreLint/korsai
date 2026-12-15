@@ -62,8 +62,19 @@ To turn the rule off for the workspace, add it to `ignore` under `[workspace.met
 
 ## Known limitations
 
-- Zero-duration yields, paused Tokio clocks, single `Instant::now()` anchors
-  without sleeps or `.elapsed()`, and one-off `SystemTime::now()` nonces are
-  allowed.
-- A test that needs real time (for example, a timeout against a real server)
-  gets reported; suppress it with the reason.
+- Zero-duration yields, paused Tokio clocks (including test helpers whose only
+  callers run on a paused Tokio clock), `#[ignore]` tests and tests gated on an
+  early return when a `std::env::var` / `var_os` (or a workspace helper reading
+  one) is missing, bounded polling loops (conditional early exit with a deadline
+  check, `tokio::time::timeout`, or `for` bound), single `Instant::now()`
+  anchors without sleeps or `.elapsed()`, and one-off `SystemTime::now()` nonces
+  are allowed.
+- When a test with a bare sleep or elapsed-time assertion reaches real I/O
+  (sockets, HTTP/DB clients, subprocesses, `tokio::fs`, OS threads) or
+  production code that reads a system wall clock (`std::time::Instant::now`,
+  `SystemTime::now`, `chrono::*::now`), the finding stays reported because it
+  can still flake, and its fix points to event synchronization, a bounded
+  polling loop, `tokio::time::timeout`, or an injectable clock instead of
+  `start_paused = true`.
+- A test that needs real time outside a bounded polling loop (for example, a
+  timeout guard or latency check) gets reported; suppress it with the reason.

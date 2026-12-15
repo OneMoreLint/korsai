@@ -23,11 +23,17 @@ fn check_silent_errors(program: &Program) -> Vec<Diagnostic> {
         if file.generated || file.test {
             continue;
         }
-        if swallowed
-            .holder
-            .and_then(|holder| program.item(holder))
-            .is_some_and(Item::is_test)
+        if program
+            .tree
+            .package_of(file.module)
+            .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
         {
+            continue;
+        }
+        if swallowed.holder.is_some_and(|holder| {
+            program.item(holder).is_some_and(Item::is_test)
+                || program.dev_only_gate(holder).is_some()
+        }) {
             continue;
         }
         grouped

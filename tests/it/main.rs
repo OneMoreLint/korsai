@@ -1202,28 +1202,50 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         .map(|diagnostic| (diagnostic.key.clone(), diagnostic.message.clone()))
         .collect();
     let expected = [
-        ("default_on_failure", "Err(_) => return Default::default()"),
-        ("dropped", "drop(fallible())"),
-        ("empty_err_arm", "Err(_) => {}"),
+        (
+            "borrowed_field_discarded",
+            "`let _ = p.read`, `p.read.as_ref().map(|v| *v).unwrap_or_default()`",
+        ),
+        (
+            "borrowed_field_other_handled",
+            "`p.read.as_ref().map(|v| *v).unwrap_or_default()`",
+        ),
+        (
+            "borrowed_result_dropped",
+            "`r.as_ref().map(|v| *v).unwrap_or_default()`",
+        ),
+        (
+            "borrowed_result_only_is_ok",
+            "`r.as_ref().map(|v| *v).unwrap_or_default()`",
+        ),
+        ("closure_bound_to_local", "`fallible().unwrap_or_default()`"),
+        (
+            "default_on_failure",
+            "`Err(_) => return Default::default()`",
+        ),
+        ("dropped", "`drop(fallible())`"),
+        ("empty_err_arm", "`Err(_) => {}`"),
+        ("format_fallback", "`fallible().unwrap_or_default()`"),
         (
             "if_let_without_else",
-            "if let Ok(text) = std::fs::read_to_string(\"config.toml\")",
+            "`if let Ok(text) = std::fs::read_to_string(\"config.toml\")`",
         ),
         // A suppression without a reason is ignored; with one, the finding is suppressed.
-        ("korsai_allow_without_reason", "let _ = fallible()"),
-        ("korsai_ignore_without_reason", "let _ = fallible()"),
-        ("lookalike_flush", "let _ = tx.flush()"),
-        ("lookalike_send_error", "let _ = local_send()"),
-        ("lookalike_sender", "let _ = tx.send(1)"),
-        ("narrating_comment_above", "let _ = fallible()"),
-        ("narrating_comment_after", "let _ = fallible()"),
-        ("narrating_comment_in_arm", "Err(_) => { }"),
-        ("success_on_failure", "Err(_) => return Ok(0)"),
-        ("unused_underscore_binding", "let _pending = fallible()"),
+        ("korsai_allow_without_reason", "`let _ = fallible()`"),
+        ("korsai_ignore_without_reason", "`let _ = fallible()`"),
+        ("lookalike_flush", "`let _ = tx.flush()`"),
+        ("lookalike_send_error", "`let _ = local_send()`"),
+        ("lookalike_sender", "`let _ = tx.send(1)`"),
+        ("narrating_comment_above", "`let _ = fallible()`"),
+        ("narrating_comment_after", "`let _ = fallible()`"),
+        ("narrating_comment_in_arm", "`Err(_) => { }`"),
+        ("println_fallback", "`fallible().unwrap_or_default()`"),
+        ("success_on_failure", "`Err(_) => return Ok(0)`"),
+        ("unused_underscore_binding", "`let _pending = fallible()`"),
     ]
     .map(|(name, kind)| {
         let key = format!("prec_errors::{name}");
-        let message = format!("`{key}` silently discards errors: `{kind}`");
+        let message = format!("`{key}` silently discards errors: {kind}");
         (key, message)
     });
     assert_eq!(kinds, BTreeSet::from(expected));
@@ -3044,4 +3066,568 @@ fn single_instantiation_generic_names_the_types_of_tests() {
     );
     assert!(load.fix.contains("fixture built from it"), "{}", load.fix);
     assert!(load.legit_if.contains("empty host"), "{}", load.legit_if);
+}
+
+const SILENT_ERROR_VENDOR_STUBS: &[(&str, &str, &str)] = &[
+    (
+        "vendor/chrono",
+        "chrono",
+        r"pub struct OutOfRangeError;
+pub struct TimeDelta;
+impl TimeDelta {
+    pub fn to_std(&self) -> Result<std::time::Duration, OutOfRangeError> {
+        Err(OutOfRangeError)
+    }
+}
+",
+    ),
+    (
+        "vendor/rustls",
+        "rustls",
+        r"pub mod crypto {
+    pub struct CryptoProvider;
+    impl CryptoProvider {
+        pub fn install_default(self) -> Result<(), std::sync::Arc<Self>> {
+            Ok(())
+        }
+    }
+}
+",
+    ),
+    (
+        "vendor/tracing_subscriber",
+        "tracing_subscriber",
+        r"pub mod filter {
+    pub struct FromEnvError;
+    pub struct EnvFilter;
+    impl EnvFilter {
+        pub fn try_from_default_env() -> Result<Self, FromEnvError> {
+            Err(FromEnvError)
+        }
+        pub fn new(_s: &str) -> Self {
+            Self
+        }
+    }
+}
+",
+    ),
+    (
+        "vendor/log",
+        "log",
+        r"#[macro_export]
+macro_rules! info {
+    ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};
+}
+",
+    ),
+];
+
+const SILENT_ERROR_APP_SRC: &str = r#"use std::time::Duration;
+
+fn fallible() -> Result<u32, &'static str> {
+    Ok(1)
+}
+
+async fn slow_work() -> Result<(), &'static str> {
+    Ok(())
+}
+
+tokio::task_local! {
+    static REQ_ID: u32;
+}
+
+// ---- not reported ----
+
+pub fn chrono_clamp(d: chrono::TimeDelta) -> Duration {
+    d.to_std().unwrap_or_default()
+}
+
+pub fn install_tls() {
+    let _ = rustls::crypto::CryptoProvider.install_default();
+}
+
+pub fn init_filter() -> tracing_subscriber::filter::EnvFilter {
+    tracing_subscriber::filter::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::filter::EnvFilter::new("info"))
+}
+
+pub fn task_local_outside_scope() -> u32 {
+    REQ_ID.try_with(|id| *id).unwrap_or(0)
+}
+
+pub fn tokio_once_cell(cell: &tokio::sync::OnceCell<String>) {
+    let _ = cell.set("first".to_owned());
+}
+
+pub async fn abort_then_drain(handle: tokio::task::JoinHandle<()>) {
+    handle.abort();
+    let _ = handle.await;
+}
+
+pub async fn wait_at_most(notify: &tokio::sync::Notify) {
+    let _ = tokio::time::timeout(Duration::from_millis(10), notify.notified()).await;
+}
+
+pub fn logged_fallback() {
+    log::info!("value={}", fallible().unwrap_or_default());
+}
+
+// ---- still reported ----
+
+pub async fn join_without_abort(handle: tokio::task::JoinHandle<()>) {
+    let _ = handle.await;
+}
+
+pub async fn conditional_abort_join(handle: tokio::task::JoinHandle<()>, cancel: bool) {
+    if cancel {
+        handle.abort();
+    }
+    let _ = handle.await;
+}
+
+pub async fn timeout_on_real_work() {
+    let _ = tokio::time::timeout(Duration::from_millis(10), slow_work()).await;
+}
+
+pub async fn dropped_oneshot_recv(rx: tokio::sync::oneshot::Receiver<u32>) -> u32 {
+    rx.await.unwrap_or_default()
+}
+"#;
+
+#[test]
+fn silent_error_idioms_log_macros_and_dev_only_crates() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"app\", \"test_support\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    for &(dir, name, lib) in SILENT_ERROR_VENDOR_STUBS {
+        let pkg = root.join(dir);
+        fs::create_dir_all(pkg.join("src")).unwrap();
+        fs::write(
+            pkg.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(pkg.join("src/lib.rs"), lib).unwrap();
+    }
+
+    let support = root.join("test_support");
+    fs::create_dir_all(support.join("src")).unwrap();
+    fs::write(
+        support.join("Cargo.toml"),
+        "[package]\nname = \"test_support\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        support.join("src/lib.rs"),
+        "pub fn cleanup(path: &str) { let _ = std::fs::remove_file(path); }\n",
+    )
+    .unwrap();
+
+    let app = root.join("app");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("Cargo.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+chrono = { path = "../vendor/chrono" }
+rustls = { path = "../vendor/rustls" }
+tracing_subscriber = { path = "../vendor/tracing_subscriber" }
+log = { path = "../vendor/log" }
+
+[dev-dependencies]
+test_support = { path = "../test_support" }
+"#,
+    )
+    .unwrap();
+    fs::write(app.join("src/lib.rs"), SILENT_ERROR_APP_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "silent-error")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::conditional_abort_join".to_owned(),
+            "app::dropped_oneshot_recv".to_owned(),
+            "app::join_without_abort".to_owned(),
+            "app::timeout_on_real_work".to_owned(),
+        ])
+    );
+}
+
+const TIME_IN_TEST_LIB_SRC: &str = r#"pub mod clock {
+    pub fn now() -> std::time::Instant {
+        std::time::Instant::now()
+    }
+}
+
+pub fn check_ttl() -> std::time::Instant {
+    clock::now()
+}
+
+pub fn bind_real_socket() {
+    let _ = std::net::TcpListener::bind("127.0.0.1:0");
+}
+
+pub fn pure_socket_addr() -> std::net::SocketAddr {
+    std::net::SocketAddr::from(([127, 0, 0, 1], 8080))
+}
+
+pub fn live(var: &str) -> bool {
+    std::env::var(var).is_ok()
+}
+
+pub fn live_url() -> Option<String> {
+    std::env::var("LIVE_URL").ok()
+}
+
+pub fn always_false() -> bool {
+    false
+}
+"#;
+
+const TIME_IN_TEST_SUITE_SRC: &str = r#"use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+static READY: AtomicBool = AtomicBool::new(true);
+
+fn ready() -> bool {
+    READY.load(Ordering::Relaxed)
+}
+
+// ---- not reported ----
+
+async fn inner_paused_helper() {
+    tokio::time::sleep(Duration::from_secs(5)).await;
+}
+
+async fn outer_paused_helper() {
+    inner_paused_helper().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn calls_paused_helper() {
+    outer_paused_helper().await;
+}
+
+async fn ignored_only_helper() {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[test]
+#[ignore]
+fn ignored_sync_test() {
+    std::thread::sleep(Duration::from_millis(10));
+}
+
+#[tokio::test]
+#[ignore = "live service"]
+async fn ignored_async_test() {
+    ignored_only_helper().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn env_gated_let_else() {
+    let Ok(_) = std::env::var("LIVE") else {
+        return;
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[test]
+fn env_gated_if_return() {
+    if std::env::var("LIVE").is_err() {
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn env_gated_via_bool_helper() {
+    if !prec_clock::live("LIVE") {
+        return;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn env_gated_via_option_helper() {
+    let Some(_url) = prec_clock::live_url() else {
+        return;
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn bounded_poll_loop_assert() {
+    let start = Instant::now();
+    loop {
+        if ready() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn bounded_poll_while_assert() {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn bounded_poll_while_conjunct() {
+    let start = Instant::now();
+    while !ready() && start.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn bounded_poll_timeout() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn bounded_poll_for_range() {
+    for _ in 0..50 {
+        if ready() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+// ---- still reported ----
+
+async fn mixed_caller_helper() {
+    tokio::time::sleep(Duration::from_secs(5)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn paused_caller() {
+    mixed_caller_helper().await;
+}
+
+#[tokio::test]
+async fn unpaused_caller() {
+    mixed_caller_helper().await;
+}
+
+fn thread_sleep_in_paused_helper() {
+    std::thread::sleep(Duration::from_millis(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn calls_thread_sleep_helper() {
+    thread_sleep_in_paused_helper();
+}
+
+#[test]
+fn env_read_without_return() {
+    let _ = std::env::var("CARGO_MANIFEST_DIR");
+    std::thread::sleep(Duration::from_millis(10));
+}
+
+#[test]
+fn env_panics_not_skipped() {
+    let Ok(_) = std::env::var("LIVE") else {
+        panic!("required");
+    };
+    std::thread::sleep(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn unbounded_poll_loop() {
+    loop {
+        if ready() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn unconditional_break_loop() {
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        break;
+    }
+}
+
+#[tokio::test]
+async fn fixed_delay_for_loop() {
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn pure_time_while_loop() {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(50) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn bare_sleep_with_real_io() {
+    prec_clock::bind_real_socket();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn bare_sleep_with_wall_clock_under_test() {
+    let _ = prec_clock::check_ttl();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn bare_sleep_with_pure_socket_addr() {
+    let _ = prec_clock::pure_socket_addr();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn non_env_helper_not_skipped() {
+    if prec_clock::always_false() {
+        return;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn env_helper_without_return() {
+    let _ = prec_clock::live("LIVE");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn elapsed_assert_with_real_io() {
+    let start = Instant::now();
+    prec_clock::bind_real_socket();
+    assert!(start.elapsed() < Duration::from_millis(100));
+}
+"#;
+
+#[test]
+fn time_in_test_polls_skipped_paused_helpers_and_context() {
+    let root = workspace("prec_clock", None);
+    fs::write(root.join("src/lib.rs"), TIME_IN_TEST_LIB_SRC).unwrap();
+    fs::write(root.join("tests/timing.rs"), TIME_IN_TEST_SUITE_SRC).unwrap();
+
+    let found = reports(root, "time-in-test");
+    let reported_keys: BTreeSet<String> = found.iter().map(|d| d.key.clone()).collect();
+    assert_eq!(
+        reported_keys,
+        BTreeSet::from([
+            "prec_clock::bare_sleep_with_pure_socket_addr".to_owned(),
+            "prec_clock::bare_sleep_with_real_io".to_owned(),
+            "prec_clock::bare_sleep_with_wall_clock_under_test".to_owned(),
+            "prec_clock::elapsed_assert_with_real_io".to_owned(),
+            "prec_clock::env_helper_without_return".to_owned(),
+            "prec_clock::env_panics_not_skipped".to_owned(),
+            "prec_clock::env_read_without_return".to_owned(),
+            "prec_clock::fixed_delay_for_loop".to_owned(),
+            "prec_clock::mixed_caller_helper".to_owned(),
+            "prec_clock::non_env_helper_not_skipped".to_owned(),
+            "prec_clock::pure_time_while_loop".to_owned(),
+            "prec_clock::thread_sleep_in_paused_helper".to_owned(),
+            "prec_clock::unbounded_poll_loop".to_owned(),
+            "prec_clock::unconditional_break_loop".to_owned(),
+        ])
+    );
+
+    let real_io = found
+        .iter()
+        .find(|d| d.key == "prec_clock::bare_sleep_with_real_io")
+        .unwrap();
+    assert!(
+        real_io
+            .evidence
+            .iter()
+            .any(|e| e.contains("reaches real I/O") && e.contains("std::net::TcpListener::bind")),
+        "{:?}",
+        real_io.evidence
+    );
+    assert!(!real_io.fix.contains("start_paused"), "{}", real_io.fix);
+    assert!(real_io.fix.contains("bounded loop"), "{}", real_io.fix);
+
+    let wall_clock = found
+        .iter()
+        .find(|d| d.key == "prec_clock::bare_sleep_with_wall_clock_under_test")
+        .unwrap();
+    assert!(
+        wall_clock.evidence.iter().any(|e| {
+            e.contains("std::time::Instant::now")
+                && e.contains("paused Tokio clock does not advance")
+        }),
+        "{:?}",
+        wall_clock.evidence
+    );
+    assert!(
+        wall_clock.fix.contains("injectable clock"),
+        "{}",
+        wall_clock.fix
+    );
+
+    let pure_addr = found
+        .iter()
+        .find(|d| d.key == "prec_clock::bare_sleep_with_pure_socket_addr")
+        .unwrap();
+    assert!(
+        pure_addr.fix.contains("start_paused = true"),
+        "{}",
+        pure_addr.fix
+    );
+    assert!(
+        pure_addr
+            .evidence
+            .iter()
+            .all(|e| !e.contains("reaches real I/O")),
+        "{:?}",
+        pure_addr.evidence
+    );
+
+    let elapsed_io = found
+        .iter()
+        .find(|d| d.key == "prec_clock::elapsed_assert_with_real_io")
+        .unwrap();
+    assert!(
+        elapsed_io
+            .evidence
+            .iter()
+            .any(|e| e.contains("reaches real I/O") && e.contains("elapsed()")),
+        "{:?}",
+        elapsed_io.evidence
+    );
+    assert!(
+        elapsed_io.fix.contains("tokio::time::timeout"),
+        "{}",
+        elapsed_io.fix
+    );
 }

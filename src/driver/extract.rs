@@ -64,9 +64,8 @@ pub fn extract(
         walker.add(MacroUses::default());
     }
     walker.add(Instances::default());
-    if target.role == Role::Test || (target.role == Role::Normal && is_test_harness) {
-        walker.add(Clocks::default());
-    }
+    let test_unit = target.role == Role::Test || (target.role == Role::Normal && is_test_harness);
+    walker.add(Clocks::new(&scan, test_unit));
     walker.walk_crate();
     walker.finish(&mut facts);
     crate::passes::run(tcx, &keys, ws_root, production, &mut facts);

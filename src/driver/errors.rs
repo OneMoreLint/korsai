@@ -15,6 +15,8 @@ use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 use rustc_structures::CrateType;
 
+use crate::paths;
+
 fn is_proc_macro_crate(tcx: TyCtxt<'_>) -> bool {
     tcx.crate_types().contains(&CrateType::ProcMacro)
 }
@@ -356,13 +358,19 @@ pub fn is_ignored_err_type<'tcx>(tcx: TyCtxt<'tcx>, err_ty: Ty<'tcx>) -> bool {
                         | "StripPrefixError"
                         | "VarError"
                         | "TryFromIntError"
+                        | "SystemTimeError"
                         | "AccessError"
                         | "TryLockError"
                         | "TryReserveError"
                 ))
                 || (CHANNELS.contains(&krate)
                     && matches!(name, "SendError" | "TrySendError" | "TryRecvError"))
-                || (krate == "tokio" && matches!(name, "TryLockError" | "TryAcquireError"))
+                || (krate == "tokio"
+                    && matches!(
+                        name,
+                        "TryLockError" | "TryAcquireError" | "AccessError" | "SetError"
+                    ))
+                || (krate == "chrono" && name == "OutOfRangeError")
                 || (STD.contains(&krate) && name == "Error" && in_module(tcx, adt.did(), "fmt"))
         }
         _ => false,
@@ -420,31 +428,33 @@ fn detect_stmt<'tcx>(
     typeck: &TypeckResults<'tcx>,
     stmt: &'tcx Stmt<'tcx>,
 ) -> Option<Ty<'tcx>> {
-    match stmt.kind {
+    let (expr, error) = match stmt.kind {
         StmtKind::Let(local) => {
-            let error = discarded_result(tcx, typeck, local.init?)?;
+            let init = local.init?;
+            let error = discarded_result(tcx, typeck, init)?;
             match local.pat.kind {
-                PatKind::Wild => Some(error),
+                PatKind::Wild => (init, error),
                 PatKind::Binding(_, binding, ident, None)
                     if ident.as_str().starts_with('_')
                         && !is_used_after(tcx, stmt, binding, ident.as_str()) =>
                 {
-                    Some(error)
+                    (init, error)
                 }
-                _ => None,
+                _ => return None,
             }
         }
         StmtKind::Semi(expr) => match expr.kind {
             ExprKind::MethodCall(seg, receiver, [], _) if seg.ident.as_str() == "ok" => {
-                discarded_result(tcx, typeck, receiver)
+                (receiver, discarded_result(tcx, typeck, receiver)?)
             }
             ExprKind::Call(callee, [arg]) if is_mem_drop(tcx, typeck, callee) => {
-                discarded_result(tcx, typeck, arg)
+                (arg, discarded_result(tcx, typeck, arg)?)
             }
-            _ => None,
+            _ => return None,
         },
-        _ => None,
-    }
+        _ => return None,
+    };
+    (!aborted_join_handle(tcx, stmt, expr, error)).then_some(error)
 }
 
 pub fn detect_expr<'tcx>(
@@ -464,6 +474,8 @@ pub fn detect_expr<'tcx>(
             if is_ignored_err_type(tcx, err_ty)
                 || is_benign_fallback_receiver(tcx, typeck, receiver)
                 || logged_result(tcx, receiver)
+                || in_log_macro(tcx, expr.hir_id)
+                || borrowed_result_handled_later(tcx, typeck, expr, receiver)
                 || (name == "unwrap_or_else"
                     && args.first().is_some_and(|arg| closure_logs(tcx, arg)))
             {
@@ -926,10 +938,17 @@ pub fn is_benign_discarded_expr<'tcx>(
             if matches!(method, "send" | "try_send") {
                 return is_channel_sender_ty(tcx, typeck.expr_ty_adjusted(receiver));
             }
+            if method == "set" {
+                return is_once_cell_ty(tcx, typeck.expr_ty_adjusted(receiver));
+            }
+            if method == "install_default" {
+                return is_rustls_install_default(tcx, typeck, expr);
+            }
             false
         }
-        ExprKind::Call(callee, _) => fn_def(typeck, callee).is_some_and(|did| {
-            tcx.crate_name(did.krate).as_str() == "js_sys" && tcx.item_name(did).as_str() == "set"
+        ExprKind::Call(callee, args) => fn_def(typeck, callee).is_some_and(|did| {
+            (tcx.crate_name(did.krate).as_str() == "js_sys" && tcx.item_name(did).as_str() == "set")
+                || is_timeout_on_signal(tcx, typeck, did, args)
         }),
         _ => false,
     }
@@ -970,6 +989,360 @@ fn is_channel_sender_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
             tcx.item_name(adt.did()).as_str(),
             "Sender" | "SyncSender" | "UnboundedSender"
         )
+}
+
+/// `OnceLock::set`, `OnceCell::set` and `SetOnce::set`: `Err` only means another caller
+/// initialized the cell first.
+fn is_once_cell_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    let ty::Adt(adt, _) = ty.peel_refs().kind() else {
+        return false;
+    };
+    let krate = tcx.crate_name(adt.did().krate);
+    let name = tcx.item_name(adt.did());
+    match krate.as_str() {
+        k if STD.contains(&k) => matches!(name.as_str(), "OnceLock" | "OnceCell"),
+        "once_cell" => name.as_str() == "OnceCell",
+        "tokio" => matches!(name.as_str(), "OnceCell" | "SetOnce"),
+        _ => false,
+    }
+}
+
+/// `rustls::crypto::CryptoProvider::install_default()`: `Err` only means a default provider was
+/// already installed.
+fn is_rustls_install_default(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, call: &Expr<'_>) -> bool {
+    const TABLE: &[&str] = &["rustls::CryptoProvider::install_default"];
+    typeck.hir_owner == call.hir_id.owner
+        && typeck
+            .type_dependent_def_id(call.hir_id)
+            .is_some_and(|did| paths::lookup(tcx, did, TABLE, |path| *path).is_some())
+}
+
+/// `tokio::time::timeout(d, notify.notified()).await` / `timeout(d, token.cancelled()).await`:
+/// the inner future returns `()` and cannot fail, so `timeout` is purely "wait at most `d`".
+fn is_timeout_on_signal<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    did: DefId,
+    args: &'tcx [Expr<'tcx>],
+) -> bool {
+    const TIMEOUTS: &[&str] = &["tokio::time::timeout", "tokio::time::timeout_at"];
+    const SIGNALS: &[&str] = &[
+        "tokio::sync::Notify::notified",
+        "tokio::sync::Notify::notified_owned",
+        "tokio_util::sync::CancellationToken::cancelled",
+        "tokio_util::sync::CancellationToken::cancelled_owned",
+    ];
+    if paths::lookup(tcx, did, TIMEOUTS, |path| *path).is_none() {
+        return false;
+    }
+    let Some(mut fut) = args.get(1) else {
+        return false;
+    };
+    loop {
+        match fut.kind {
+            ExprKind::DropTemps(inner) => fut = inner,
+            ExprKind::Block(block, _) if block.stmts.is_empty() => {
+                let Some(tail) = block.expr else {
+                    return false;
+                };
+                fut = tail;
+            }
+            _ => break,
+        }
+    }
+    matches!(fut.kind, ExprKind::MethodCall(..))
+        && typeck.hir_owner == fut.hir_id.owner
+        && typeck
+            .type_dependent_def_id(fut.hir_id)
+            .is_some_and(|sig_did| paths::lookup(tcx, sig_did, SIGNALS, |path| *path).is_some())
+}
+
+/// `handle.abort(); let _ = handle.await;`: awaiting a `tokio::task::JoinHandle` after
+/// aborting it on the same path expects cancellation (`JoinError`).
+fn aborted_join_handle<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    stmt: &Stmt<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    error: Ty<'tcx>,
+) -> bool {
+    let ty::Adt(adt, _) = error.kind() else {
+        return false;
+    };
+    if tcx.crate_name(adt.did().krate).as_str() != "tokio"
+        || tcx.item_name(adt.did()).as_str() != "JoinError"
+    {
+        return false;
+    }
+    let mut awaited = expr;
+    while let ExprKind::DropTemps(inner) = awaited.kind {
+        awaited = inner;
+    }
+    if !matches!(
+        awaited.kind,
+        ExprKind::Match(_, _, MatchSource::AwaitDesugar)
+    ) {
+        return false;
+    }
+    let Some(binding) = local_binding(peel_await_and_drop(awaited)) else {
+        return false;
+    };
+    let Node::Block(block) = tcx.parent_hir_node(stmt.hir_id) else {
+        return false;
+    };
+    block
+        .stmts
+        .iter()
+        .take_while(|earlier| earlier.hir_id != stmt.hir_id)
+        .any(|earlier| match earlier.kind {
+            StmtKind::Semi(call) | StmtKind::Expr(call) => matches!(
+                call.kind,
+                ExprKind::MethodCall(seg, recv, [], _)
+                    if seg.ident.as_str() == "abort" && local_binding(recv) == Some(binding)
+            ),
+            _ => false,
+        })
+}
+
+fn local_binding(mut expr: &Expr<'_>) -> Option<HirId> {
+    loop {
+        match expr.kind {
+            ExprKind::DropTemps(inner) | ExprKind::AddrOf(_, _, inner) => expr = inner,
+            ExprKind::Path(QPath::Resolved(None, path)) => {
+                return match path.res {
+                    Res::Local(binding) => Some(binding),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// A fallback evaluated directly as an argument of a `log::*` or `tracing::*` macro is
+/// diagnostic formatting only and cannot affect program behavior.
+fn in_log_macro(tcx: TyCtxt<'_>, hir_id: HirId) -> bool {
+    for (_, node) in tcx.hir_parent_iter(hir_id).take(32) {
+        match node {
+            Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => return false,
+            Node::Expr(parent) => {
+                if matches!(parent.kind, ExprKind::Closure(_)) && !parent.span.from_expansion() {
+                    return false;
+                }
+                if from_log_crate(tcx, parent.span) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn from_log_crate(tcx: TyCtxt<'_>, mut span: Span) -> bool {
+    for _ in 0..16 {
+        if !span.from_expansion() {
+            return false;
+        }
+        let expn = span.ctxt().outer_expn_data();
+        if let Some(did) = expn.macro_def_id
+            && LOG_CRATES.contains(&tcx.crate_name(did.krate).as_str())
+        {
+            return true;
+        }
+        span = expn.call_site;
+    }
+    false
+}
+
+#[derive(PartialEq, Eq)]
+struct PlacePath {
+    root: HirId,
+    fields: Vec<Symbol>,
+}
+
+/// A local variable or field projection (`r`, `p.read`, `self.a.b`).
+fn place_path(mut expr: &Expr<'_>) -> Option<PlacePath> {
+    let mut fields = Vec::new();
+    loop {
+        match expr.kind {
+            ExprKind::DropTemps(inner) => expr = inner,
+            ExprKind::Field(base, ident) => {
+                fields.push(ident.name);
+                expr = base;
+            }
+            ExprKind::Path(QPath::Resolved(None, path)) => {
+                return match path.res {
+                    Res::Local(root) => {
+                        fields.reverse();
+                        Some(PlacePath { root, fields })
+                    }
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `r.as_ref().map(..).unwrap_or_default()` (or `p.read.as_ref()...`) only borrows the place;
+/// when that same place is handled later in the enclosing block (`match p.read`, `r?`,
+/// `return r`, ...), its error is not lost.
+fn borrowed_result_handled_later<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    mut receiver: &'tcx Expr<'tcx>,
+) -> bool {
+    let mut place = None;
+    for _ in 0..8 {
+        receiver = peel_await_and_drop(receiver);
+        let ExprKind::MethodCall(seg, inner, _, _) = receiver.kind else {
+            break;
+        };
+        let name = seg.ident.as_str();
+        if matches!(name, "as_ref" | "as_mut")
+            && result_err_ty(tcx, typeck.expr_ty_adjusted(inner).peel_refs()).is_some()
+        {
+            let mut target = inner;
+            while let ExprKind::DropTemps(next) | ExprKind::AddrOf(_, _, next) = target.kind {
+                target = next;
+            }
+            place = place_path(target);
+            break;
+        }
+        if matches!(
+            name,
+            "map" | "and_then" | "map_err" | "as_deref" | "as_deref_mut"
+        ) {
+            receiver = inner;
+        } else {
+            break;
+        }
+    }
+    let Some(place) = place else {
+        return false;
+    };
+
+    let mut child = expr.hir_id;
+    for (parent, node) in tcx.hir_parent_iter(expr.hir_id) {
+        match node {
+            Node::Block(block) => {
+                if let Some(at) = block.stmts.iter().position(|stmt| stmt.hir_id == child) {
+                    let mut finder = HandledPlaceUse {
+                        tcx,
+                        typeck,
+                        place: &place,
+                        found: false,
+                    };
+                    for later in &block.stmts[at + 1..] {
+                        finder.visit_stmt(later);
+                    }
+                    if let Some(tail) = block.expr {
+                        finder.visit_expr(tail);
+                    }
+                    if finder.found {
+                        return true;
+                    }
+                }
+            }
+            Node::Expr(Expr {
+                kind: ExprKind::Closure(_),
+                ..
+            })
+            | Node::Item(_)
+            | Node::ImplItem(_)
+            | Node::TraitItem(_) => return false,
+            _ => {}
+        }
+        child = parent;
+    }
+    false
+}
+
+struct HandledPlaceUse<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typeck: &'a TypeckResults<'tcx>,
+    place: &'a PlacePath,
+    found: bool,
+}
+
+impl<'tcx> Visitor<'tcx> for HandledPlaceUse<'_, 'tcx> {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.found {
+            return;
+        }
+        if matches!(expr.kind, ExprKind::Field(..) | ExprKind::Path(..))
+            && place_path(expr).as_ref() == Some(self.place)
+            && local_use_handles_result(self.tcx, self.typeck, expr.hir_id)
+        {
+            self.found = true;
+            return;
+        }
+        intravisit::walk_expr(self, expr);
+    }
+}
+
+/// Whether a reference to a `Result` local handles or forwards it (not a borrow projection,
+/// `is_ok`, `ok()`, `unwrap_or*`, `drop`, `let _ =`, or a silent `Err(_)` arm).
+fn local_use_handles_result(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, hir_id: HirId) -> bool {
+    let mut child = hir_id;
+    for (parent, node) in tcx.hir_parent_iter(hir_id).take(8) {
+        match node {
+            Node::Expr(Expr {
+                kind: ExprKind::DropTemps(_) | ExprKind::AddrOf(..),
+                ..
+            }) => {
+                child = parent;
+            }
+            Node::Expr(expr) => match expr.kind {
+                ExprKind::MethodCall(seg, recv, _, _) if recv.hir_id == child => {
+                    return !matches!(
+                        seg.ident.as_str(),
+                        "as_ref"
+                            | "as_mut"
+                            | "as_deref"
+                            | "as_deref_mut"
+                            | "is_ok"
+                            | "is_ok_and"
+                            | "ok"
+                            | "unwrap_or"
+                            | "unwrap_or_default"
+                            | "unwrap_or_else"
+                    );
+                }
+                ExprKind::Call(callee, _) if is_mem_drop(tcx, typeck, callee) => return false,
+                ExprKind::Match(scrutinee, arms, MatchSource::Normal)
+                    if scrutinee.hir_id == child =>
+                {
+                    return !arms.iter().any(|arm| silent_err_arm(tcx, arm));
+                }
+                ExprKind::Let(let_expr) if let_expr.init.hir_id == child => {
+                    if let Node::Expr(Expr {
+                        kind: ExprKind::If(_, _, None),
+                        ..
+                    }) = tcx.parent_hir_node(parent)
+                    {
+                        return !is_variant_pat(let_expr.pat, "Ok");
+                    }
+                    return true;
+                }
+                _ => return true,
+            },
+            Node::LetStmt(local) => {
+                let ignored_binding = matches!(
+                    local.pat.kind,
+                    PatKind::Binding(_, _, ident, None) if ident.as_str().starts_with('_')
+                );
+                return local.els.is_some()
+                    || (!matches!(local.pat.kind, PatKind::Wild) && !ignored_binding);
+            }
+            Node::Block(block) => return block.expr.is_some_and(|tail| tail.hir_id == child),
+            Node::Arm(arm) => return arm.body.hir_id == child,
+            Node::Stmt(stmt) => return !matches!(stmt.kind, StmtKind::Semi(_)),
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn is_benign_fallback_receiver<'tcx>(
@@ -1014,6 +1387,11 @@ fn is_benign_fallback_receiver<'tcx>(
                         && args
                             .first()
                             .is_some_and(|arg| is_serde_json_value(tcx, typeck, arg))
+                    {
+                        return true;
+                    }
+                    if krate.as_str() == "tracing_subscriber"
+                        && matches!(name.as_str(), "try_from_default_env" | "try_from_env")
                     {
                         return true;
                     }

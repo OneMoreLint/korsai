@@ -65,13 +65,21 @@ To turn the rule off for the workspace, add it to `ignore` under `[workspace.met
 
 ## Known limitations
 
-- Benign cases are skipped by name: `Drop` impls, tests, `Infallible`,
-  `fmt::Error`, `TryFromIntError`, `VarError`, `SendError`/`TrySendError`,
-  `flush()`, `stdout`/`stderr` writes and others listed in the README. An error
-  type outside that list that is harmless in your code base needs a
-  suppression.
-- Only the listed patterns are detected; other ways to drop an error (for
-  example `if let Ok(..)` without an `else`) are not reported.
+- Benign cases are skipped by name: `Drop` impls, tests (including dev-only
+  test-support crates and dev-only features), `Infallible`, `fmt::Error`,
+  `TryFromIntError`, `SystemTimeError`, `chrono::OutOfRangeError`, `VarError`,
+  `AccessError` (`std` and `tokio`), `OnceLock::set` / `OnceCell::set` /
+  `SetOnce::set`, `rustls::crypto::CryptoProvider::install_default`,
+  `EnvFilter::try_from_default_env` / `try_from_env`, `handle.abort()` followed
+  by `let _ = handle.await`, `tokio::time::timeout` around `Notify::notified`
+  or `CancellationToken::cancelled`, `SendError` / `TrySendError`, `flush()`,
+  `stdout`/`stderr` writes, fallbacks evaluated directly inside `log::*` /
+  `tracing::*` macros, and `r.as_ref().map(..).unwrap_or*` (including field
+  projections such as `p.read.as_ref()...`) when that same place is handled
+  later in the block. An error type outside that list that is harmless in your
+  code base needs a suppression.
+- `if let Ok(..)` without an `else` is reported only for I/O, network, database
+  and parse errors; other error types are left alone.
 - A discard that logs the error first, at any level
   (`.map_err(|e| warn!(..)).unwrap_or_default()`, `.inspect_err(|e| warn!(..)).ok();`,
   `.unwrap_or_else(|_| { warn!(..); x })`), is not silent: it is left to

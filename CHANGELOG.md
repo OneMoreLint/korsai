@@ -6,6 +6,22 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `time-in-test` tailors its evidence and fix when a reported test reaches real external/async I/O (sockets, HTTP/DB clients, subprocesses, `tokio::fs`, OS threads) or production wall-clock reads (`std::time::Instant::now`, `SystemTime::now`, `chrono::{Utc, Local}::now`, including project clock wrappers) through the workspace call graph: it notes the reached call, stops recommending `#[tokio::test(start_paused = true)]` where real I/O would auto-advance past in-flight work, and for elapsed-time assertions over real I/O suggests `tokio::time::timeout` or asserting on the fast-fail error/counter instead of injecting a clock.
+
+### Fixed
+
+- `silent-error` no longer reports:
+  - `r.as_ref().map(..).unwrap_or*` / `r.as_mut()...` (for both locals and field projections like `p.read`) when the borrowed `Result` place is itself handled later in the enclosing block (`match`, `?`, `return`, `if let Err`, etc.);
+  - `.unwrap_or*` fallbacks evaluated directly inside `log::*` or `tracing::*` macro arguments (diagnostic formatting only; `format!` and `println!` are still reported);
+  - normal-outcome idioms: `OnceLock::set` / `OnceCell::set` / `SetOnce::set`, `rustls::crypto::CryptoProvider::install_default`, `tokio::task::LocalKey::try_with` (`tokio`'s `AccessError`), `handle.abort()` followed by `let _ = handle.await` on the same `tokio::task::JoinHandle`, `tokio::time::timeout` wrapping `Notify::notified` or `CancellationToken::cancelled`, `EnvFilter::try_from_default_env` / `try_from_env` with `.unwrap_or*`, `std::time::SystemTimeError`, and `chrono::OutOfRangeError`;
+  - code inside dev-only test-support workspace packages or gated on dev-only features.
+- `time-in-test` no longer reports:
+  - test helpers whose only callers run on a paused Tokio clock (`#[tokio::test(start_paused = true)]` or `tokio::time::pause()`), resolved across the whole-workspace call graph (`std::thread::sleep` is still reported);
+  - `#[ignore]` tests (and helpers called only by them) and `#[test]` functions that return early when a `std::env::var` / `var_os` — directly or through a workspace helper returning `bool`/`Option`/`Result` — is missing;
+  - bounded polling loops (a `loop`/`while`/`for` with a conditional early exit and a deadline check, enclosing `tokio::time::timeout`, or `for` bound) and their deadline assertions. Bare sleeps, unbounded loops, fixed-delay `for` loops, and pure time-delay `while` loops are still reported. The facts format changed (`WIRE_VERSION` 40).
+
 ## [0.8.1] - 2026-12-14
 
 ### Changed

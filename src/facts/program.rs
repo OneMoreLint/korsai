@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
-    BoolArgVia, RawCrateAllow as CrateAllow, ReexportKind, WireArgKind as ArgKind,
-    WireFieldFacts as FieldFacts, WireItemKind as ItemKind, WirePanicKind as PanicKind,
-    WireVis as Visibility,
+    BoolArgVia, ClockContextKind, RawCrateAllow as CrateAllow, ReexportKind,
+    WireArgKind as ArgKind, WireFieldFacts as FieldFacts, WireItemKind as ItemKind,
+    WirePanicKind as PanicKind, WireVis as Visibility,
 };
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
@@ -19,6 +19,9 @@ pub struct Program {
     pub references: Vec<Reference>,
     pub wrappers: HashMap<ItemId, Wrapper>,
     pub clock_uses: Vec<ClockUse>,
+    pub clock_contexts: Vec<ClockContext>,
+    /// `(test, helper)` where `test` returns early on a call to `helper`.
+    pub env_gate_calls: Vec<(ItemId, ItemId)>,
     pub publishable_packages: HashSet<NodeId>,
     pub dev_only_packages: HashSet<NodeId>,
     /// The workspace packages each package depends on as a normal dependency.
@@ -110,6 +113,7 @@ pub struct Item {
     pub column: u32,
     pub trait_impl: bool,
     pub takes_self: bool,
+    pub own_test: bool,
     pub exported: bool,
     pub allow_dead_code: bool,
     pub dead_code_justified: bool,
@@ -181,6 +185,13 @@ pub struct ClockUse {
     pub end: (u32, u32),
     pub holder: Option<ItemId>,
     pub call: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClockContext {
+    pub holder: ItemId,
+    pub kind: ClockContextKind,
+    pub call: String,
 }
 
 #[derive(Debug, Clone)]

@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 39;
+pub const WIRE_VERSION: u32 = 40;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -233,6 +233,10 @@ pub struct CrateFacts {
     pub forwarders: Vec<RawForwarder>,
     pub accessors: Vec<RawAccessor>,
     pub clocks: Vec<RawClock>,
+    #[serde(default)]
+    pub clock_contexts: Vec<RawClockContext>,
+    #[serde(default)]
+    pub env_gate_calls: Vec<RawEnvGateCall>,
     #[serde(default)]
     pub swallowed_errors: Vec<RawSwallowedError>,
     #[serde(default)]
@@ -660,6 +664,36 @@ pub struct RawClock {
     pub holder: Option<CanonicalKey>,
     pub call: String,
     pub in_test: bool,
+}
+
+/// Whole-program context for `time-in-test` attached to a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ClockContextKind {
+    /// Pauses Tokio's clock (`start_paused = true`, `tokio::time::pause`, `tokio::time::advance`).
+    Paused,
+    /// Skipped in normal test runs (`#[ignore]`, or early-return on missing `std::env::var`).
+    SkippedTest,
+    /// Calls real external/async I/O that `start_paused = true` auto-advance breaks.
+    RealIo,
+    /// Reads the system wall clock (`std::time::Instant::now`, `SystemTime::now`, `chrono::{Utc, Local}::now`).
+    WallClock,
+    /// Returns a `bool`, `Option` or `Result` computed from `std::env::var`/`var_os` (a live-test gate helper).
+    EnvGateHelper,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RawClockContext {
+    pub holder: CanonicalKey,
+    pub kind: ClockContextKind,
+    /// Representative call name (`tokio::net::TcpListener::bind`, `std::time::Instant::now`), empty for `Paused`/`SkippedTest`/`EnvGateHelper`.
+    pub call: String,
+}
+
+/// A `#[test]` that returns early on the result of a workspace helper (`if !live() { return; }`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RawEnvGateCall {
+    pub test: CanonicalKey,
+    pub helper: CanonicalKey,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

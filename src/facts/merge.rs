@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::load::Dependencies;
 use super::program::{
-    BlockingCall, BodyHash, BoolArg, BoundKind, BoundSite, Callee, ClockUse, ConfigField,
-    DetachedTask, ErrorTextMatch, FieldReads, File, FileId, Forwarder, Gate, GenericParam,
-    ImportPath, Instantiation, Item, ItemId, ItemKind, LogSwallow, PanicSite, ParamDecl, Program,
-    Reexport, Reference, SourceErasure, StubFn, SwallowedError, TestInstance, TraitImpl, TraitInfo,
-    TupleIndex, TyArg, Wrapper,
+    BlockingCall, BodyHash, BoolArg, BoundKind, BoundSite, Callee, ClockContext, ClockUse,
+    ConfigField, DetachedTask, ErrorTextMatch, FieldReads, File, FileId, Forwarder, Gate,
+    GenericParam, ImportPath, Instantiation, Item, ItemId, ItemKind, LogSwallow, PanicSite,
+    ParamDecl, Program, Reexport, Reference, SourceErasure, StubFn, SwallowedError, TestInstance,
+    TraitImpl, TraitInfo, TupleIndex, TyArg, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
@@ -327,6 +327,13 @@ fn unsegment_sites(krate: &mut CrateFacts, package: &str, segment: &str) {
     for raw in &mut krate.clocks {
         site(&mut raw.module, &mut raw.holder);
     }
+    for raw in &mut krate.clock_contexts {
+        key(&mut raw.holder);
+    }
+    for raw in &mut krate.env_gate_calls {
+        key(&mut raw.test);
+        key(&mut raw.helper);
+    }
     for raw in &mut krate.swallowed_errors {
         site(&mut raw.module, &mut raw.holder);
     }
@@ -496,6 +503,7 @@ fn merge_items(
         for item in &krate.items {
             let id = if let Some(&existing) = key_to_id.get(&item.key) {
                 if let Some(entry) = program.items.get_mut(existing.index()) {
+                    entry.own_test |= item.own_test;
                     entry.exported |= item.exported;
                     entry.allow_dead_code |= item.allow_dead_code;
                     entry.dead_code_justified |= item.dead_code_justified;
@@ -533,6 +541,7 @@ fn merge_items(
                     column: item.column,
                     trait_impl: item.trait_impl,
                     takes_self: item.takes_self,
+                    own_test: item.own_test,
                     exported: item.exported,
                     allow_dead_code: item.allow_dead_code,
                     dead_code_justified: item.dead_code_justified,
@@ -641,6 +650,9 @@ fn merge_references_and_clocks<'a>(
     let mut raw_forwarders: Vec<&'a RawForwarder> = Vec::new();
     let mut raw_accessors: Vec<&'a RawAccessor> = Vec::new();
     let mut seen_clocks: HashSet<(FileId, u32, Option<ItemId>, &'static str)> = HashSet::new();
+    let mut clock_contexts: BTreeMap<(ItemId, crate::wire::ClockContextKind), String> =
+        BTreeMap::new();
+    let mut env_gate_calls: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
 
     let targets_with_prod: HashSet<(&str, &str)> = crates
         .iter()
@@ -721,9 +733,17 @@ fn merge_references_and_clocks<'a>(
             file_ids,
             key_to_id,
             &mut seen_clocks,
+            &mut clock_contexts,
+            &mut env_gate_calls,
             program,
         );
     }
+
+    program.clock_contexts = clock_contexts
+        .into_iter()
+        .map(|((holder, kind), call)| ClockContext { holder, kind, call })
+        .collect();
+    program.env_gate_calls = env_gate_calls.into_iter().collect();
 
     references.sort_by_key(|(reference, _)| (reference.file, reference.line));
     let (refs, accesses): (Vec<Reference>, Vec<WireAccess>) = references.into_iter().unzip();
@@ -731,6 +751,7 @@ fn merge_references_and_clocks<'a>(
     (accesses, raw_forwarders, raw_accessors)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merge_crate_clocks(
     krate: &CrateFacts,
     role: Role,
@@ -738,8 +759,30 @@ fn merge_crate_clocks(
     file_ids: &HashMap<String, FileId>,
     key_to_id: &HashMap<CanonicalKey, ItemId>,
     seen_clocks: &mut HashSet<(FileId, u32, Option<ItemId>, &'static str)>,
+    clock_contexts: &mut BTreeMap<(ItemId, crate::wire::ClockContextKind), String>,
+    env_gate_calls: &mut BTreeSet<(ItemId, ItemId)>,
     program: &mut Program,
 ) {
+    for context in &krate.clock_contexts {
+        let Some(&holder) = key_to_id.get(&context.holder) else {
+            continue;
+        };
+        clock_contexts
+            .entry((holder, context.kind))
+            .and_modify(|existing| {
+                if context.call < *existing {
+                    existing.clone_from(&context.call);
+                }
+            })
+            .or_insert_with(|| context.call.clone());
+    }
+    for gate in &krate.env_gate_calls {
+        if let (Some(&test), Some(&helper)) =
+            (key_to_id.get(&gate.test), key_to_id.get(&gate.helper))
+        {
+            env_gate_calls.insert((test, helper));
+        }
+    }
     for clock in &krate.clocks {
         let Some(&file_id) = file_ids.get(&clock.file) else {
             continue;

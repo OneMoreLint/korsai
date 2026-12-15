@@ -1,10 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
+use rustc_ast::LitKind;
 use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LOCAL_CRATE, LocalDefId};
-use rustc_hir::{self as hir, ItemKind};
+use rustc_hir::intravisit::{self, Visitor};
+use rustc_hir::{self as hir, BodyId, ConstItemRhs, Expr, ExprKind, ItemKind};
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{ExpnKind, MacroKind, Symbol};
 
@@ -25,6 +27,8 @@ pub struct CrateScan {
     pub synthetic: HashSet<LocalDefId>,
     /// The `#[test]` functions the markers point to.
     pub test_fns: HashSet<LocalDefId>,
+    /// The `#[test]` functions marked `#[ignore]`.
+    pub ignored_test_fns: HashSet<LocalDefId>,
     pub supertraits: BTreeSet<CanonicalKey>,
     /// Types with a derived `clap`/`structopt` parser: their fields are read by the macro.
     pub cli_dto_types: HashSet<DefId>,
@@ -52,6 +56,7 @@ impl CrateScan {
         let mut scan = CrateScan {
             synthetic: HashSet::new(),
             test_fns: HashSet::new(),
+            ignored_test_fns: HashSet::new(),
             supertraits: BTreeSet::new(),
             cli_dto_types: HashSet::new(),
             wasm_exports: wasm_bindgen_exports(tcx),
@@ -68,7 +73,7 @@ impl CrateScan {
         };
         // Free functions by module and name, and the test markers naming them.
         let mut fns: HashMap<(DefId, Symbol), LocalDefId> = HashMap::new();
-        let mut markers: Vec<(DefId, Symbol)> = Vec::new();
+        let mut markers: Vec<(DefId, Symbol, bool)> = Vec::new();
         for item_id in tcx.hir_crate_items(()).free_items() {
             let item = tcx.hir_item(item_id);
             let local_did = item.owner_id.def_id;
@@ -81,8 +86,16 @@ impl CrateScan {
                 .any(|attr| matches!(attr, Attribute::Parsed(AttributeKind::RustcTestMarker(_))))
             {
                 scan.synthetic.insert(local_did);
-                if let ItemKind::Const(ident, ..) = item.kind {
-                    markers.push((tcx.parent(local_did.to_def_id()), ident.name));
+                match item.kind {
+                    ItemKind::Const(ident, _, _, ConstItemRhs::Body(body_id))
+                    | ItemKind::Static(_, ident, _, body_id) => {
+                        let ignored = marker_is_ignored(tcx, body_id);
+                        markers.push((tcx.parent(local_did.to_def_id()), ident.name, ignored));
+                    }
+                    ItemKind::Const(ident, ..) => {
+                        markers.push((tcx.parent(local_did.to_def_id()), ident.name, false));
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -96,10 +109,14 @@ impl CrateScan {
             }
             scan.item(tcx, keys, ws_root, item, test_only);
         }
-        scan.test_fns = markers
-            .iter()
-            .filter_map(|marker| fns.get(marker).copied())
-            .collect();
+        for (parent, name, ignored) in markers {
+            if let Some(&def_id) = fns.get(&(parent, name)) {
+                scan.test_fns.insert(def_id);
+                if ignored {
+                    scan.ignored_test_fns.insert(def_id);
+                }
+            }
+        }
         scan
     }
 
@@ -322,4 +339,34 @@ pub fn is_test_fn(tcx: TyCtxt<'_>, scan: &CrateScan, local_did: LocalDefId) -> b
                     .is_some_and(|segment| segment.as_str() == "test"),
                 _ => false,
             })
+}
+
+/// Whether a `#[rustc_test_marker]` item sets `TestDesc { ignore: true, .. }`.
+fn marker_is_ignored(tcx: TyCtxt<'_>, body_id: BodyId) -> bool {
+    struct IgnoreField {
+        found: bool,
+    }
+    impl<'tcx> Visitor<'tcx> for IgnoreField {
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            if self.found {
+                return;
+            }
+            if let ExprKind::Struct(_, fields, _) = expr.kind
+                && fields.iter().any(|field| {
+                    field.ident.as_str() == "ignore"
+                        && matches!(
+                            field.expr.kind,
+                            ExprKind::Lit(lit) if matches!(lit.node, LitKind::Bool(true))
+                        )
+                })
+            {
+                self.found = true;
+                return;
+            }
+            intravisit::walk_expr(self, expr);
+        }
+    }
+    let mut finder = IgnoreField { found: false };
+    finder.visit_expr(tcx.hir_body(body_id).value);
+    finder.found
 }

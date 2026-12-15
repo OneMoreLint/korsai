@@ -118,6 +118,50 @@ pub fn narrating_comment_in_arm() {
     }
 }
 
+pub struct Pair {
+    pub read: Result<u32, MyErr>,
+    pub other: Result<u32, MyErr>,
+}
+
+pub fn borrowed_field_other_handled(p: Pair) -> Result<u32, MyErr> {
+    let x = p.read.as_ref().map(|v| *v).unwrap_or_default();
+    let y = p.other?;
+    Ok(x + y)
+}
+
+pub fn borrowed_field_discarded(p: Pair) -> u32 {
+    let x = p.read.as_ref().map(|v| *v).unwrap_or_default();
+    let _ = p.read;
+    x
+}
+
+pub fn borrowed_result_dropped() -> u32 {
+    let r = fallible();
+    r.as_ref().map(|v| *v).unwrap_or_default()
+}
+
+pub fn borrowed_result_only_is_ok() -> u32 {
+    let r = fallible();
+    let x = r.as_ref().map(|v| *v).unwrap_or_default();
+    if r.is_ok() {
+        println!("{x}");
+    }
+    x
+}
+
+pub fn closure_bound_to_local(items: &[u32]) -> usize {
+    let waits = |o: &&u32| **o > 0 && fallible().unwrap_or_default() > 0;
+    items.iter().filter(waits).count()
+}
+
+pub fn format_fallback() -> String {
+    format!("{}", fallible().unwrap_or_default())
+}
+
+pub fn println_fallback() {
+    println!("{}", fallible().unwrap_or_default());
+}
+
 // ---- not reported ----
 
 pub fn underscore_binding_used() -> bool {
@@ -260,4 +304,51 @@ pub fn std_channel(tx: &std::sync::mpsc::Sender<u32>) {
 pub fn std_flush() {
     use std::io::Write as _;
     let _ = std::io::stdout().flush();
+}
+
+pub fn once_lock_set(cell: &std::sync::OnceLock<String>) {
+    let _ = cell.set("first".to_owned());
+}
+
+pub fn once_cell_set(cell: &std::cell::OnceCell<String>) {
+    let _ = cell.set("first".to_owned());
+}
+
+pub fn system_time_since_epoch() -> std::time::Duration {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+pub fn borrowed_result_matched_later() -> Result<u32, MyErr> {
+    let r = fallible();
+    let x = r.as_ref().map(|v| *v).unwrap_or_default();
+    match r {
+        Ok(v) => Ok(v + x),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn borrowed_result_propagated_later() -> Result<u32, MyErr> {
+    let r = fallible();
+    let x = r.as_ref().map(|v| *v).unwrap_or(0);
+    let v = r?;
+    Ok(v + x)
+}
+
+pub fn borrowed_result_if_let_err_later() -> u32 {
+    let r = fallible();
+    let x = r.as_ref().map(|v| *v).unwrap_or_default();
+    if let Err(e) = r {
+        println!("{e}");
+    }
+    x
+}
+
+pub fn borrowed_field_matched_later(p: Pair) -> Result<u32, MyErr> {
+    let x = p.read.as_ref().map(|v| *v).unwrap_or_default();
+    match p.read {
+        Ok(v) => Ok(v + x),
+        Err(e) => Err(e),
+    }
 }
