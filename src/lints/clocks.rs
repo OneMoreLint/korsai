@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::report::{Site, legit, subject, summarize_sites};
 use super::{Diagnostic, Lint};
-use crate::facts::{ClockContextKind, ClockUse, FileId, ItemId, ItemKind, Program};
+use crate::facts::{ClockContextKind, ClockUse, FileId, Item, ItemId, ItemKind, Program};
 
 const PROPAGATION_DEPTH: usize = 8;
 
@@ -51,8 +51,12 @@ impl<'a> ClockGraph<'a> {
         let mut paused: HashSet<ItemId> = HashSet::new();
         let mut skipped: HashSet<ItemId> = HashSet::new();
         let mut env_helpers: HashSet<ItemId> = HashSet::new();
+        let mut env_candidates: HashSet<ItemId> = HashSet::new();
         let mut real_io: HashMap<ItemId, &'a str> = HashMap::new();
         let mut wall_clock: HashMap<ItemId, &'a str> = HashMap::new();
+
+        let is_test_or_helper =
+            |id: ItemId| program.item(id).is_some_and(Item::is_test) || is_test_helper(program, id);
 
         for ctx in &program.clock_contexts {
             match ctx.kind {
@@ -60,7 +64,9 @@ impl<'a> ClockGraph<'a> {
                     paused.insert(ctx.holder);
                 }
                 ClockContextKind::SkippedTest => {
-                    skipped.insert(ctx.holder);
+                    if is_test_or_helper(ctx.holder) {
+                        skipped.insert(ctx.holder);
+                    }
                 }
                 ClockContextKind::RealIo => {
                     record_smallest(&mut real_io, ctx.holder, &ctx.call);
@@ -73,11 +79,24 @@ impl<'a> ClockGraph<'a> {
                 ClockContextKind::EnvGateHelper => {
                     env_helpers.insert(ctx.holder);
                 }
+                ClockContextKind::EnvGateCandidate => {
+                    env_candidates.insert(ctx.holder);
+                }
             }
         }
-        for &(test, helper) in &program.env_gate_calls {
-            if env_helpers.contains(&helper) {
-                skipped.insert(test);
+        propagate_up_filtered(&incoming, &env_candidates, &mut env_helpers);
+        loop {
+            let mut changed = false;
+            for &(caller, helper) in &program.env_gate_calls {
+                if (env_helpers.contains(&helper) || skipped.contains(&helper))
+                    && is_test_or_helper(caller)
+                    && skipped.insert(caller)
+                {
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
 
@@ -141,6 +160,30 @@ fn is_test_helper(program: &Program, id: ItemId) -> bool {
             .tree
             .package_of(item.owner)
             .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
+}
+
+fn propagate_up_filtered(
+    callers_of: &HashMap<ItemId, Vec<ItemId>>,
+    allowed: &HashSet<ItemId>,
+    set: &mut HashSet<ItemId>,
+) {
+    for _ in 0..PROPAGATION_DEPTH {
+        let mut added = Vec::new();
+        for (&callee, callers) in callers_of {
+            if !set.contains(&callee) {
+                continue;
+            }
+            for &caller in callers {
+                if allowed.contains(&caller) && !set.contains(&caller) {
+                    added.push(caller);
+                }
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        set.extend(added);
+    }
 }
 
 fn propagate_up_set(

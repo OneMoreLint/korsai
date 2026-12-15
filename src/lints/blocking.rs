@@ -18,14 +18,20 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let Some(file) = program.file(call.file) else {
             continue;
         };
-        if file.generated || file.test {
+        if file.generated
+            || file.test
+            || program.has_dev_only_feature(file.module, &call.cfg_features)
+            || program
+                .tree
+                .package_of(file.module)
+                .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
+        {
             continue;
         }
-        if call
-            .holder
-            .and_then(|holder| program.item(holder))
-            .is_some_and(Item::is_test)
-        {
+        if call.holder.is_some_and(|holder| {
+            program.item(holder).is_some_and(Item::is_test)
+                || program.dev_only_gate(holder).is_some()
+        }) {
             continue;
         }
         if call.in_async {
@@ -57,7 +63,13 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             continue;
         }
         let id = ItemId::new(index);
-        if direct_holders.contains(&id) {
+        if direct_holders.contains(&id)
+            || program.dev_only_gate(id).is_some()
+            || program
+                .tree
+                .package_of(item.owner)
+                .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
+        {
             continue;
         }
         if item
@@ -96,6 +108,8 @@ fn build_sync_call_graph(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
             || source.kind != ItemKind::Function
             || target.kind != ItemKind::Function
             || target.is_async
+            || program.dev_only_gate(holder).is_some()
+            || program.dev_only_gate(reference.item).is_some()
         {
             continue;
         }

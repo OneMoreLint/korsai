@@ -3631,3 +3631,901 @@ fn time_in_test_polls_skipped_paused_helpers_and_context() {
         elapsed_io.fix
     );
 }
+
+const DEV_ONLY_CORE_SRC: &str = r#"pub mod state {
+    pub struct Holder {
+        secret: u32,
+        #[cfg(any(test, feature = "test-hooks"))]
+        pub hook_flag: bool,
+        pub leaked: Vec<u32>,
+    }
+
+    impl Holder {
+        pub fn new() -> Self {
+            Self {
+                secret: 1,
+                #[cfg(any(test, feature = "test-hooks"))]
+                hook_flag: false,
+                leaked: Vec::new(),
+            }
+        }
+
+        pub fn bump(&mut self) -> u32 {
+            self.secret += 1;
+            self.secret
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod hooks {
+    use crate::state::Holder;
+
+    pub async fn hook_only(h: &mut Holder, flag: bool) {
+        h.hook_flag = flag;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let _ = std::fs::read_to_string("missing");
+        panic!("hook panic");
+    }
+}
+
+pub async fn prod_with_stmt_hook(v: &[u8]) -> usize {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if v.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let _ = std::fs::read_to_string("missing");
+        panic!("injected fault");
+    }
+    v.len()
+}
+
+pub async fn prod_real_issues(h: &mut state::Holder, v: &[u8]) -> u8 {
+    h.leaked.push(1);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let _ = std::fs::read_to_string("missing");
+    v[0]
+}
+"#;
+
+const DEV_ONLY_APP_SRC: &str = r"pub async fn run(v: &[u8]) -> (usize, u8) {
+    let mut h = core_lib::state::Holder::new();
+    let _ = h.bump();
+    (
+        core_lib::prod_with_stmt_hook(v).await,
+        core_lib::prod_real_issues(&mut h, v).await,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uses_kit() {
+        let _ = test_kit::pair();
+    }
+}
+";
+
+#[test]
+fn dev_only_features_build_only_crates_and_stmt_cfg_gating() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"core_lib\", \"test_kit\", \"spec_gen\", \"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+
+    let core_lib = root.join("core_lib");
+    fs::create_dir_all(core_lib.join("src")).unwrap();
+    fs::write(
+        core_lib.join("Cargo.toml"),
+        "[package]\nname = \"core_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\ntest-hooks = []\n",
+    )
+    .unwrap();
+    fs::write(core_lib.join("src/lib.rs"), DEV_ONLY_CORE_SRC).unwrap();
+
+    let test_kit = root.join("test_kit");
+    fs::create_dir_all(test_kit.join("src")).unwrap();
+    fs::write(
+        test_kit.join("Cargo.toml"),
+        "[package]\nname = \"test_kit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ncore_lib = { path = \"../core_lib\", features = [\"test-hooks\"] }\n",
+    )
+    .unwrap();
+    fs::write(
+        test_kit.join("src/lib.rs"),
+        r#"pub fn pair() -> (u32, u32) { (1, 2) }
+pub async fn kit_helper() -> u32 {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let _ = std::fs::read_to_string("missing");
+    pair().0
+}
+"#,
+    )
+    .unwrap();
+
+    let spec_gen = root.join("spec_gen");
+    fs::create_dir_all(spec_gen.join("src")).unwrap();
+    fs::write(
+        spec_gen.join("Cargo.toml"),
+        "[package]\nname = \"spec_gen\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    )
+    .unwrap();
+    fs::write(
+        spec_gen.join("src/lib.rs"),
+        "pub fn generate(raw: &str) -> String { assert!(!raw.is_empty(), \"empty spec\"); raw.to_owned() }\n",
+    )
+    .unwrap();
+
+    let app = root.join("app");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ncore_lib = { path = \"../core_lib\" }\n\n[build-dependencies]\nspec_gen = { path = \"../spec_gen\" }\n\n[dev-dependencies]\ntest_kit = { path = \"../test_kit\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("build.rs"),
+        "fn main() { let _ = spec_gen::generate(\"ok\"); }\n",
+    )
+    .unwrap();
+    fs::write(app.join("src/lib.rs"), DEV_ONLY_APP_SRC).unwrap();
+
+    let keys = |rule: &str| -> BTreeSet<String> {
+        reports(root.clone(), rule)
+            .into_iter()
+            .map(|d| d.key)
+            .collect()
+    };
+    assert_eq!(
+        keys("panic-reachable-from-pub"),
+        BTreeSet::from(["core_lib::prod_real_issues".to_owned()])
+    );
+    assert_eq!(
+        keys("blocking-in-async"),
+        BTreeSet::from(["core_lib::prod_real_issues".to_owned()])
+    );
+    assert_eq!(
+        keys("silent-error"),
+        BTreeSet::from(["core_lib::prod_real_issues".to_owned()])
+    );
+    assert_eq!(
+        keys("field-leak"),
+        BTreeSet::from(["core_lib::state::Holder::leaked".to_owned()])
+    );
+    assert!(keys("tuple-return-indexed").is_empty());
+    let unwired = keys("unwired-code");
+    assert!(
+        !unwired.iter().any(|k| k.contains("hooks")),
+        "dev-only feature hook reported as unwired: {unwired:?}"
+    );
+}
+
+#[test]
+fn time_in_test_env_gate_wrappers_closures_and_runners() {
+    let root = workspace("prec_clock", None);
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"pub fn live(key: &str) -> bool {
+    std::env::var(key).is_ok()
+}
+
+pub fn live_archive(what: &str) -> Option<String> {
+    if !live(what) {
+        return None;
+    }
+    Some("http://127.0.0.1:8545".to_owned())
+}
+
+pub fn always_none() -> Option<String> {
+    None
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/timing.rs"),
+        r#"use std::time::Duration;
+
+fn archive_url() -> Option<String> {
+    prec_clock::live_archive("LIVE_FORK")
+}
+
+fn archive_in_closure(key: &str) -> Option<String> {
+    prec_clock::live("LIVE_FORK").then(|| std::env::var(key).unwrap_or_default())
+}
+
+fn fake_gate() -> Option<String> {
+    prec_clock::always_none()
+}
+
+async fn exclusive_fork_helper() {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+async fn shared_runner(tag: &str) {
+    let Some(_url) = archive_url() else {
+        return;
+    };
+    let _ = tag;
+    exclusive_fork_helper().await;
+}
+
+async fn opt_runner(tag: &str) -> Option<()> {
+    let _url = archive_in_closure(tag)?;
+    exclusive_fork_helper().await;
+    Some(())
+}
+
+async fn mixed_helper() {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn wrapped_env_gate_is_skipped() {
+    let Some(_url) = archive_url() else {
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn closure_env_gate_is_skipped() {
+    let Some(_url) = archive_in_closure("RPC") else {
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn runner_delegated_env_gate_is_skipped() {
+    shared_runner("arb").await;
+}
+
+#[tokio::test]
+async fn try_opt_runner_env_gate_is_skipped() {
+    let Some(()) = opt_runner("RPC").await else {
+        return;
+    };
+    exclusive_fork_helper().await;
+}
+
+#[tokio::test]
+async fn fake_gate_is_still_reported() {
+    let Some(_url) = fake_gate() else {
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn ungated_test_keeps_mixed_helper_reported() {
+    mixed_helper().await;
+}
+"#,
+    )
+    .unwrap();
+
+    let found: BTreeSet<String> = reports(root, "time-in-test")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "prec_clock::fake_gate_is_still_reported".to_owned(),
+            "prec_clock::mixed_helper".to_owned(),
+        ])
+    );
+}
+
+const SIG_CORE_INV_SRC: &str = r"pub trait Market {
+    fn px(&self) -> u64;
+}
+
+pub struct LocalType {
+    pub a: u64,
+}
+
+impl Market for LocalType {
+    fn px(&self) -> u64 {
+        self.a
+    }
+}
+
+pub fn entry<M: Market>(m: &M) -> u64 {
+    forwarded_helper(m)
+}
+
+fn forwarded_helper<M: Market>(m: &M) -> u64 {
+    m.px()
+}
+
+pub fn cross_crate_only<M: Market>(m: &M) -> u64 {
+    m.px()
+}
+
+pub fn std_only<T: Default>(x: T) -> T {
+    x
+}
+
+pub trait LocalOnly {
+    fn val(&self) -> u64;
+}
+
+impl LocalOnly for LocalType {
+    fn val(&self) -> u64 {
+        self.a
+    }
+}
+
+pub fn fieldless_fake_only<M: LocalOnly>(m: &M) -> u64 {
+    m.val()
+}
+
+pub fn use_local() -> u64 {
+    fieldless_fake_only(&LocalType { a: 7 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RealFake {
+        v: u64,
+    }
+    impl Market for RealFake {
+        fn px(&self) -> u64 {
+            self.v
+        }
+    }
+
+    struct EmptyFake;
+    impl LocalOnly for EmptyFake {
+        fn val(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn exercises_generics() {
+        assert_eq!(entry(&RealFake { v: 3 }), 3);
+        assert_eq!(fieldless_fake_only(&EmptyFake), 0);
+    }
+}
+";
+
+const SIG_LENDING_APP_SRC: &str = r"struct Live {
+    v: u64,
+}
+
+impl core_inv::Market for Live {
+    fn px(&self) -> u64 {
+        self.v
+    }
+}
+
+fn downstream_single<T>(x: T) -> T {
+    x
+}
+
+pub fn run() -> u64 {
+    let live = Live { v: 10 };
+    let local = downstream_single(core_inv::LocalType { a: 2 });
+    core_inv::entry(&live)
+        + core_inv::cross_crate_only(&live)
+        + core_inv::std_only(1u64)
+        + core_inv::use_local()
+        + local.a
+}
+";
+
+#[test]
+fn single_instantiation_generic_test_param_propagation_and_cross_crate() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"core_inv\", \"lending_app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+
+    let core_inv = root.join("core_inv");
+    fs::create_dir_all(core_inv.join("src")).unwrap();
+    fs::write(
+        core_inv.join("Cargo.toml"),
+        "[package]\nname = \"core_inv\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    )
+    .unwrap();
+    fs::write(core_inv.join("src/lib.rs"), SIG_CORE_INV_SRC).unwrap();
+
+    let lending_app = root.join("lending_app");
+    fs::create_dir_all(lending_app.join("src")).unwrap();
+    fs::write(
+        lending_app.join("Cargo.toml"),
+        "[package]\nname = \"lending_app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ncore_inv = { path = \"../core_inv\" }\n",
+    )
+    .unwrap();
+    fs::write(lending_app.join("src/lib.rs"), SIG_LENDING_APP_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "single-instantiation-generic")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "core_inv::fieldless_fake_only<M>".to_owned(),
+            "core_inv::std_only<T>".to_owned(),
+            "lending_app::downstream_single<T>".to_owned(),
+        ])
+    );
+}
+
+const PANIC_PROOFS_BATCH_SRC: &str = r#"use std::collections::HashMap;
+use std::ops::{Deref, Index};
+
+pub struct ByteBuf(Vec<u8>);
+impl Deref for ByteBuf {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+pub struct Addr([u8; 20]);
+impl Addr {
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+impl<I> Index<I> for Addr
+where
+    [u8; 20]: Index<I>,
+{
+    type Output = <[u8; 20] as Index<I>>::Output;
+    fn index(&self, idx: I) -> &Self::Output {
+        &self.0[idx]
+    }
+}
+
+pub fn safe_windows_closure(code: &[u8]) -> bool {
+    code.windows(5).any(|w| w[0] == 1 && w[1..] == [2, 3, 4, 5])
+}
+
+pub fn safe_chunks_exact_filter_map(code: &[u8]) -> Vec<u8> {
+    code.chunks_exact(4)
+        .filter(|w| w[0] > 0)
+        .map(|w| w[3])
+        .collect()
+}
+
+pub fn safe_deref_slice_min(raw: &ByteBuf) -> &[u8] {
+    &raw[..32.min(raw.len())]
+}
+
+pub fn safe_as_slice_and_range_add(
+    code: &mut [u8],
+    o: usize,
+    addr: &Addr,
+) -> Result<(), &'static str> {
+    let word = code.get_mut(o..o + 32).ok_or("oob")?;
+    word[..12].fill(0);
+    word[12..].copy_from_slice(addr.as_slice());
+    Ok(())
+}
+
+pub fn safe_insert_zero_temp(map: &mut HashMap<u32, Vec<u32>>, k: u32, v: u32) {
+    map.entry(k).or_default().insert(0, v);
+}
+
+pub fn safe_commutative_add(arr: &[u8; 3], flag: bool) -> u8 {
+    arr[1 + usize::from(flag)]
+}
+
+pub fn safe_saturating_sub_drain(v: &mut Vec<u32>) {
+    v.drain(..v.len().saturating_sub(4));
+}
+
+pub fn safe_str_split_at_find(s: &str) -> Result<(&str, &str), ()> {
+    let i = s.find(':').ok_or(())?;
+    Ok(s.split_at(i))
+}
+
+pub fn safe_rotate_right_inclusive(xs: &mut [u32], best: Option<usize>) {
+    if let Some(ahead) = best.and_then(|i| xs.get_mut(..=i)) {
+        ahead.rotate_right(1);
+    }
+}
+
+pub fn safe_position_or_else(xs: &mut Vec<u32>) -> Option<u32> {
+    let i = xs
+        .iter()
+        .position(|&x| x == 1)
+        .or_else(|| xs.iter().position(|&x| x == 2))?;
+    Some(xs.remove(i))
+}
+
+pub fn safe_position_unwrap_or_zero(xs: &mut Vec<u32>) {
+    while !xs.is_empty() {
+        let i = xs.iter().position(|&x| x == 1).unwrap_or(0);
+        xs.remove(i);
+    }
+}
+
+pub fn safe_enumerate_find(xs: &mut Vec<u32>) {
+    if let Some((i, _)) = xs.iter_mut().enumerate().find(|(_, x)| **x == 1) {
+        xs.remove(i);
+    }
+}
+
+pub fn safe_enumerate_max_by_map(xs: &mut Vec<u32>) -> Option<u32> {
+    let Some(i) = xs
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.cmp(b.1))
+        .map(|(i, _)| i)
+    else {
+        return None;
+    };
+    Some(xs.remove(i))
+}
+
+pub fn safe_let_else_as_mut_take(opt: &mut Option<u32>) -> u32 {
+    let Some(_) = opt.as_mut() else {
+        return 0;
+    };
+    opt.take().expect("checked above")
+}
+
+pub fn safe_push_last_mut(out: &mut Vec<u32>, x: u32) -> &mut u32 {
+    out.push(x);
+    out.last_mut().unwrap()
+}
+
+pub fn safe_if_is_none_or_push_last_mut(out: &mut Vec<u32>, x: u32) -> &mut u32 {
+    if out.last().is_none_or(|&y| y != x) {
+        out.push(x);
+    }
+    out.last_mut().expect("pushed above")
+}
+
+pub fn bad_chunks_non_exact(code: &[u8]) -> bool {
+    code.chunks(4).any(|w| w[3] == 0)
+}
+
+pub fn bad_as_slice_mismatch(
+    code: &mut [u8],
+    o: usize,
+    addr: &Addr,
+) -> Result<(), &'static str> {
+    let word = code.get_mut(o..o + 32).ok_or("oob")?;
+    word[10..].copy_from_slice(addr.as_slice());
+    Ok(())
+}
+
+pub fn bad_insert_one_temp(map: &mut HashMap<u32, Vec<u32>>, k: u32, v: u32) {
+    map.entry(k).or_default().insert(1, v);
+}
+
+pub fn bad_commutative_add_oob(arr: &[u8; 2], flag: bool) -> u8 {
+    arr[1 + usize::from(flag)]
+}
+
+pub fn bad_str_split_at_unchecked(s: &str, i: usize) -> (&str, &str) {
+    s.split_at(i)
+}
+
+pub fn bad_rotate_right_two(xs: &mut [u32], best: Option<usize>) {
+    if let Some(ahead) = best.and_then(|i| xs.get_mut(..=i)) {
+        ahead.rotate_right(2);
+    }
+}
+
+pub fn bad_position_unwrap_or_zero_empty(xs: &mut Vec<u32>) -> u32 {
+    let i = xs.iter().position(|&x| x == 1).unwrap_or(0);
+    xs.remove(i)
+}
+
+pub fn bad_push_then_clear(out: &mut Vec<u32>, x: u32) -> &mut u32 {
+    out.push(x);
+    out.clear();
+    out.last_mut().unwrap()
+}
+"#;
+
+#[test]
+fn panic_reachable_local_proofs_batch() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"proofs_batch\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/lib.rs"), PANIC_PROOFS_BATCH_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "proofs_batch::<Addr as Index<I>>::index".to_owned(),
+            "proofs_batch::bad_as_slice_mismatch".to_owned(),
+            "proofs_batch::bad_chunks_non_exact".to_owned(),
+            "proofs_batch::bad_commutative_add_oob".to_owned(),
+            "proofs_batch::bad_insert_one_temp".to_owned(),
+            "proofs_batch::bad_position_unwrap_or_zero_empty".to_owned(),
+            "proofs_batch::bad_push_then_clear".to_owned(),
+            "proofs_batch::bad_rotate_right_two".to_owned(),
+            "proofs_batch::bad_str_split_at_unchecked".to_owned(),
+        ])
+    );
+}
+
+const TARGETED_PLAN_SRC: &str = r"pub(crate) struct Plan {
+    pub(super) hidden: u32,
+    pub(super) same: u32,
+}
+
+impl Plan {
+    pub fn new(hidden: u32, same: u32) -> Self {
+        Self { hidden, same }
+    }
+
+    pub fn hidden(&self) -> u32 {
+        self.hidden
+    }
+
+    pub(in crate::outer) fn hidden_outer(&self) -> u32 {
+        self.hidden
+    }
+
+    pub(super) fn same(&self) -> u32 {
+        self.same
+    }
+}
+";
+
+const TARGETED_CHILD_SRC: &str = r"use std::sync::Mutex;
+
+#[derive(Clone, Copy)]
+pub struct Pulse(u32);
+impl Pulse {
+    pub fn tag(&self) -> u32 {
+        self.0
+    }
+}
+
+pub struct Site {
+    id: u64,
+}
+impl Site {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+pub struct Child {
+    secret: u32,
+    pub pulse: Pulse,
+    pub site: &'static Site,
+    pub items: Vec<u32>,
+    pub mutated: Vec<u32>,
+    pub locked: Mutex<u32>,
+}
+
+impl Child {
+    pub fn new(site: &'static Site) -> Self {
+        Self {
+            secret: 1,
+            pulse: Pulse(1),
+            site,
+            items: vec![1, 2],
+            mutated: vec![],
+            locked: Mutex::new(0),
+        }
+    }
+
+    pub fn tick(&mut self) -> u32 {
+        self.secret += 1;
+        self.secret
+    }
+}
+";
+
+const TARGETED_LIB_SRC: &str = r#"mod child;
+mod cyc_x;
+mod cyc_y;
+pub mod host;
+pub mod outer;
+
+pub struct Parent {
+    child: child::Child,
+    counter: u32,
+}
+
+impl Parent {
+    pub fn read_only_in_mut(&mut self) -> u64 {
+        self.counter += 1;
+        let a = self.child.pulse.tag() as u64;
+        let b = self.child.site.id();
+        let c: u64 = self.child.items.iter().copied().map(u64::from).sum();
+        a + b + c
+    }
+
+    pub fn real_leaks(&mut self) {
+        self.child.mutated.push(1);
+        if let Ok(mut g) = self.child.locked.lock() {
+            *g += 1;
+        }
+    }
+}
+
+pub(crate) struct InternalApi;
+impl InternalApi {
+    pub fn ok_internal() -> Result<(), String> {
+        Err("internal".to_owned())
+    }
+}
+
+pub struct PublicApi;
+impl PublicApi {
+    pub fn bad_public() -> Result<(), String> {
+        Err("public".to_owned())
+    }
+}
+
+pub fn fmt_bp(n: f64) -> String {
+    format!("{n:.1} bp")
+}
+
+pub fn real_dup_a(xs: &[u32]) -> u32 {
+    let mut total = 0;
+    for &x in xs {
+        if x > 10 {
+            total += x * 2 + 1;
+        } else {
+            total += x + 3;
+        }
+    }
+    total
+}
+
+pub fn silent_as_deref_handled(r: Result<Vec<u8>, std::io::Error>) -> Result<usize, std::io::Error> {
+    let n = r.as_deref().unwrap_or_default().len();
+    let v = r?;
+    Ok(n + v.len())
+}
+
+pub fn silent_as_deref_dropped(r: Result<Vec<u8>, std::io::Error>) -> usize {
+    r.as_deref().unwrap_or_default().len()
+}
+
+pub fn touch() -> u32 {
+    let _ = InternalApi::ok_internal();
+    cyc_x::fx(2)
+}
+"#;
+
+const TARGETED_PEER_SRC: &str = r#"pub fn fmt_pct(n: f64) -> String {
+    format!("{n:.1}%")
+}
+
+pub fn real_dup_b(xs: &[u32]) -> u32 {
+    let mut total = 0;
+    for &x in xs {
+        if x > 10 {
+            total += x * 2 + 1;
+        } else {
+            total += x + 3;
+        }
+    }
+    total
+}
+"#;
+
+#[test]
+fn targeted_lint_fixes_field_leak_accessor_stringly_cycle_dup_silent() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"targeted\", \"peer\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+
+    let pkg = root.join("targeted");
+    fs::create_dir_all(pkg.join("src/host")).unwrap();
+    fs::create_dir_all(pkg.join("src/outer/parts/plan")).unwrap();
+    fs::write(
+        pkg.join("Cargo.toml"),
+        "[package]\nname = \"targeted\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/host/a.rs"),
+        "impl super::Host { pub(super) fn alpha(&self) -> u32 { self.beta() + 1 } }\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/host/b.rs"),
+        "impl super::Host { pub(super) fn beta(&self) -> u32 { if self.n > 0 { self.alpha() } else { 0 } } }\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/host/mod.rs"),
+        "mod a;\nmod b;\npub struct Host { pub(crate) n: u32 }\nimpl Host { pub fn run(&self) -> u32 { self.alpha() } }\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/cyc_x.rs"),
+        "pub fn fx(n: u32) -> u32 { if n > 0 { crate::cyc_y::fy(n - 1) } else { 0 } }\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/cyc_y.rs"),
+        "pub fn fy(n: u32) -> u32 { if n > 0 { crate::cyc_x::fx(n - 1) } else { 0 } }\n",
+    )
+    .unwrap();
+    fs::write(pkg.join("src/outer/parts/plan/mod.rs"), TARGETED_PLAN_SRC).unwrap();
+    fs::write(
+        pkg.join("src/outer/parts/mod.rs"),
+        "pub(crate) mod plan;\npub fn use_same(p: &plan::Plan) -> u32 { p.same() }\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/outer/mod.rs"),
+        "pub(crate) mod parts;\npub fn use_plan(p: &parts::plan::Plan) -> u32 { p.hidden() + p.hidden_outer() + parts::use_same(p) }\n",
+    )
+    .unwrap();
+    fs::write(pkg.join("src/child.rs"), TARGETED_CHILD_SRC).unwrap();
+    fs::write(pkg.join("src/lib.rs"), TARGETED_LIB_SRC).unwrap();
+
+    let peer = root.join("peer");
+    fs::create_dir_all(peer.join("src")).unwrap();
+    fs::write(
+        peer.join("Cargo.toml"),
+        "[package]\nname = \"peer\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(peer.join("src/lib.rs"), TARGETED_PEER_SRC).unwrap();
+
+    let keys = |rule: &str| -> BTreeSet<String> {
+        reports(root.clone(), rule)
+            .into_iter()
+            .map(|d| d.key)
+            .collect()
+    };
+    assert_eq!(
+        keys("field-leak"),
+        BTreeSet::from([
+            "targeted::child::Child::locked".to_owned(),
+            "targeted::child::Child::mutated".to_owned(),
+        ])
+    );
+    assert_eq!(
+        keys("accessor-beside-pub-field"),
+        BTreeSet::from(["targeted::outer::parts::plan::Plan::same".to_owned()])
+    );
+    assert_eq!(
+        keys("stringly-error"),
+        BTreeSet::from(["targeted::PublicApi::bad_public".to_owned()])
+    );
+    assert_eq!(
+        keys("module-cycle"),
+        BTreeSet::from(["targeted::cyc_x,targeted::cyc_y".to_owned()])
+    );
+    assert_eq!(
+        keys("duplicate-body"),
+        BTreeSet::from(["peer::real_dup_b,targeted::real_dup_a".to_owned()])
+    );
+    assert_eq!(
+        keys("silent-error"),
+        BTreeSet::from([
+            "targeted::silent_as_deref_dropped".to_owned(),
+            "targeted::touch".to_owned(),
+        ])
+    );
+}

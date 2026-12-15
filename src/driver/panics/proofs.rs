@@ -120,12 +120,35 @@ pub fn index_proven<'tcx>(
     matches!(
         range(tcx, typeck, index),
         Some(Range::From(_) | Range::To(_) | Range::Between(..))
-    ) && cuts(index).into_iter().all(|cut| {
-        searched_cut(tcx, typeck, receiver, &place, cut)
-            || term_of(tcx, typeck, cut, 0)
-                .is_some_and(|at| at_most_len(tcx, typeck, receiver, &place, at))
-                && between_characters(tcx, typeck, receiver, &place, cut)
-    })
+    ) && cuts(index)
+        .into_iter()
+        .all(|cut| str_cut_at(tcx, typeck, receiver, &place, cut))
+}
+
+/// `cut` is at most the length of `receiver` (`str`) and falls on a character boundary.
+pub fn str_cut_proven<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    receiver: &'tcx Expr<'tcx>,
+    cut: &'tcx Expr<'tcx>,
+) -> bool {
+    let Some(place) = seen(tcx, typeck, receiver) else {
+        return false;
+    };
+    str_cut_at(tcx, typeck, receiver, &place, cut)
+}
+
+fn str_cut_at<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    receiver: &'tcx Expr<'tcx>,
+    place: &Place,
+    cut: &'tcx Expr<'tcx>,
+) -> bool {
+    searched_cut(tcx, typeck, receiver, place, cut)
+        || term_of(tcx, typeck, cut, 0)
+            .is_some_and(|at| at_most_len(tcx, typeck, receiver, place, at))
+            && between_characters(tcx, typeck, receiver, place, cut)
 }
 
 /// `cut` is where `find` or `rfind` over the same `str` matched, or the length when it did
@@ -588,7 +611,8 @@ fn at_most_len<'tcx>(
         return true;
     }
     if need.base == Base::Zero
-        && known_len(tcx, typeck, place).is_some_and(|len| need.offset <= len)
+        && (known_len(tcx, typeck, place).is_some_and(|len| need.offset <= len)
+            || known_min_len(tcx, typeck, place).is_some_and(|len| need.offset <= len))
     {
         return true;
     }
@@ -731,6 +755,111 @@ fn known_len<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, place: &Plac
     }
 }
 
+/// Minimum length of an immutable slice binding produced by an inclusive subslice (`get(..=i)`,
+/// `get_mut(..=i)`, `get(a..=b)`, `get_mut(a..=b)`), directly or through `and_then` / `ok_or*` / `?`.
+fn known_min_len<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    place: &Place,
+) -> Option<i128> {
+    if !place.fields.is_empty() {
+        return None;
+    }
+    let Node::Pat(binding) = tcx.hir_node(place.local) else {
+        return None;
+    };
+    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None) = binding.kind else {
+        return None;
+    };
+    if !matches!(typeck.pat_ty(binding).peel_refs().kind(), ty::Slice(_)) {
+        return None;
+    }
+    let init = if let Some(init) = immutable_let_init(tcx, place.local) {
+        init
+    } else {
+        let Node::Pat(outer) = tcx.parent_hir_node(binding.hir_id) else {
+            return None;
+        };
+        if !is_some_pattern(tcx, typeck, outer) {
+            return None;
+        }
+        match tcx.parent_hir_node(outer.hir_id) {
+            Node::LetStmt(statement) => statement.init?,
+            Node::Expr(Expr {
+                kind: ExprKind::Let(let_expr),
+                ..
+            }) => let_expr.init,
+            Node::Arm(_) => match tcx.parent_hir_node(tcx.parent_hir_id(outer.hir_id)) {
+                Node::Expr(Expr {
+                    kind: ExprKind::Match(scrutinee, _, MatchSource::Normal),
+                    ..
+                }) => scrutinee,
+                _ => return None,
+            },
+            _ => return None,
+        }
+    };
+    non_empty_subslice(tcx, typeck, init).then_some(1)
+}
+
+fn non_empty_subslice<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> bool {
+    match expr.kind {
+        ExprKind::DropTemps(inner) => non_empty_subslice(tcx, typeck, inner),
+        ExprKind::Block(block, _) => block
+            .expr
+            .is_some_and(|tail| non_empty_subslice(tcx, typeck, tail)),
+        ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
+            matches!(scrutinee.kind, ExprKind::Call(_, [inner]) if non_empty_subslice(tcx, typeck, inner))
+        }
+        ExprKind::MethodCall(_, receiver, args, _) => {
+            if let [index] = args
+                && calls(
+                    tcx,
+                    typeck,
+                    expr,
+                    &["core::slice::get", "core::slice::get_mut"],
+                )
+            {
+                return matches!(
+                    range(tcx, typeck, index),
+                    Some(Range::ToInclusive(_) | Range::BetweenInclusive(..))
+                );
+            }
+            if let [
+                Expr {
+                    kind: ExprKind::Closure(closure),
+                    ..
+                },
+            ] = args
+                && calls(tcx, typeck, expr, &["core::option::Option::and_then"])
+            {
+                return non_empty_subslice(tcx, typeck, tcx.hir_body(closure.body).value);
+            }
+            if calls(
+                tcx,
+                typeck,
+                expr,
+                &[
+                    "core::option::Option::ok_or",
+                    "core::option::Option::ok_or_else",
+                    "anyhow::Context::context",
+                    "anyhow::Context::with_context",
+                    "core::option::Option::filter",
+                    "core::option::Option::inspect",
+                ],
+            ) {
+                return non_empty_subslice(tcx, typeck, receiver);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// The checks that hold where `site` runs, with what each shows and whether the site is in a
 /// closure the check is outside of.
 fn facts_around<'tcx>(
@@ -767,6 +896,11 @@ fn facts_around<'tcx>(
                 }
             }
             Node::Arm(arm) => {
+                if let Some(guard) = arm.guard
+                    && arm.body.hir_id == below
+                {
+                    conditions.push((guard, true, in_closure));
+                }
                 if let Node::Expr(Expr {
                     kind: ExprKind::Match(scrutinee, _, MatchSource::Normal),
                     ..
@@ -779,34 +913,21 @@ fn facts_around<'tcx>(
             }
             Node::Block(block) => {
                 // Code after an `if` whose `then` branch leaves runs only when its condition
-                // failed.
+                // failed, and code after `let ... else { diverge }` or `v.push(..)` carries
+                // what that statement established.
                 let earlier = block
                     .stmts
                     .iter()
                     .take_while(|statement| statement.hir_id != below);
                 for statement in earlier {
-                    let expr = match statement.kind {
-                        StmtKind::Let(local) => local.init,
-                        StmtKind::Expr(expr) | StmtKind::Semi(expr) => Some(expr),
-                        StmtKind::Item(_) => None,
-                    };
-                    match expr.map(|expr| expr.kind) {
-                        Some(ExprKind::If(condition, then, None)) if leaves(typeck, then) => {
-                            conditions.push((condition, false, in_closure));
-                        }
-                        // Code after a `match` on a byte goes on only from its ASCII arms.
-                        Some(ExprKind::Match(scrutinee, arms, MatchSource::Normal))
-                            if arms.iter().any(|arm| ascii_pattern(arm.pat))
-                                && arms.iter().all(|arm| {
-                                    ascii_pattern(arm.pat) || leaves(typeck, arm.body)
-                                }) =>
-                        {
-                            for fact in byte_read(tcx, typeck, scrutinee) {
-                                facts.push((scrutinee, fact, in_closure));
-                            }
-                        }
-                        _ => {}
-                    }
+                    collect_stmt_facts(
+                        tcx,
+                        typeck,
+                        statement,
+                        in_closure,
+                        &mut facts,
+                        &mut conditions,
+                    );
                 }
             }
             _ => {}
@@ -814,7 +935,12 @@ fn facts_around<'tcx>(
     }
     for (condition, holds, in_closure) in conditions {
         let mut shown = Vec::new();
-        checks(tcx, typeck, condition, holds, 0, &mut shown);
+        let sense = if holds {
+            ConditionSense::Holds
+        } else {
+            ConditionSense::Fails
+        };
+        checks(tcx, typeck, condition, sense, 0, &mut shown);
         facts.extend(
             shown
                 .into_iter()
@@ -822,6 +948,92 @@ fn facts_around<'tcx>(
         );
     }
     facts
+}
+
+fn collect_stmt_facts<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    statement: &'tcx rustc_hir::Stmt<'tcx>,
+    in_closure: bool,
+    facts: &mut Vec<(&'tcx Expr<'tcx>, Fact, bool)>,
+    conditions: &mut Vec<(&'tcx Expr<'tcx>, bool, bool)>,
+) {
+    if let StmtKind::Let(local) = statement.kind
+        && let Some(init) = local.init
+        && local.els.is_some()
+    {
+        for fact in arm_facts(tcx, typeck, init, local.pat) {
+            facts.push((init, fact, in_closure));
+        }
+        if is_some_pattern(tcx, typeck, local.pat)
+            && let Some(fact) = some_of(tcx, typeck, init)
+        {
+            facts.push((init, fact, in_closure));
+        }
+        if is_ok_pattern(tcx, typeck, local.pat)
+            && let Some(place) = Place::of(viewed(tcx, typeck, init, CHECK_VIEWS))
+        {
+            facts.push((init, Fact::Holds(place), in_closure));
+        }
+    }
+    let expr = match statement.kind {
+        StmtKind::Let(local) => local.init,
+        StmtKind::Expr(expr) | StmtKind::Semi(expr) => Some(expr),
+        StmtKind::Item(_) => None,
+    };
+    let Some(stmt_expr) = expr else {
+        return;
+    };
+    if let Some(place) = push_place(tcx, typeck, stmt_expr) {
+        facts.push((
+            stmt_expr,
+            Fact::AtMostLen(Term::constant(1), place),
+            in_closure,
+        ));
+    }
+    match stmt_expr.kind {
+        ExprKind::If(condition, then, None) if leaves(typeck, then) => {
+            conditions.push((condition, false, in_closure));
+        }
+        ExprKind::If(condition, then, None) => {
+            for place in pushed_in_then(tcx, typeck, then) {
+                let mut negated_facts = Vec::new();
+                checks(
+                    tcx,
+                    typeck,
+                    condition,
+                    ConditionSense::Fails,
+                    0,
+                    &mut negated_facts,
+                );
+                if negated_facts.iter().any(|(_, fact)| {
+                    matches!(
+                        fact,
+                        Fact::AtMostLen(term, of)
+                            if *of == place && term.base == Base::Zero && term.offset >= 1
+                    )
+                }) {
+                    facts.push((
+                        stmt_expr,
+                        Fact::AtMostLen(Term::constant(1), place),
+                        in_closure,
+                    ));
+                }
+            }
+        }
+        // Code after a `match` on a byte goes on only from its ASCII arms.
+        ExprKind::Match(scrutinee, arms, MatchSource::Normal)
+            if arms.iter().any(|arm| ascii_pattern(arm.pat))
+                && arms
+                    .iter()
+                    .all(|arm| ascii_pattern(arm.pat) || leaves(typeck, arm.body)) =>
+        {
+            for fact in byte_read(tcx, typeck, scrutinee) {
+                facts.push((scrutinee, fact, in_closure));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// What an arm of a `match` on `scrutinee` shows: the least length for an arm on `len()`,
@@ -926,29 +1138,104 @@ fn least_matched(pat: &Pat<'_>) -> Option<i128> {
     }
 }
 
+/// `Ok(..)` as a pattern.
+fn is_ok_pattern(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &Pat<'_>) -> bool {
+    let PatKind::TupleStruct(qpath, [_], _) = pat.kind else {
+        return false;
+    };
+    matches!(
+        typeck.qpath_res(&qpath, pat.hir_id),
+        rustc_hir::def::Res::Def(rustc_hir::def::DefKind::Ctor(..), ctor)
+            if tcx.is_lang_item(tcx.parent(ctor), LangItem::ResultOk)
+    )
+}
+
+const PUSHES: &[&str] = &[
+    "alloc::vec::Vec::push",
+    "alloc::collections::VecDeque::push_back",
+    "alloc::collections::VecDeque::push_front",
+];
+
+fn push_place<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<Place> {
+    let ExprKind::MethodCall(_, receiver, [_], _) = expr.kind else {
+        return None;
+    };
+    calls(tcx, typeck, expr, PUSHES).then(|| Place::of(receiver))?
+}
+
+/// Places unconditionally pushed to in a `then` block and not mutated afterwards in that block.
+fn pushed_in_then<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    then: &'tcx Expr<'tcx>,
+) -> Vec<Place> {
+    let ExprKind::Block(block, _) = then.kind else {
+        return Vec::new();
+    };
+    let mut places = Vec::new();
+    for statement in block.stmts {
+        let (StmtKind::Expr(expr) | StmtKind::Semi(expr)) = statement.kind else {
+            continue;
+        };
+        if let Some(place) = push_place(tcx, typeck, expr)
+            && unchanged_in(tcx, typeck, &place, (expr.span.hi(), block.span.hi()))
+        {
+            places.push(place);
+        }
+    }
+    if let Some(tail) = block.expr
+        && let Some(place) = push_place(tcx, typeck, tail)
+    {
+        places.push(place);
+    }
+    places
+}
+
 /// The `then` branch never falls through: it returns, breaks, continues or panics.
 fn leaves(typeck: &TypeckResults<'_>, then: &Expr<'_>) -> bool {
     typeck.expr_ty(then).is_never()
 }
 
-/// What `condition` shows when it is `holds`, added to `facts` with the expression that shows
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConditionSense {
+    Holds,
+    Fails,
+}
+
+impl ConditionSense {
+    fn flipped(self) -> Self {
+        match self {
+            Self::Holds => Self::Fails,
+            Self::Fails => Self::Holds,
+        }
+    }
+}
+
+/// What `condition` shows when it holds or fails, added to `facts` with the expression that shows
 /// it.
 fn checks<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     condition: &'tcx Expr<'tcx>,
-    holds: bool,
+    sense: ConditionSense,
     hops: usize,
     facts: &mut Vec<(&'tcx Expr<'tcx>, Fact)>,
 ) {
+    let holds = sense == ConditionSense::Holds;
     match condition.kind {
-        ExprKind::DropTemps(inner) => checks(tcx, typeck, inner, holds, hops, facts),
-        ExprKind::Unary(UnOp::Not, inner) => checks(tcx, typeck, inner, !holds, hops, facts),
+        ExprKind::DropTemps(inner) => checks(tcx, typeck, inner, sense, hops, facts),
+        ExprKind::Unary(UnOp::Not, inner) => {
+            checks(tcx, typeck, inner, sense.flipped(), hops, facts);
+        }
         ExprKind::Binary(op, left, right)
             if op.node == (if holds { BinOpKind::And } else { BinOpKind::Or }) =>
         {
-            checks(tcx, typeck, left, holds, hops, facts);
-            checks(tcx, typeck, right, holds, hops, facts);
+            checks(tcx, typeck, left, sense, hops, facts);
+            checks(tcx, typeck, right, sense, hops, facts);
         }
         ExprKind::Binary(op, left, right) => {
             let op = if holds {
@@ -994,7 +1281,7 @@ fn checks<'tcx>(
             if let Res::Local(local) = path.res
                 && let Some(init) = immutable_let_init(tcx, local)
             {
-                checks(tcx, typeck, init, holds, hops + 1, facts);
+                checks(tcx, typeck, init, sense, hops + 1, facts);
             }
         }
         _ => {}
@@ -1077,7 +1364,11 @@ fn asked<'tcx>(
             "core::option::Option::is_some",
             "core::option::Option::is_some_and",
         ])
-        || !holds && is(&["core::option::Option::is_none"])
+        || !holds
+            && is(&[
+                "core::option::Option::is_none",
+                "core::option::Option::is_none_or",
+            ])
     {
         some_of(tcx, typeck, receiver)
     } else if holds

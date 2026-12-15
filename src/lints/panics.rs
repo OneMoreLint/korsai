@@ -16,9 +16,12 @@ enum Subject<'p> {
 pub fn check(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
     let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
     for site in &program.panic_sites {
-        if program
-            .file(site.file)
-            .is_none_or(|file| file.generated || file.test)
+        let Some(file) = program.file(site.file) else {
+            continue;
+        };
+        if file.generated
+            || file.test
+            || program.has_dev_only_feature(file.module, &site.cfg_features)
         {
             continue;
         }
@@ -83,9 +86,9 @@ fn in_generated_file(program: &Program, id: ItemId, generated: &impl Fn(&str) ->
 }
 
 fn is_production_fn(program: &Program, id: ItemId) -> bool {
-    program
-        .item(id)
-        .is_some_and(|item| item.kind == ItemKind::Function && !item.is_test())
+    program.item(id).is_some_and(|item| {
+        item.kind == ItemKind::Function && !item.is_test() && program.dev_only_gate(id).is_none()
+    })
 }
 
 /// For every function reached from a function a library exports, the function it was reached
@@ -116,11 +119,11 @@ fn reach_from_public_api(program: &Program) -> HashMap<ItemId, Option<ItemId>> {
     let mut queue: VecDeque<ItemId> = VecDeque::new();
     for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
-        let dev_only = program
-            .tree
-            .package_of(item.owner)
-            .is_some_and(|package| program.dev_only_packages.contains(&package));
-        if item.in_lib && item.exported && !dev_only && is_production_fn(program, id) {
+        let skip_package = program.tree.package_of(item.owner).is_some_and(|package| {
+            program.dev_only_packages.contains(&package)
+                || program.build_only_packages.contains(&package)
+        });
+        if item.in_lib && item.exported && !skip_package && is_production_fn(program, id) {
             reached.insert(id, None);
             queue.push_back(id);
         }

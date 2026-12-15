@@ -30,6 +30,7 @@ pub fn merge(
     publishable: &HashSet<String>,
     registry: &HashSet<String>,
     dev_only: &HashSet<String>,
+    build_only: &HashSet<String>,
     dependencies: &Dependencies,
 ) -> Program {
     crates.sort_by(|a, b| {
@@ -51,6 +52,10 @@ pub fn merge(
     for pkg in dev_only {
         let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
         program.dev_only_packages.insert(node);
+    }
+    for pkg in build_only {
+        let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
+        program.build_only_packages.insert(node);
     }
     for (pkg, deps) in &dependencies.workspace_deps {
         let node = program.tree.child(Tree::root(), NodeKind::Package, pkg);
@@ -487,6 +492,44 @@ struct ItemGateFacts<'a> {
     own_test: bool,
 }
 
+fn merge_existing_item(
+    program: &mut Program,
+    existing: ItemId,
+    package: NodeId,
+    item: &crate::wire::RawItem,
+    target_kind: TargetKind,
+) {
+    let vis_scope = item
+        .vis_scope
+        .as_deref()
+        .map(|scope| ensure_module(&mut program.tree, package, scope));
+    let Some(entry) = program.items.get_mut(existing.index()) else {
+        return;
+    };
+    entry.own_test |= item.own_test;
+    entry.exported |= item.exported;
+    entry.allow_dead_code |= item.allow_dead_code;
+    entry.dead_code_justified |= item.dead_code_justified;
+    entry.is_entry_or_ffi |= item.is_entry_or_ffi;
+    entry.is_async |= item.is_async;
+    entry.async_like |= item.async_like;
+    entry.stringly_error |= item.stringly_error;
+    entry.from_macro |= item.from_macro;
+    entry.is_cli_dto |= item.is_cli_dto;
+    if entry.crate_allow.is_none() {
+        entry.crate_allow.clone_from(&item.crate_allow);
+    }
+    if let (Some(dst), Some(src)) = (entry.field.as_mut(), item.field) {
+        dst.may_escape |= src.may_escape;
+    }
+    entry.in_lib |= target_kind == TargetKind::Lib;
+    entry.pub_at = entry.pub_at.or(item.pub_at);
+    entry.extent = entry.extent.or(item.extent);
+    if entry.vis_scope.is_none() {
+        entry.vis_scope = vis_scope;
+    }
+}
+
 fn merge_items(
     crates: &[CrateFacts],
     file_ids: &HashMap<String, FileId>,
@@ -502,30 +545,14 @@ fn merge_items(
             .child(Tree::root(), NodeKind::Package, &krate.package);
         for item in &krate.items {
             let id = if let Some(&existing) = key_to_id.get(&item.key) {
-                if let Some(entry) = program.items.get_mut(existing.index()) {
-                    entry.own_test |= item.own_test;
-                    entry.exported |= item.exported;
-                    entry.allow_dead_code |= item.allow_dead_code;
-                    entry.dead_code_justified |= item.dead_code_justified;
-                    entry.is_entry_or_ffi |= item.is_entry_or_ffi;
-                    entry.is_async |= item.is_async;
-                    entry.async_like |= item.async_like;
-                    entry.stringly_error |= item.stringly_error;
-                    entry.from_macro |= item.from_macro;
-                    entry.is_cli_dto |= item.is_cli_dto;
-                    if entry.crate_allow.is_none() {
-                        entry.crate_allow.clone_from(&item.crate_allow);
-                    }
-                    if let (Some(dst), Some(src)) = (entry.field.as_mut(), item.field) {
-                        dst.may_escape |= src.may_escape;
-                    }
-                    entry.in_lib |= krate.target_kind == TargetKind::Lib;
-                    entry.pub_at = entry.pub_at.or(item.pub_at);
-                    entry.extent = entry.extent.or(item.extent);
-                }
+                merge_existing_item(program, existing, package, item, krate.target_kind);
                 existing
             } else {
                 let owner = ensure_module(&mut program.tree, package, &item.owner);
+                let vis_scope = item
+                    .vis_scope
+                    .as_deref()
+                    .map(|scope| ensure_module(&mut program.tree, package, scope));
                 let file = item
                     .file
                     .as_deref()
@@ -555,6 +582,7 @@ fn merge_items(
                     field: item.field,
                     crate_allow: item.crate_allow.clone(),
                     visibility: item.visibility,
+                    vis_scope,
                     cfg_features: item.cfg_features.clone(),
                     pub_at: item.pub_at,
                     extent: item.extent,
@@ -985,6 +1013,7 @@ fn merge_panics(
                     kind: raw.kind,
                     call: raw.call.clone(),
                     macro_body,
+                    cfg_features: raw.cfg_features.clone(),
                 });
             }
         }
@@ -1040,6 +1069,7 @@ fn merge_errors_and_blocking(
                     holder,
                     code: raw.code.clone(),
                     error: raw.error.clone(),
+                    cfg_features: raw.cfg_features.clone(),
                 });
             }
         }
@@ -1067,6 +1097,7 @@ fn merge_errors_and_blocking(
                     holder,
                     call: raw.call.clone(),
                     in_async: raw.in_async,
+                    cfg_features: raw.cfg_features.clone(),
                 });
             }
         }
@@ -1391,6 +1422,9 @@ fn production_site(
     module: &[String],
     holder: Option<&CanonicalKey>,
 ) -> Option<(FileId, Option<ItemId>)> {
+    if program.dev_only_packages.contains(&package) {
+        return None;
+    }
     let &file = file_ids.get(file)?;
     let module = ensure_module(&mut program.tree, package, module);
     let holder = holder.and_then(|key| key_to_id.get(key).copied());
@@ -1796,12 +1830,24 @@ fn merge_instantiations(
     program.instance_sets = super::instances::instance_sets(program);
 }
 
-/// The concrete types test code gives type parameters, for the evidence of a finding.
+/// The concrete types test code gives type parameters, directly or through other generic
+/// items that forward their parameters, for both the test-use exemption and finding evidence.
 fn merge_test_instances(
     crates: &[CrateFacts],
     key_to_id: &HashMap<CanonicalKey, ItemId>,
     program: &mut Program,
 ) {
+    const MAX_TEST_INSTANCES: usize = 32;
+
+    let mut edges: BTreeMap<GenericParam, BTreeSet<GenericParam>> = BTreeMap::new();
+    for instantiation in &program.instantiations {
+        if let TyArg::Param(source) = instantiation.arg
+            && source != instantiation.param
+        {
+            edges.entry(source).or_default().insert(instantiation.param);
+        }
+    }
+
     for krate in crates {
         let package = program
             .tree
@@ -1812,15 +1858,6 @@ fn merge_test_instances(
             .iter()
             .filter(|raw| all_test || raw.test)
         {
-            let WireTyArg::Type {
-                text,
-                hash,
-                key,
-                kind,
-            } = &raw.arg
-            else {
-                continue;
-            };
             let Some(owner) = key_to_id.get(&raw.param.owner).copied() else {
                 continue;
             };
@@ -1828,21 +1865,68 @@ fn merge_test_instances(
                 owner,
                 index: raw.param.index,
             };
-            let place = TestInstance {
-                text: text.clone(),
-                key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
-                kind: *kind,
-                path: raw.file.clone(),
-                line: raw.line,
-            };
-            let known = program
-                .test_instances
-                .entry(param)
-                .or_default()
-                .entry(*hash)
-                .or_insert_with(|| place.clone());
-            if (&place.path, place.line) < (&known.path, known.line) {
-                *known = place;
+            match &raw.arg {
+                WireTyArg::Type {
+                    text,
+                    hash,
+                    key,
+                    kind,
+                } => {
+                    let place = TestInstance {
+                        text: text.clone(),
+                        key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
+                        kind: *kind,
+                        path: raw.file.clone(),
+                        line: raw.line,
+                    };
+                    let known = program
+                        .test_instances
+                        .entry(param)
+                        .or_default()
+                        .entry(*hash)
+                        .or_insert_with(|| place.clone());
+                    if (&place.path, place.line) < (&known.path, known.line) {
+                        *known = place;
+                    }
+                }
+                WireTyArg::Param(source) => {
+                    if let Some(source) = generic_param(key_to_id, source)
+                        && source != param
+                    {
+                        edges.entry(source).or_default().insert(param);
+                    }
+                }
+                WireTyArg::Opaque => {}
+            }
+        }
+    }
+
+    let mut work: BTreeSet<GenericParam> = program
+        .test_instances
+        .keys()
+        .copied()
+        .filter(|param| edges.contains_key(param))
+        .collect();
+    while let Some(source) = work.pop_first() {
+        let Some(from) = program.test_instances.get(&source).cloned() else {
+            continue;
+        };
+        for &target in edges.get(&source).into_iter().flatten() {
+            let entry = program.test_instances.entry(target).or_default();
+            let mut grew = false;
+            for (&hash, place) in &from {
+                if let Some(known) = entry.get_mut(&hash) {
+                    if (&place.path, place.line) < (&known.path, known.line) {
+                        *known = place.clone();
+                        grew = true;
+                    }
+                } else if entry.len() < MAX_TEST_INSTANCES {
+                    entry.insert(hash, place.clone());
+                    grew = true;
+                }
+            }
+            if grew && edges.contains_key(&target) {
+                work.insert(target);
             }
         }
     }

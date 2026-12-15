@@ -100,6 +100,8 @@ const LENS: &[&str] = &[
     "alloc::string::String::len",
     "alloc::vec::Vec::len",
     "alloc::collections::VecDeque::len",
+    "bytes::Bytes::len",
+    "alloy_primitives::Bytes::len",
 ];
 
 /// The methods of a `VecDeque` that borrow it mutably and keep the number of its elements.

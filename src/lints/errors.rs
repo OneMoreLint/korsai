@@ -5,7 +5,7 @@ use super::report::{
     summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ErrorTextMatch, FileId, Item, ItemId, Program, SwallowedError};
+use crate::facts::{ErrorTextMatch, FileId, Item, ItemId, Program, SwallowedError, Visibility};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = check_silent_errors(program);
@@ -20,7 +20,10 @@ fn check_silent_errors(program: &Program) -> Vec<Diagnostic> {
         let Some(file) = program.file(swallowed.file) else {
             continue;
         };
-        if file.generated || file.test {
+        if file.generated
+            || file.test
+            || program.has_dev_only_feature(file.module, &swallowed.cfg_features)
+        {
             continue;
         }
         if program
@@ -92,6 +95,13 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (index, item) in program.items.iter().enumerate() {
         if item.is_test() || !item.stringly_error {
+            continue;
+        }
+        if item
+            .parent
+            .and_then(|parent| program.item(parent))
+            .is_some_and(|parent| parent.visibility != Visibility::Public)
+        {
             continue;
         }
         if item

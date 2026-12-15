@@ -69,8 +69,10 @@ fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) ->
         return false;
     };
     parent.kind == ItemKind::Type
-        && program.tree.is_within(parent.owner, user)
         && program.tree.package_of(parent.owner) == program.tree.package_of(user)
+        && (program.tree.is_within(parent.owner, user)
+            || (program.tree.is_within(user, parent.owner)
+                && program.tree.is_within(item.owner, parent.owner)))
 }
 
 /// The circle of sibling modules that moving the items of an `impl` block into `destination`

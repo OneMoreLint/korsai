@@ -8,9 +8,9 @@ use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::sym;
 
 use super::places::{
-    Place, Range, callee, calls, dominating, immutable_let_init, length_of, range, stable_between,
+    Place, Range, callee, calls, dominating, immutable_let_init, length_of, range, seen,
+    stable_between,
 };
-use super::proofs::{ForLoop, for_loop};
 use super::{int_literal, is_some_pattern};
 use crate::paths;
 
@@ -67,6 +67,8 @@ const SPLITS: &[&str] = &["core::slice::split_at"];
 const OK_OR: &[&str] = &[
     "core::option::Option::ok_or",
     "core::option::Option::ok_or_else",
+    "anyhow::Context::context",
+    "anyhow::Context::with_context",
 ];
 
 /// The sums that return `None` on overflow instead of a wrong value.
@@ -105,6 +107,7 @@ const MIN: &[&str] = &["core::cmp::min"];
 const CAPS: &[(&str, Cap)] = &[
     ("core::cmp::Ord::min", Cap::Min),
     ("core::cmp::Ord::clamp", Cap::Clamp),
+    ("core::num::saturating_sub", Cap::SaturatingSub),
 ];
 
 #[derive(Clone, Copy)]
@@ -113,6 +116,8 @@ enum Cap {
     Min,
     /// `a.clamp(low, high)`
     Clamp,
+    /// `a.saturating_sub(b)` on unsigned integers
+    SaturatingSub,
 }
 
 /// Calls that return the larger of two values.
@@ -146,6 +151,20 @@ const ITEM_CLOSURES: &[&str] = &[
     "core::iter::Iterator::take_while",
 ];
 
+/// Iterator adapters that keep the exact items (and therefore slice lengths) of the receiver.
+const PRESERVES_WINDOW_ITEMS: &[&str] = &[
+    "core::iter::Iterator::filter",
+    "core::iter::Iterator::inspect",
+    "core::iter::Iterator::rev",
+    "core::iter::Iterator::skip",
+    "core::iter::Iterator::skip_while",
+    "core::iter::Iterator::take",
+    "core::iter::Iterator::take_while",
+    "core::iter::Iterator::step_by",
+    "core::iter::Iterator::copied",
+    "core::iter::Iterator::cloned",
+];
+
 impl<'tcx> Bounds<'_, 'tcx> {
     /// `index` reads inside `receiver`: an integer index below its length, or a range that
     /// ends within it and does not start after its end. The length is the one a fixed-size
@@ -160,7 +179,10 @@ impl<'tcx> Bounds<'_, 'tcx> {
     }
 
     fn fits(&self, receiver: &'tcx Expr<'tcx>, index: &'tcx Expr<'tcx>, past: u128) -> bool {
-        let place = Place::of(receiver);
+        if past == 0 && self.constant(index) == Some(0) {
+            return true;
+        }
+        let place = seen(self.tcx, self.typeck, receiver);
         let len = match (self.fixed_len(receiver), &place) {
             (Some(len), _) => Limit::Value(len),
             (None, Some(place)) if self.has_positions(receiver) => Limit::Len(place, 0),
@@ -186,11 +208,20 @@ impl<'tcx> Bounds<'_, 'tcx> {
         }
     }
 
-    /// A slice, an array or a `Vec`, behind any references.
+    /// A slice, an array, a `Vec` or a byte buffer, behind any references or deref coercion.
     fn has_positions(&self, expr: &Expr<'_>) -> bool {
-        match self.typeck.expr_ty(expr).peel_refs().kind() {
+        match self.typeck.expr_ty_adjusted(expr).peel_refs().kind() {
             ty::Slice(_) | ty::Array(..) => true,
-            ty::Adt(adt, _) => self.tcx.is_diagnostic_item(sym::Vec, adt.did()),
+            ty::Adt(adt, _) => {
+                self.tcx.is_diagnostic_item(sym::Vec, adt.did())
+                    || paths::lookup(
+                        self.tcx,
+                        adt.did(),
+                        &["bytes::Bytes", "alloy_primitives::Bytes"],
+                        |path| path,
+                    )
+                    .is_some()
+            }
             _ => false,
         }
     }
@@ -282,17 +313,17 @@ impl<'tcx> Bounds<'_, 'tcx> {
         range(self.tcx, self.typeck, expr)
     }
 
-    /// The length of each item of a `for` loop over `windows(n)` or `chunks_exact(n)` with a
-    /// constant `n`, when `local` is that item.
+    /// The length of each item of a `for` loop or iterator closure over `windows(n)` or
+    /// `chunks_exact(n)` with a constant `n`, when `local` is that item.
     fn window_len(&self, local: HirId) -> Option<u128> {
-        let ForLoop {
-            iterable,
-            first_of_pair: false,
-            ..
-        } = for_loop(self.tcx, local)?
-        else {
+        let (mut iterable, None) = self.items_of(local)? else {
             return None;
         };
+        while let ExprKind::MethodCall(_, inner, _, _) = iterable.kind
+            && calls(self.tcx, self.typeck, iterable, PRESERVES_WINDOW_ITEMS)
+        {
+            iterable = inner;
+        }
         let ExprKind::MethodCall(_, _, [size], _) = iterable.kind else {
             return None;
         };
@@ -346,10 +377,18 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 };
                 self.fixed_len(inner)
             }
-            ExprKind::MethodCall(_, receiver, args, _) => {
+            ExprKind::MethodCall(segment, receiver, args, _) => {
                 let def_id = self.typeck.type_dependent_def_id(expr.hir_id)?;
                 if paths::lookup(self.tcx, def_id, OK_OR, |path| path).is_some() {
                     return self.fixed_len(receiver);
+                }
+                if args.is_empty()
+                    && matches!(segment.ident.as_str(), "as_slice" | "as_mut_slice")
+                    && matches!(self.typeck.expr_ty(expr).peel_refs().kind(), ty::Slice(_))
+                {
+                    return self
+                        .fixed_len(receiver)
+                        .or_else(|| forwarded_len(self.tcx, self.typeck.expr_ty(receiver)));
                 }
                 paths::lookup(self.tcx, def_id, SUBSLICES, |path| path)?;
                 let [index] = args else {
@@ -361,17 +400,35 @@ impl<'tcx> Bounds<'_, 'tcx> {
         }
     }
 
-    /// How many elements `get` returns for a range whose ends are constants.
+    /// How many elements `get` returns for a range whose length is a constant (either both
+    /// ends are constants, or `end` is `start + k`).
     fn constant_range_len(&self, range: Range<'tcx>) -> Option<u128> {
         match range {
             Range::To(end) => self.constant(end),
             Range::ToInclusive(end) => self.constant(end)?.checked_add(1),
-            Range::Between(start, end) => self.constant(end)?.checked_sub(self.constant(start)?),
-            Range::BetweenInclusive(start, end) => self
-                .constant(end)?
-                .checked_add(1)?
-                .checked_sub(self.constant(start)?),
+            Range::Between(start, end) => self.range_span(start, end),
+            Range::BetweenInclusive(start, end) => self.range_span(start, end)?.checked_add(1),
             Range::Full | Range::From(_) => None,
+        }
+    }
+
+    fn range_span(&self, start: &Expr<'_>, end: &Expr<'_>) -> Option<u128> {
+        if let (Some(start), Some(end)) = (self.constant(start), self.constant(end)) {
+            return end.checked_sub(start);
+        }
+        let place = Place::of(start)?;
+        let ExprKind::Binary(op, left, right) = end.kind else {
+            return None;
+        };
+        if op.node != BinOpKind::Add {
+            return None;
+        }
+        if Place::of(left).as_ref() == Some(&place) {
+            self.constant(right)
+        } else if Place::of(right).as_ref() == Some(&place) {
+            self.constant(left)
+        } else {
+            None
         }
     }
 
@@ -479,14 +536,18 @@ impl<'tcx> Bounds<'_, 'tcx> {
                     .is_some_and(|(by, top)| top >> by.min(127) <= most)
             }
             ExprKind::Binary(op, left, right) => {
-                let Some(by) = self.constant(right) else {
-                    return false;
+                let (operand, by) = match (self.constant(left), self.constant(right)) {
+                    (_, Some(by)) => (left, by),
+                    (Some(by), None) if matches!(op.node, BinOpKind::Add | BinOpKind::BitAnd) => {
+                        (right, by)
+                    }
+                    _ => return false,
                 };
                 if let Limit::Value(most) = limit {
                     match op.node {
                         // `x & MASK` is at most the mask, and `x % n` below `n`.
                         BinOpKind::BitAnd => {
-                            return by <= most || self.at_most(left, limit, hops);
+                            return by <= most || self.at_most(operand, limit, hops);
                         }
                         BinOpKind::Rem => return by.checked_sub(1).is_some_and(|top| top <= most),
                         _ => {}
@@ -495,10 +556,10 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 let limit = match op.node {
                     BinOpKind::Add => limit.less(by),
                     // `x - by` wraps below zero to a huge value unless `x >= by`.
-                    BinOpKind::Sub if self.at_least(left, by, hops) => limit.more(by),
+                    BinOpKind::Sub if self.at_least(operand, by, hops) => limit.more(by),
                     _ => None,
                 };
-                limit.is_some_and(|limit| self.at_most(left, limit, hops))
+                limit.is_some_and(|limit| self.at_most(operand, limit, hops))
             }
             ExprKind::Cast(inner, _) => self.widened_at_most(expr, inner, limit, hops),
             ExprKind::Call(callee, args) => {
@@ -530,6 +591,9 @@ impl<'tcx> Bounds<'_, 'tcx> {
                         self.at_most(receiver, limit, hops) || self.at_most(other, limit, hops)
                     }
                     (Cap::Clamp, [_, high]) => self.at_most(high, limit, hops),
+                    (Cap::SaturatingSub, [_]) if self.is_unsigned(receiver) => {
+                        self.at_most(receiver, limit, hops)
+                    }
                     _ => false,
                 }
             }

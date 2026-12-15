@@ -6,7 +6,7 @@
 //! different import gives the same value. The `near` value also drops literal values and sorts
 //! the operands of commutative operators on primitive types.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::mem::discriminant;
 
@@ -183,7 +183,9 @@ struct Fingerprint<'tcx> {
     typeck: &'tcx TypeckResults<'tcx>,
     locals: HashMap<HirId, u32>,
     frames: Vec<Frame>,
-    /// Expressions in the body.
+    /// Distinct outermost macro call sites already counted toward `size`.
+    macro_sites: HashSet<Span>,
+    /// Expressions in the body (each macro invocation counted once, plus its handwritten args).
     size: u32,
 }
 
@@ -194,6 +196,7 @@ impl<'tcx> Fingerprint<'tcx> {
             typeck,
             locals: HashMap::new(),
             frames: vec![Frame::new()],
+            macro_sites: HashSet::new(),
             size: 0,
         }
     }
@@ -330,7 +333,9 @@ impl<'tcx> Visitor<'tcx> for Fingerprint<'tcx> {
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        self.size = self.size.saturating_add(1);
+        if !expr.span.from_expansion() || self.macro_sites.insert(expr.span.source_callsite()) {
+            self.size = self.size.saturating_add(1);
+        }
         self.node(|print| {
             print.tag(discriminant(&expr.kind));
             match expr.kind {

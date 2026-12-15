@@ -5,7 +5,7 @@ use rustc_hir::{
     PatKind, QPath, UnOp,
 };
 use rustc_infer::infer::TyCtxtInferExt;
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
 use rustc_trait_selection::infer::InferCtxtExt;
 
 use korsai::wire::WireAccess;
@@ -58,6 +58,49 @@ const MUTATES: [&str; 24] = [
     "swap",
     "swap_remove",
 ];
+
+fn method_takes_shared_self(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    if !matches!(tcx.def_kind(def_id), DefKind::AssocFn) {
+        return false;
+    }
+    let sig = tcx
+        .fn_sig(def_id)
+        .instantiate_identity()
+        .skip_normalization()
+        .skip_binder();
+    matches!(
+        sig.inputs().first().map(|ty| ty.kind()),
+        Some(ty::Ref(_, _, mutbl)) if !mutbl.is_mut()
+    )
+}
+
+/// Whether the method call directly wrapping the place `start` takes `&self` (not `&mut self`
+/// or by-value `self`).
+pub fn place_method_takes_shared_self<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    start: HirId,
+) -> bool {
+    let chain = places(tcx, start, Borrows::Stop);
+    for id in chain {
+        if let Node::Expr(expr) = tcx.hir_node(id)
+            && matches!(expr.kind, ExprKind::Index(..))
+        {
+            return false;
+        }
+        let Some(parent) = enclosing_expr(tcx, id) else {
+            break;
+        };
+        if let ExprKind::MethodCall(_, receiver, _, _) = parent.kind
+            && receiver.hir_id == id
+        {
+            return typeck
+                .type_dependent_def_id(parent.hir_id)
+                .is_some_and(|did| method_takes_shared_self(tcx, did));
+        }
+    }
+    false
+}
 
 fn method_takes_mut_self(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     if !matches!(tcx.def_kind(def_id), DefKind::AssocFn) {
@@ -325,8 +368,23 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>, tr: Option<De
     })
 }
 
+pub fn is_copy_or_shared_ref<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
+    if ty.has_infer() || ty.references_error() {
+        return false;
+    }
+    if matches!(ty.kind(), ty::Ref(_, _, Mutability::Not)) {
+        return true;
+    }
+    tcx.type_is_copy_modulo_regions(ty::TypingEnv::non_body_analysis(tcx, owner), ty)
+}
+
 pub fn has_interior_mutability<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
-    !ty.is_freeze(tcx, ty::TypingEnv::non_body_analysis(tcx, owner))
+    if ty.has_infer() || ty.references_error() {
+        return true;
+    }
+    let env = ty::TypingEnv::non_body_analysis(tcx, owner);
+    ty.walk()
+        .any(|arg| arg.as_type().is_some_and(|t| !t.is_freeze(tcx, env)))
 }
 
 pub fn single_name<'a>(expr: &'a Expr<'a>) -> Option<&'a str> {

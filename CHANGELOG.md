@@ -6,6 +6,25 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Dev-only workspace packages no longer poison `dev_only_features` when they enable features of other workspace crates in `[dependencies]`, and dev-only packages / dev-only feature gates (including statement- and expression-level `#[cfg(any(test, feature = "..."))]`) are consistently exempted across `panic-reachable-from-pub`, `blocking-in-async`, `field-leak`, `silent-error`, `unwired-code`, `tuple-return-indexed`, and `bool-literal-argument`. Non-registry build-dependency-only crates are also exempted from `panic-reachable-from-pub`.
+- `time-in-test` now propagates env-gated helpers through wrapper helpers returning `bool`/`Option`/`Result`, scans closure bodies inside env-gate helpers (e.g. `.then(|| std::env::var(...))`), and recognizes early-return env gates (including `?` and `let Some(..) = .. else { return }`) inside shared test-runner helpers.
+- `single-instantiation-generic` now propagates concrete test instantiations transitively through `Param -> Param` forwarding chains (matching production instantiation sets) and skips reporting when the sole concrete type lives in a workspace crate unreachable from the generic's crate in `workspace_deps`.
+- `panic-reachable-from-pub` adds sound local proofs for:
+  - `windows(N)` / `chunks_exact(N)` inside iterator closures (`any`, `filter`, `map`, etc.) and item-preserving adapters;
+  - deref-to-slice byte buffers (`bytes::Bytes`, `alloy_primitives::Bytes`, `Deref<Target = [u8]>`) with `.len()` / `Ord::min`;
+  - `.as_slice()` / `.as_mut_slice()` on fixed arrays and `Index`-forwarding newtypes (`FixedBytes`, `Address`), `get_mut(o..o + K)`, and `anyhow::Context::{context, with_context}`;
+  - `Vec::insert(0, x)` on arbitrary receiver expressions, commutative `const + expr` / `const & expr`, and unsigned `.saturating_sub(k)` upper bounds (e.g. `v.drain(..v.len().saturating_sub(k))`);
+  - `str::split_at` / `str::split_at_mut` on proven character boundaries (including `str::find` / `str::rfind`), `slice::rotate_left` / `slice::rotate_right` on inclusive subslices (`get_mut(..=i)`), and search chains (`position().or_else(|| position())`, `position().unwrap_or(0)` when non-empty, `enumerate().find()`, `enumerate().max_by().map(|(i, _)| i)`);
+  - `let Some(_) = opt.as_mut() else { diverge }; ... opt.take().expect(...)`, `match` arm guards, `Option::is_none_or`, and `Vec::push` / `if v.last().is_none_or(..) { v.push(..); }` proving non-emptiness for `last_mut().unwrap()`.
+- `field-leak` no longer flags strictly read-only reads of `Freeze` fields (`Copy + Freeze` / `&T` fields or `&self` / `&` reads on nested `self.child.field` projections) inside `&mut self` parent methods that mutate other fields; mutable accesses and interior-mutability fields (including `Arc<Mutex<T>>`) are still reported.
+- `accessor-beside-pub-field` now compares `pub(in ...)` / `pub(super)` module visibility scopes rather than treating every restricted field as covering non-exported wider getters.
+- `stringly-error` now checks the parent type's visibility for inherent methods so `pub fn` on a `pub(crate)` or private type is not flagged as public API.
+- `module-cycle` now treats split inherent `impl Type` blocks in descendant submodules under `Type`'s module as code of `Type`'s module (matching `impl-away-from-type`).
+- `duplicate-body` counts each macro invocation once toward body `size` (plus its handwritten arguments) instead of inflating small formatters with macro-expanded synthetic nodes.
+- `silent-error` now also recognizes direct `.as_deref()` / `.as_deref_mut()` calls in `borrowed_result_handled_later`. The facts format changed (`WIRE_VERSION` 41).
+
 ## [0.8.2] - 2026-12-15
 
 ### Changed

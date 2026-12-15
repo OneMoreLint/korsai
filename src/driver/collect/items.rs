@@ -4,8 +4,6 @@
 use std::collections::BTreeSet;
 
 use rustc_abi::ExternAbi;
-use rustc_ast::attr::data_structures::CfgEntry;
-use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{
@@ -13,7 +11,7 @@ use rustc_hir::{
     VariantData,
 };
 use rustc_middle::ty::{self, GenericArgKind, TyCtxt};
-use rustc_span::{ExpnKind, Ident, MacroKind, Span, Symbol, kw, sym};
+use rustc_span::{ExpnKind, Ident, MacroKind, Span, Symbol, kw};
 
 use korsai::wire::{
     CanonicalKey, CrateFacts, RawCrateAllow, RawImportPath, RawItem, RawReexport, RawTraitImpl,
@@ -557,13 +555,20 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         written: &Written,
     ) -> RawItem {
         let (file, line, column) = self.sites.definition(written.name);
-        let visibility = if key.kind == WireItemKind::Impl {
-            WireVis::Private
+        let (visibility, vis_scope) = if key.kind == WireItemKind::Impl {
+            (WireVis::Private, None)
         } else {
-            visibility(self.tcx, local_did)
+            let vis = visibility(self.tcx, local_did);
+            let scope =
+                (vis == WireVis::Restricted).then(|| match self.tcx.visibility(local_did) {
+                    ty::Visibility::Restricted(module) => self.keys.module_path(module.to_def_id()),
+                    ty::Visibility::Public => Vec::new(),
+                });
+            (vis, scope)
         };
         RawItem {
             visibility,
+            vis_scope,
             cfg_features: cfg_features(self.tcx, local_did),
             pub_at: pub_at(self.tcx, local_did),
             extent: extent(self.tcx, local_did),
@@ -685,43 +690,12 @@ fn point(tcx: TyCtxt<'_>, at: rustc_span::BytePos) -> WirePoint {
 fn cfg_features(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Vec<String> {
     let mut features = BTreeSet::new();
     for local in std::iter::successors(Some(local_did), |&local| tcx.opt_local_parent(local)) {
-        for attr in tcx.hir_attrs(tcx.local_def_id_to_hir_id(local)) {
-            if let Attribute::Parsed(AttributeKind::CfgTrace(entries)) = attr {
-                for (entry, _) in entries {
-                    features.extend(required_features(entry).unwrap_or_default());
-                }
-            }
-        }
+        features.extend(scan::hir_cfg_features(
+            tcx,
+            tcx.local_def_id_to_hir_id(local),
+        ));
     }
     features.into_iter().collect()
-}
-
-/// The features that make `entry` true in a build without `cfg(test)`; `None` when nothing
-/// does.
-fn required_features(entry: &CfgEntry) -> Option<BTreeSet<String>> {
-    match entry {
-        CfgEntry::NameValue {
-            name,
-            value: Some(value),
-            ..
-        } if *name == sym::feature => Some(BTreeSet::from([value.as_str().to_owned()])),
-        CfgEntry::NameValue {
-            name, value: None, ..
-        } if *name == sym::test => None,
-        CfgEntry::Bool(false, _) => None,
-        CfgEntry::All(entries, _) => entries.iter().try_fold(BTreeSet::new(), |mut all, entry| {
-            all.extend(required_features(entry)?);
-            Some(all)
-        }),
-        CfgEntry::Any(entries, _) => entries
-            .iter()
-            .filter_map(required_features)
-            .reduce(|common, next| common.intersection(&next).cloned().collect()),
-        CfgEntry::NameValue { .. }
-        | CfgEntry::Not(..)
-        | CfgEntry::Bool(true, _)
-        | CfgEntry::Version(..) => Some(BTreeSet::new()),
-    }
 }
 
 fn self_type(tcx: TyCtxt<'_>, impl_did: DefId) -> ty::Ty<'_> {

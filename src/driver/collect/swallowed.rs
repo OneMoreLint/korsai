@@ -46,6 +46,7 @@ impl SwallowedErrors {
             code: one_line(cx.tcx, code, QUOTED).unwrap_or_default(),
             error: types::path_text(cx.tcx, error),
             in_test: cx.scope.test,
+            cfg_features: cx.scope.cfg_features.clone(),
         });
     }
 }

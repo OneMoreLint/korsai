@@ -45,6 +45,7 @@ impl Panics {
             kind,
             call,
             written_in,
+            cfg_features: cx.scope.cfg_features.clone(),
         });
     }
 

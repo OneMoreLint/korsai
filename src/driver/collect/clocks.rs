@@ -7,7 +7,7 @@ use korsai::wire::{
     CanonicalKey, ClockContextKind, CrateFacts, RawClock, RawClockContext, RawEnvGateCall,
 };
 
-use crate::clock::{self, Clock, EnvGate};
+use crate::clock::{self, Clock, EnvGate, EnvGateHelper};
 use crate::walk::scan::{self, CrateScan};
 use crate::walk::sites::Site;
 use crate::walk::{Call, Collector, Cx, FnOwner, Function};
@@ -76,29 +76,35 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             function.owner == FnOwner::Free && scan::is_test_fn(cx.tcx, self.scan, function.def_id);
         if !is_test
             && cx.tcx.has_typeck_results(function.def_id)
-            && clock::is_env_gate_helper(
+            && let Some(helper) = clock::env_gate_helper(
                 cx.tcx,
                 cx.tcx.typeck(function.def_id),
                 function.def_id,
                 function.body,
             )
         {
-            self.record_context(key.clone(), ClockContextKind::EnvGateHelper, String::new());
+            let kind = match helper {
+                EnvGateHelper::Direct => ClockContextKind::EnvGateHelper,
+                EnvGateHelper::Wrapper => ClockContextKind::EnvGateCandidate,
+            };
+            self.record_context(key.clone(), kind, String::new());
         }
-        if !self.test_unit || function.owner != FnOwner::Free {
+        if !self.test_unit {
             return;
         }
-        if clock::starts_paused_attr(
-            cx.tcx
-                .hir_attrs(cx.tcx.local_def_id_to_hir_id(function.def_id)),
-        ) {
-            self.record_context(key.clone(), ClockContextKind::Paused, String::new());
+        if function.owner == FnOwner::Free {
+            if clock::starts_paused_attr(
+                cx.tcx
+                    .hir_attrs(cx.tcx.local_def_id_to_hir_id(function.def_id)),
+            ) {
+                self.record_context(key.clone(), ClockContextKind::Paused, String::new());
+            }
+            if self.scan.ignored_test_fns.contains(&function.def_id) {
+                self.record_context(key.clone(), ClockContextKind::SkippedTest, String::new());
+                return;
+            }
         }
-        if self.scan.ignored_test_fns.contains(&function.def_id) {
-            self.record_context(key.clone(), ClockContextKind::SkippedTest, String::new());
-            return;
-        }
-        if is_test && cx.tcx.has_typeck_results(function.def_id) {
+        if cx.tcx.has_typeck_results(function.def_id) {
             let typeck = cx.tcx.typeck(function.def_id);
             match clock::env_gate(cx.tcx, cx.keys, typeck, function.body) {
                 EnvGate::Direct => {

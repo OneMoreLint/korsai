@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::diagnostic::Edit;
-use crate::facts::{ItemId, ItemKind, Program, Wrapper};
+use crate::facts::{Item, ItemId, ItemKind, NodeId, Program, Visibility, Wrapper};
 use crate::graph::Graph;
 use crate::lints::architecture::cycles::move_closes_circle;
 use crate::lints::report::{
@@ -247,6 +247,35 @@ fn diagnostic(
     })
 }
 
+/// Whether `field` is visible everywhere `accessor` is reachable: same or wider module scope
+/// within the crate, and exported whenever `accessor` is exported.
+fn field_covers_accessor(program: &Program, field: &Item, accessor: &Item) -> bool {
+    if accessor.exported && !field.exported {
+        return false;
+    }
+    let Some(mut accessor_scope) = visibility_scope(program, accessor) else {
+        return false;
+    };
+    if let Some(parent) = accessor.parent.and_then(|parent| program.item(parent))
+        && let Some(parent_scope) = visibility_scope(program, parent)
+        && program.tree.is_within(parent_scope, accessor_scope)
+    {
+        accessor_scope = parent_scope;
+    }
+    let Some(field_scope) = visibility_scope(program, field) else {
+        return false;
+    };
+    program.tree.is_within(accessor_scope, field_scope)
+}
+
+fn visibility_scope(program: &Program, item: &Item) -> Option<NodeId> {
+    match item.visibility {
+        Visibility::Public | Visibility::Crate => program.tree.package_of(item.owner),
+        Visibility::Restricted => item.vis_scope,
+        Visibility::Private => Some(item.owner),
+    }
+}
+
 /// Pure getters that hand out a field which reaches at least as far as the getter itself.
 fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
@@ -277,7 +306,7 @@ fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
                 program.field(field).may_escape
                     && program
                         .item(field)
-                        .is_some_and(|field| field.exported || !accessor.exported)
+                        .is_some_and(|field| field_covers_accessor(program, field, accessor))
             })
             .collect();
         if open.is_empty() {

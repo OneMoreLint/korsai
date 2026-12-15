@@ -9,7 +9,14 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     let mut fields_by_type: BTreeMap<ItemId, (ThingId, Vec<ItemId>)> = BTreeMap::new();
     for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
-        if item.kind != ItemKind::Field || program.field(id).holds_nothing() {
+        if item.kind != ItemKind::Field
+            || program.field(id).holds_nothing()
+            || program.dev_only_gate(id).is_some()
+            || program
+                .tree
+                .package_of(item.owner)
+                .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
+        {
             continue;
         }
         let Some(owner_type) = item.parent.filter(|&parent| is_type(program, parent)) else {
@@ -31,6 +38,17 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
             continue;
         };
         if field.kind != ItemKind::Field {
+            continue;
+        }
+        if let Some(reference) = program.references.get(usage.reference)
+            && (reference
+                .holder
+                .is_some_and(|holder| program.dev_only_gate(holder).is_some())
+                || program
+                    .tree
+                    .package_of(reference.from)
+                    .is_some_and(|pkg| program.dev_only_packages.contains(&pkg)))
+        {
             continue;
         }
         let Some(owner) = graph.thing_of(usage.item) else {

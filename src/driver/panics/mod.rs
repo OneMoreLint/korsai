@@ -98,18 +98,22 @@ const PANIC_CALLS: &[(&str, WirePanicKind, Spared)] = &[
     (
         "core::slice::rotate_left",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::SearchedUpTo,
     ),
     (
         "core::slice::rotate_right",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::SearchedUpTo,
     ),
-    ("core::str::split_at", WirePanicKind::Call, Spared::Never),
+    (
+        "core::str::split_at",
+        WirePanicKind::Call,
+        Spared::CharBoundary,
+    ),
     (
         "core::str::split_at_mut",
         WirePanicKind::Call,
-        Spared::Never,
+        Spared::CharBoundary,
     ),
     (
         "core::iter::Iterator::step_by",
@@ -310,9 +314,10 @@ pub fn panicking_call<'tcx>(
                     .is_some_and(|len| bounds.fixed_len(source) == Some(len))
                     || bounds.same_length(receiver, source)
             }),
-        Spared::CharBoundary => call_parts
-            .as_ref()
-            .is_some_and(|(bounds, receiver, len)| bounds.char_boundary(receiver, len)),
+        Spared::CharBoundary => call_parts.as_ref().is_some_and(|(bounds, receiver, len)| {
+            bounds.char_boundary(receiver, len)
+                || proofs::str_cut_proven(tcx, bounds.typeck, receiver, len)
+        }),
         Spared::Checked => on_receiver
             .as_ref()
             .is_some_and(|(bounds, value)| holds_value(bounds, value)),
@@ -552,6 +557,8 @@ enum Found {
     Index(Bound),
     /// `Some` holds an index.
     Option(Bound),
+    /// `Some` holds a tuple whose first element is an index (`enumerate().find(...)`).
+    OptionFirst(Bound),
     /// `Ok` and, where it holds one, `Err` hold an index.
     Result(Bound, Option<Bound>),
 }
@@ -609,7 +616,22 @@ const SHRINKING_ADAPTERS: &[&str] = &[
     "core::iter::Iterator::step_by",
 ];
 
-/// The search that `map_or` or `count` makes of another search or of an iterator.
+/// Iterator methods that pick one item (or `None`) from an iterator without changing its elements.
+const ITEM_SELECTORS: &[&str] = &[
+    "core::iter::Iterator::find",
+    "core::iter::Iterator::last",
+    "core::iter::Iterator::max_by",
+    "core::iter::Iterator::min_by",
+    "core::iter::Iterator::max_by_key",
+    "core::iter::Iterator::min_by_key",
+    "core::iter::Iterator::next",
+    "core::iter::Iterator::nth",
+    "core::iter::DoubleEndedIterator::rfind",
+    "core::iter::DoubleEndedIterator::next_back",
+];
+
+/// The search that `map_or`, `count`, `or`/`or_else`, `and_then`, `map` or `enumerate().<sel>()`
+/// makes of another search or of an iterator.
 fn combinator_search<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
@@ -619,6 +641,166 @@ fn combinator_search<'tcx>(
 ) -> Option<Search<'tcx>> {
     mapped_search(tcx, typeck, def_id, expr, hops)
         .or_else(|| counted_search(tcx, typeck, def_id, expr))
+        .or_else(|| enumerated_search(tcx, typeck, def_id, expr))
+        .or_else(|| option_combinator_search(tcx, typeck, def_id, expr, hops))
+}
+
+/// `place.iter[_mut]().enumerate()...find/max_by/...`: `Some((i, _))` has `i < place.len()`.
+fn enumerated_search<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    def_id: DefId,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<Search<'tcx>> {
+    paths::lookup(tcx, def_id, ITEM_SELECTORS, |path| path)?;
+    let ExprKind::MethodCall(_, mut items, _, _) = expr.kind else {
+        return None;
+    };
+    while let ExprKind::MethodCall(_, inner, _, _) = items.kind
+        && let Some(adapter) = typeck.type_dependent_def_id(items.hir_id)
+        && (paths::lookup(tcx, adapter, SHRINKING_ADAPTERS, |path| path).is_some()
+            || paths::lookup(
+                tcx,
+                adapter,
+                &["core::iter::Iterator::rev", "core::iter::Iterator::inspect"],
+                |path| path,
+            )
+            .is_some())
+    {
+        items = inner;
+    }
+    let ExprKind::MethodCall(_, iter, [], _) = items.kind else {
+        return None;
+    };
+    let enumerate = typeck.type_dependent_def_id(items.hir_id)?;
+    paths::lookup(
+        tcx,
+        enumerate,
+        &["core::iter::Iterator::enumerate"],
+        |path| path,
+    )?;
+    let ExprKind::MethodCall(_, searched, [], _) = iter.kind else {
+        return None;
+    };
+    let iter_def = typeck.type_dependent_def_id(iter.hir_id)?;
+    paths::lookup(tcx, iter_def, ITERS, |path| path)?;
+    Some(Search {
+        expr,
+        place: Place::of(searched)?,
+        found: Found::OptionFirst(Bound::Below),
+        pattern: None,
+    })
+}
+
+/// `search.or(other)`, `search.or_else(|| other)`, `opt.and_then(|_| search)`, and
+/// `enumerated.map(|(i, _)| i)`.
+fn option_combinator_search<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    def_id: DefId,
+    expr: &'tcx Expr<'tcx>,
+    hops: usize,
+) -> Option<Search<'tcx>> {
+    let ExprKind::MethodCall(_, receiver, [arg], _) = expr.kind else {
+        return None;
+    };
+    if paths::lookup(
+        tcx,
+        def_id,
+        &["core::option::Option::or", "core::option::Option::or_else"],
+        |path| path,
+    )
+    .is_some()
+    {
+        let left = search_of(tcx, typeck, receiver, hops)?;
+        let rhs = if paths::lookup(tcx, def_id, &["core::option::Option::or_else"], |p| p).is_some()
+        {
+            closure_body_expr(tcx, arg)?
+        } else {
+            arg
+        };
+        let right = search_of(tcx, typeck, rhs, hops)?;
+        if left.place != right.place {
+            return None;
+        }
+        let found = match (left.found, right.found) {
+            (Found::Option(a), Found::Option(b)) => Found::Option(a.max(b)),
+            (Found::OptionFirst(a), Found::OptionFirst(b)) => Found::OptionFirst(a.max(b)),
+            _ => return None,
+        };
+        return Some(Search {
+            expr,
+            place: left.place,
+            found,
+            pattern: None,
+        });
+    }
+    if paths::lookup(tcx, def_id, &["core::option::Option::and_then"], |p| p).is_some() {
+        let body = closure_body_expr(tcx, arg)?;
+        let inner = search_of(tcx, typeck, body, hops)?;
+        if matches!(inner.found, Found::Option(_) | Found::OptionFirst(_)) {
+            return Some(Search {
+                expr,
+                place: inner.place,
+                found: inner.found,
+                pattern: None,
+            });
+        }
+        return None;
+    }
+    if paths::lookup(tcx, def_id, &["core::option::Option::map"], |p| p).is_some() {
+        let search = search_of(tcx, typeck, receiver, hops)?;
+        let Found::OptionFirst(bound) = search.found else {
+            return None;
+        };
+        if returns_tuple_first(tcx, arg) {
+            return Some(Search {
+                expr,
+                place: search.place,
+                found: Found::Option(bound),
+                pattern: None,
+            });
+        }
+    }
+    None
+}
+
+/// The tail expression of a closure body, peeling a block with no statements.
+fn closure_body_expr<'tcx>(tcx: TyCtxt<'tcx>, expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    let ExprKind::Closure(closure) = expr.kind else {
+        return None;
+    };
+    let mut value = tcx.hir_body(closure.body).value;
+    while let ExprKind::Block(block, None) = value.kind {
+        if !block.stmts.is_empty() {
+            return None;
+        }
+        value = block.expr?;
+    }
+    Some(value)
+}
+
+/// `mapper` is a closure `|(i, _)| i` (or `|&(i, _)| i`) returning the first tuple element.
+fn returns_tuple_first(tcx: TyCtxt<'_>, mapper: &Expr<'_>) -> bool {
+    let ExprKind::Closure(closure) = mapper.kind else {
+        return false;
+    };
+    let body = tcx.hir_body(closure.body);
+    let [param] = body.params else {
+        return false;
+    };
+    let pat = match param.pat.kind {
+        PatKind::Ref(inner, _, _) => inner,
+        _ => param.pat,
+    };
+    let PatKind::Tuple([first, ..], _) = pat.kind else {
+        return false;
+    };
+    let PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), item, _, None) = first.kind
+    else {
+        return false;
+    };
+    matches!(body.value.kind, ExprKind::Path(QPath::Resolved(None, path)) if path.res == Res::Local(item))
 }
 
 /// The search that `receiver.map_or(default, mapper)` makes of a position, when `default` is
@@ -816,7 +998,7 @@ fn search_of<'tcx>(
             let mut search = search_of(tcx, typeck, inner, hops)?;
             search.found = match search.found {
                 Found::Option(bound) | Found::Result(bound, _) => Found::Index(bound),
-                Found::Index(_) => return None,
+                Found::Index(_) | Found::OptionFirst(_) => return None,
             };
             Some(search)
         }
@@ -831,6 +1013,8 @@ fn search_of<'tcx>(
                 &[
                     "core::option::Option::ok_or",
                     "core::option::Option::ok_or_else",
+                    "anyhow::Context::context",
+                    "anyhow::Context::with_context",
                 ],
                 |path| path,
             )
@@ -966,7 +1150,7 @@ fn library_search<'tcx>(
     if let [fallback] = args
         && calls(tcx, typeck, expr, &["core::option::Option::unwrap_or"])
     {
-        return or_length(tcx, typeck, receiver, fallback, hops);
+        return or_length(tcx, typeck, expr, receiver, fallback, hops);
     }
     let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
     let &(_, found) = paths::lookup(tcx, def_id, SEARCHES, |(path, _)| path)?;
@@ -981,22 +1165,33 @@ fn library_search<'tcx>(
     })
 }
 
-/// `search.unwrap_or(text.len())`: the match, or the length of the searched text.
+/// `search.unwrap_or(text.len())` or `search.unwrap_or(0)` when the searched place is
+/// non-empty: the match, or a fallback that stays within bounds.
 fn or_length<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
     search: &'tcx Expr<'tcx>,
     fallback: &'tcx Expr<'tcx>,
     hops: usize,
 ) -> Option<Search<'tcx>> {
     let mut search = search_of(tcx, typeck, search, hops)?;
-    let Found::Option(_) = search.found else {
+    let Found::Option(bound) = search.found else {
         return None;
     };
-    (length_of(tcx, typeck, fallback)? == search.place).then_some(())?;
-    search.found = Found::Index(Bound::UpTo);
-    search.pattern = None;
-    Some(search)
+    if length_of(tcx, typeck, fallback).as_ref() == Some(&search.place) {
+        search.found = Found::Index(Bound::UpTo);
+        search.pattern = None;
+        return Some(search);
+    }
+    if int_literal(fallback) == Some(0)
+        && proofs::length_at_least(tcx, typeck, expr, &search.place, 1)
+    {
+        search.found = Found::Index(bound);
+        search.pattern = None;
+        return Some(search);
+    }
+    None
 }
 
 /// The length in bytes of an ASCII character or string literal.
@@ -1029,8 +1224,21 @@ fn binding_search<'tcx>(
         return None;
     };
     let mut pattern = binding;
+    let mut inner_first = false;
+    if let Node::Pat(outer) = tcx.parent_hir_node(pattern.hir_id)
+        && let PatKind::Tuple(items, dots) = outer.kind
+        && dots.as_opt_usize().is_none()
+        && items
+            .first()
+            .is_some_and(|first| first.hir_id == pattern.hir_id)
+        && let Node::Pat(wrapper) = tcx.parent_hir_node(outer.hir_id)
+        && let PatKind::TupleStruct(..) = wrapper.kind
+    {
+        inner_first = true;
+        pattern = outer;
+    }
     let mut variant = None;
-    if let Node::Pat(outer) = tcx.parent_hir_node(binding.hir_id)
+    if let Node::Pat(outer) = tcx.parent_hir_node(pattern.hir_id)
         && let PatKind::TupleStruct(qpath, [_], dots) = outer.kind
         && dots.as_opt_usize().is_none()
         && let Res::Def(DefKind::Ctor(..), ctor) = typeck.qpath_res(&qpath, outer.hir_id)
@@ -1069,10 +1277,13 @@ fn binding_search<'tcx>(
     let mut search = search_of(tcx, typeck, init, hops)?;
     let is = |item: LangItem| variant.is_some_and(|variant| tcx.is_lang_item(variant, item));
     search.found = match search.found {
-        found if variant.is_none() => found,
-        Found::Option(bound) if is(LangItem::OptionSome) => Found::Index(bound),
-        Found::Result(bound, _) if is(LangItem::ResultOk) => Found::Index(bound),
-        Found::Result(_, Some(bound)) if is(LangItem::ResultErr) => Found::Index(bound),
+        found if variant.is_none() && !inner_first => found,
+        Found::Option(bound) if !inner_first && is(LangItem::OptionSome) => Found::Index(bound),
+        Found::OptionFirst(bound) if inner_first && is(LangItem::OptionSome) => Found::Index(bound),
+        Found::Result(bound, _) if !inner_first && is(LangItem::ResultOk) => Found::Index(bound),
+        Found::Result(_, Some(bound)) if !inner_first && is(LangItem::ResultErr) => {
+            Found::Index(bound)
+        }
         _ => return None,
     };
     Some(search)

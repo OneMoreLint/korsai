@@ -1158,16 +1158,17 @@ fn borrowed_result_handled_later<'tcx>(
             break;
         };
         let name = seg.ident.as_str();
-        if matches!(name, "as_ref" | "as_mut")
+        if matches!(name, "as_ref" | "as_mut" | "as_deref" | "as_deref_mut")
             && result_err_ty(tcx, typeck.expr_ty_adjusted(inner).peel_refs()).is_some()
         {
-            place = Place::of(inner);
-            break;
+            if let Some(found) = Place::of(inner) {
+                place = Some(found);
+                break;
+            }
+            receiver = inner;
+            continue;
         }
-        if matches!(
-            name,
-            "map" | "and_then" | "map_err" | "as_deref" | "as_deref_mut"
-        ) {
+        if matches!(name, "map" | "and_then" | "map_err") {
             receiver = inner;
         } else {
             break;

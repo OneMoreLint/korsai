@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 40;
+pub const WIRE_VERSION: u32 = 41;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -391,6 +391,9 @@ pub struct RawItem {
     pub crate_allow: Option<RawCrateAllow>,
     #[serde(default)]
     pub visibility: WireVis,
+    /// For `WireVis::Restricted`, the module path within which the item is visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vis_scope: Option<Vec<String>>,
     /// The features that a production build needs to compile the item: those of each
     /// `cfg(feature = "..")` on it and on the items and modules around it, sorted.
     #[serde(default)]
@@ -481,6 +484,9 @@ pub struct RawPanicSite {
     /// it.
     #[serde(default)]
     pub written_in: Option<RawMacroBody>,
+    /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cfg_features: Vec<String>,
 }
 
 /// Where a workspace `macro_rules!` writes a panic in its body.
@@ -679,6 +685,8 @@ pub enum ClockContextKind {
     WallClock,
     /// Returns a `bool`, `Option` or `Result` computed from `std::env::var`/`var_os` (a live-test gate helper).
     EnvGateHelper,
+    /// Returns a `bool`, `Option` or `Result` without loops, calling another helper that may be an `EnvGateHelper`.
+    EnvGateCandidate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -711,6 +719,9 @@ pub struct RawSwallowedError {
     /// The discarded error type, by path (`std::io::Error`).
     pub error: String,
     pub in_test: bool,
+    /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cfg_features: Vec<String>,
 }
 
 /// Code that tells the errors of a workspace function apart by their text.
@@ -747,6 +758,9 @@ pub struct RawBlockingCall {
     pub call: String,
     pub in_async: bool,
     pub in_test: bool,
+    /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cfg_features: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

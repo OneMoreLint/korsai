@@ -65,6 +65,7 @@ pub(super) struct LoadedWorkspace {
     /// package has the `description` and `license` (or `license-file`) crates.io requires.
     pub(super) registry_packages: HashSet<String>,
     pub(super) dev_only_packages: HashSet<String>,
+    pub(super) build_only_packages: HashSet<String>,
     pub(super) dependencies: Dependencies,
 }
 
@@ -161,7 +162,9 @@ pub(super) fn load(
         registry_packages,
     } = collect_workspace_targets(&metadata, &workspace_root, &configuration.exclude)?;
     let dev_only_packages = collect_dev_only_packages(&metadata);
-    let dependencies = collect_dependencies(&metadata);
+    let build_only_packages =
+        collect_build_only_packages(&metadata, &registry_packages, &dev_only_packages);
+    let dependencies = collect_dependencies(&metadata, &dev_only_packages);
 
     let target_dir = workspace_root.join("target").join("korsai");
     let config_hash = fingerprint(configuration);
@@ -224,6 +227,7 @@ pub(super) fn load(
         publishable_packages,
         registry_packages,
         dev_only_packages,
+        build_only_packages,
         dependencies,
     })
 }
@@ -288,6 +292,73 @@ fn collect_dev_only_packages(metadata: &Metadata) -> HashSet<String> {
         }
     }
     dev_only.into_iter().map(str::to_owned).collect()
+}
+
+/// Non-registry library crates with no binary whose workspace dependents only use them as
+/// build (or dev) dependencies: they run strictly at build time (inside `build.rs`).
+fn collect_build_only_packages(
+    metadata: &Metadata,
+    registry_packages: &HashSet<String>,
+    dev_only_packages: &HashSet<String>,
+) -> HashSet<String> {
+    let mut ws_members: Vec<&MetaPackage> = Vec::new();
+    let mut pkg_name_to_crate: HashMap<&str, String> = HashMap::new();
+    for pkg in &metadata.packages {
+        if metadata.workspace_members.contains(&pkg.id) {
+            ws_members.push(pkg);
+            pkg_name_to_crate.insert(pkg.name.as_str(), package_crate_name(pkg));
+        }
+    }
+
+    let mut has_bin: HashSet<&str> = HashSet::new();
+    let mut dependents: HashMap<&str, Vec<(&str, Option<&str>)>> = HashMap::new();
+    for pkg in &ws_members {
+        let Some(parent) = pkg_name_to_crate.get(pkg.name.as_str()).map(String::as_str) else {
+            continue;
+        };
+        if pkg
+            .targets
+            .iter()
+            .any(|t| t.kind.iter().any(|k| k == "bin"))
+        {
+            has_bin.insert(parent);
+        }
+        for dep in &pkg.dependencies {
+            if let Some(child) = pkg_name_to_crate.get(dep.name.as_str()).map(String::as_str) {
+                dependents
+                    .entry(child)
+                    .or_default()
+                    .push((parent, dep.kind.as_deref()));
+            }
+        }
+    }
+
+    let mut build_only: HashSet<&str> = HashSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for crate_name in pkg_name_to_crate.values().map(String::as_str) {
+            if build_only.contains(crate_name)
+                || has_bin.contains(crate_name)
+                || registry_packages.contains(crate_name)
+                || dev_only_packages.contains(crate_name)
+            {
+                continue;
+            }
+            if let Some(deps) = dependents.get(crate_name)
+                && !deps.is_empty()
+                && deps.iter().all(|&(parent, kind)| {
+                    matches!(kind, Some("build" | "dev"))
+                        || build_only.contains(parent)
+                        || dev_only_packages.contains(parent)
+                })
+            {
+                build_only.insert(crate_name);
+                changed = true;
+            }
+        }
+    }
+    build_only.into_iter().map(str::to_owned).collect()
 }
 
 struct WorkspaceTargets {
@@ -493,7 +564,7 @@ fn target_kind(kinds: &[String]) -> TargetKind {
     }
 }
 
-fn collect_dependencies(metadata: &Metadata) -> Dependencies {
+fn collect_dependencies(metadata: &Metadata, dev_only_packages: &HashSet<String>) -> Dependencies {
     let members: HashMap<&str, (&MetaPackage, String)> = metadata
         .packages
         .iter()
@@ -513,8 +584,8 @@ fn collect_dependencies(metadata: &Metadata) -> Dependencies {
             .or_default()
             .extend(deps);
     }
-    let production = enabled_features(&members, EdgeKinds::Production);
-    let with_dev = enabled_features(&members, EdgeKinds::WithDev);
+    let production = enabled_features(&members, dev_only_packages, EdgeKinds::Production);
+    let with_dev = enabled_features(&members, dev_only_packages, EdgeKinds::WithDev);
     let mut dev_only_features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (crate_name, feature) in with_dev.difference(&production) {
         dev_only_features
@@ -539,6 +610,7 @@ enum EdgeKinds {
 /// features imply. A feature asked for through an optional dependency counts as switched on.
 fn enabled_features<'a>(
     members: &'a HashMap<&str, (&'a MetaPackage, String)>,
+    dev_only_packages: &HashSet<String>,
     edges: EdgeKinds,
 ) -> BTreeSet<(&'a str, &'a str)> {
     let follows = |dep: &MetaDep| edges == EdgeKinds::WithDev || dep.kind.as_deref() != Some("dev");
@@ -550,6 +622,9 @@ fn enabled_features<'a>(
     let mut enabled: BTreeSet<(&str, &str)> = BTreeSet::new();
     let mut pending: Vec<(&str, &str)> = Vec::new();
     for (pkg, crate_name) in members.values() {
+        if edges == EdgeKinds::Production && dev_only_packages.contains(crate_name) {
+            continue;
+        }
         pending.extend(feature_of(crate_name, pkg, "default"));
         for dep in pkg.dependencies.iter().filter(|dep| follows(dep)) {
             let Some((dep_pkg, dep_crate)) = members.get(dep.name.as_str()) else {

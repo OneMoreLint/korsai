@@ -2,19 +2,60 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use rustc_ast::LitKind;
+use rustc_ast::attr::data_structures::CfgEntry;
 use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LOCAL_CRATE, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{self as hir, BodyId, ConstItemRhs, Expr, ExprKind, ItemKind};
 use rustc_middle::ty::{self, TyCtxt};
-use rustc_span::{ExpnKind, MacroKind, Symbol};
+use rustc_span::{ExpnKind, MacroKind, Symbol, sym};
 
 use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo};
 
 use crate::files::{file_stats, relative_path, span_file_path, span_line_count};
 use crate::keys::KeyBuilder;
 use crate::types;
+
+/// The features named by `#[cfg(...)]` on one HIR node that a build without `cfg(test)` needs on.
+pub fn hir_cfg_features(tcx: TyCtxt<'_>, hir_id: hir::HirId) -> Vec<String> {
+    let mut features = BTreeSet::new();
+    for attr in tcx.hir_attrs(hir_id) {
+        if let Attribute::Parsed(AttributeKind::CfgTrace(entries)) = attr {
+            for (entry, _) in entries {
+                features.extend(required_features(entry).unwrap_or_default());
+            }
+        }
+    }
+    features.into_iter().collect()
+}
+
+/// The features that make `entry` true in a build without `cfg(test)`; `None` when nothing does.
+fn required_features(entry: &CfgEntry) -> Option<BTreeSet<String>> {
+    match entry {
+        CfgEntry::NameValue {
+            name,
+            value: Some(value),
+            ..
+        } if *name == sym::feature => Some(BTreeSet::from([value.as_str().to_owned()])),
+        CfgEntry::NameValue {
+            name, value: None, ..
+        } if *name == sym::test => None,
+        CfgEntry::Bool(false, _) => None,
+        CfgEntry::All(entries, _) => entries.iter().try_fold(BTreeSet::new(), |mut all, entry| {
+            all.extend(required_features(entry)?);
+            Some(all)
+        }),
+        CfgEntry::Any(entries, _) => entries
+            .iter()
+            .filter_map(required_features)
+            .reduce(|common, next| common.intersection(&next).cloned().collect()),
+        CfgEntry::NameValue { .. }
+        | CfgEntry::Not(..)
+        | CfgEntry::Bool(true, _)
+        | CfgEntry::Version(..) => Some(BTreeSet::new()),
+    }
+}
 
 /// What the walk needs to know about the whole crate before it visits the first item: which
 /// items the test harness generated, which functions are tests, which traits are supertraits,

@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::facts::{BoundKind, GenericParam, InstanceArg, ItemId, ItemKind, ParamDecl, Program};
+use crate::facts::{
+    BoundKind, GenericParam, InstanceArg, ItemId, ItemKind, NodeId, ParamDecl, Program,
+};
 use crate::lints::report::{counted, handwritten, item_display, legit};
 use crate::lints::{Diagnostic, Lint, Location};
 use crate::wire::WireArgKind as ArgKind;
@@ -77,6 +79,15 @@ fn report(
         _ => return None,
     };
     if tests_fill_another_type(program, param, only, &ignored) {
+        return None;
+    }
+    if let Some(arg_key) = only.key
+        && let Some(owner_pkg) = program.tree.package_of(owner.owner)
+        && let Some(arg_pkg) = program
+            .item(arg_key)
+            .and_then(|item| program.tree.package_of(item.owner))
+        && !reachable_package(program, owner_pkg, arg_pkg)
+    {
         return None;
     }
     let name = item_display(program, param.owner)?;
@@ -178,6 +189,27 @@ fn test_types(
         .take(MOST_TEST_TYPES)
         .map(|used| format!("`{}` at {}:{}", used.text, used.path, used.line))
         .collect()
+}
+
+/// Whether `from` equals `target` or transitively depends on `target` via normal workspace
+/// dependencies (so `from` can name types from `target` without a Cargo cycle or new edge).
+fn reachable_package(program: &Program, from: NodeId, target: NodeId) -> bool {
+    if from == target {
+        return true;
+    }
+    let mut visited: HashSet<NodeId> = HashSet::from([from]);
+    let mut stack = vec![from];
+    while let Some(node) = stack.pop() {
+        for &dep in program.workspace_deps.get(&node).into_iter().flatten() {
+            if dep == target {
+                return true;
+            }
+            if visited.insert(dep) {
+                stack.push(dep);
+            }
+        }
+    }
+    false
 }
 
 fn origin(program: &Program, arg: &InstanceArg) -> String {

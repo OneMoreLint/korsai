@@ -32,6 +32,7 @@ pub fn analyze(located: Located, configuration: &Configuration) -> Result<Progra
         &loaded.publishable_packages,
         &loaded.registry_packages,
         &loaded.dev_only_packages,
+        &loaded.build_only_packages,
         &loaded.dependencies,
     ))
 }

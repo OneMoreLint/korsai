@@ -612,6 +612,10 @@ pub fn env_gate<'tcx>(
             if self.direct {
                 return;
             }
+            if let ExprKind::Closure(closure) = expr.kind {
+                self.visit_expr(self.tcx.hir_body(closure.body).value);
+                return;
+            }
             let did = match expr.kind {
                 ExprKind::Call(callee, _) => errors::fn_def(self.typeck, callee),
                 ExprKind::MethodCall(..) if self.typeck.hir_owner == expr.hir_id.owner => {
@@ -649,19 +653,28 @@ pub fn env_gate<'tcx>(
     EnvGate::Helpers(scan.helpers)
 }
 
+/// Whether a non-test helper can act as a live-test env gate: either it reads
+/// `std::env::var`/`var_os` directly, or it wraps another helper without loops.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EnvGateHelper {
+    Direct,
+    Wrapper,
+}
+
 /// A non-test helper whose return type is `bool`, `Option` or `Result`, has no loops, and
-/// reads `std::env::var` or `std::env::var_os` (e.g. `testkit::live("...")`).
-pub fn is_env_gate_helper<'tcx>(
+/// reads `std::env::var` or `std::env::var_os` directly or via another helper.
+pub fn env_gate_helper<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     def_id: LocalDefId,
     body: &'tcx Body<'tcx>,
-) -> bool {
+) -> Option<EnvGateHelper> {
     struct HelperScan<'a, 'tcx> {
         tcx: TyCtxt<'tcx>,
         typeck: &'a TypeckResults<'tcx>,
         has_loop: bool,
         has_env_var: bool,
+        has_call: bool,
     }
     impl<'tcx> Visitor<'tcx> for HelperScan<'_, 'tcx> {
         fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
@@ -673,12 +686,21 @@ pub fn is_env_gate_helper<'tcx>(
                     self.has_loop = true;
                     return;
                 }
-                ExprKind::Call(callee, _)
+                ExprKind::Closure(closure) => {
+                    self.visit_expr(self.tcx.hir_body(closure.body).value);
+                    return;
+                }
+                ExprKind::Call(callee, _) => {
+                    self.has_call = true;
                     if !self.has_env_var
                         && errors::fn_def(self.typeck, callee)
-                            .is_some_and(|did| is_env_var(self.tcx, did)) =>
-                {
-                    self.has_env_var = true;
+                            .is_some_and(|did| is_env_var(self.tcx, did))
+                    {
+                        self.has_env_var = true;
+                    }
+                }
+                ExprKind::MethodCall(..) => {
+                    self.has_call = true;
                 }
                 _ => {}
             }
@@ -700,16 +722,25 @@ pub fn is_env_gate_helper<'tcx>(
         _ => false,
     };
     if !gate_output {
-        return false;
+        return None;
     }
     let mut scan = HelperScan {
         tcx,
         typeck,
         has_loop: false,
         has_env_var: false,
+        has_call: false,
     };
     scan.visit_expr(body.value);
-    scan.has_env_var && !scan.has_loop
+    if scan.has_loop {
+        None
+    } else if scan.has_env_var {
+        Some(EnvGateHelper::Direct)
+    } else if scan.has_call {
+        Some(EnvGateHelper::Wrapper)
+    } else {
+        None
+    }
 }
 
 fn is_env_var(tcx: TyCtxt<'_>, did: DefId) -> bool {
@@ -722,8 +753,20 @@ fn test_blocks<'tcx>(tcx: TyCtxt<'tcx>, body: &'tcx Body<'tcx>) -> Vec<&'tcx Blo
     if let ExprKind::Block(block, _) = body.value.kind {
         blocks.push(block);
     }
-    if let Some(block) = test_async_block(tcx, body.value) {
-        blocks.push(block);
+    if let Some(mut value) = blocking::first_async_body(tcx, body.value) {
+        loop {
+            match value.kind {
+                ExprKind::DropTemps(inner) => value = inner,
+                ExprKind::Block(block, _) => {
+                    blocks.push(block);
+                    match block.expr {
+                        Some(tail) => value = tail,
+                        None => break,
+                    }
+                }
+                _ => break,
+            }
+        }
     }
     blocks
 }
@@ -731,6 +774,7 @@ fn test_blocks<'tcx>(tcx: TyCtxt<'tcx>, body: &'tcx Body<'tcx>) -> Vec<&'tcx Blo
 fn early_return_guards<'tcx>(block: &'tcx Block<'tcx>) -> impl Iterator<Item = &'tcx Expr<'tcx>> {
     block.stmts.iter().filter_map(|stmt| match stmt.kind {
         StmtKind::Let(local) if local.els.is_some_and(block_returns_without_panic) => local.init,
+        StmtKind::Let(local) => local.init.and_then(try_desugar_operand),
         StmtKind::Semi(expr) | StmtKind::Expr(expr) => match expr.kind {
             ExprKind::If(cond, then, None) if expr_returns_without_panic(then) => Some(cond),
             ExprKind::Match(scrutinee, arms, MatchSource::Normal)
@@ -738,27 +782,22 @@ fn early_return_guards<'tcx>(block: &'tcx Block<'tcx>) -> impl Iterator<Item = &
             {
                 Some(scrutinee)
             }
-            _ => None,
+            _ => try_desugar_operand(expr),
         },
-        _ => None,
+        StmtKind::Item(_) => None,
     })
 }
 
-/// Unwraps the outer `#[tokio::test]` / macro harness around an async test's user-written block.
-fn test_async_block<'tcx>(tcx: TyCtxt<'tcx>, root: &'tcx Expr<'tcx>) -> Option<&'tcx Block<'tcx>> {
-    let mut value = blocking::first_async_body(tcx, root)?;
-    loop {
-        match value.kind {
-            ExprKind::DropTemps(inner) => value = inner,
-            ExprKind::Block(block, _) if block.stmts.is_empty() => {
-                let Some(tail) = block.expr else {
-                    return Some(block);
-                };
-                value = tail;
-            }
-            ExprKind::Block(block, _) => return Some(block),
-            _ => return None,
-        }
+fn try_desugar_operand<'tcx>(mut expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    while let ExprKind::DropTemps(inner) = expr.kind {
+        expr = inner;
+    }
+    let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) = expr.kind else {
+        return None;
+    };
+    match scrutinee.kind {
+        ExprKind::Call(_, [arg]) => Some(arg),
+        _ => Some(scrutinee),
     }
 }
 
