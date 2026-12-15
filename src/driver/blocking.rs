@@ -187,11 +187,41 @@ pub fn is_async_like<'tcx>(
     local_did: LocalDefId,
     body: &hir::Body<'tcx>,
 ) -> bool {
-    returns_future(tcx, local_did) && {
-        let mut finder = AsyncBlockFinder { tcx, found: false };
-        finder.visit_expr(body.value);
-        finder.found
+    returns_future(tcx, local_did) && first_async_body(tcx, body.value).is_some()
+}
+
+/// The body expression of the first `async` block or closure inside `root`.
+pub fn first_async_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    root: &'tcx Expr<'tcx>,
+) -> Option<&'tcx Expr<'tcx>> {
+    struct AsyncBlockFinder<'tcx> {
+        tcx: TyCtxt<'tcx>,
+        found: Option<&'tcx Expr<'tcx>>,
     }
+    impl<'tcx> Visitor<'tcx> for AsyncBlockFinder<'tcx> {
+        type NestedFilter = nested_filter::OnlyBodies;
+
+        fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
+            self.tcx
+        }
+
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            if self.found.is_some() {
+                return;
+            }
+            if let ExprKind::Closure(closure) = expr.kind
+                && is_async_closure(closure.kind)
+            {
+                self.found = Some(self.tcx.hir_body(closure.body).value);
+                return;
+            }
+            intravisit::walk_expr(self, expr);
+        }
+    }
+    let mut finder = AsyncBlockFinder { tcx, found: None };
+    finder.visit_expr(root);
+    finder.found
 }
 
 fn returns_future(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
@@ -238,30 +268,4 @@ pub fn is_async_closure(kind: hir::ClosureKind) -> bool {
             _,
         )) | hir::ClosureKind::CoroutineClosure(hir::CoroutineDesugaring::Async)
     )
-}
-
-struct AsyncBlockFinder<'tcx> {
-    tcx: TyCtxt<'tcx>,
-    found: bool,
-}
-
-impl<'tcx> Visitor<'tcx> for AsyncBlockFinder<'tcx> {
-    type NestedFilter = nested_filter::OnlyBodies;
-
-    fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
-        self.tcx
-    }
-
-    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        if self.found {
-            return;
-        }
-        if let ExprKind::Closure(closure) = expr.kind
-            && is_async_closure(closure.kind)
-        {
-            self.found = true;
-            return;
-        }
-        intravisit::walk_expr(self, expr);
-    }
 }

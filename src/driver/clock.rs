@@ -2,14 +2,12 @@ use rustc_ast::LitKind;
 use rustc_ast::token::TokenKind;
 use rustc_ast::tokenstream::TokenTree;
 use rustc_attr_ir::{AttrArgs, Attribute};
-use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
     BinOpKind, Block, Body, Expr, ExprKind, HirId, LoopSource, MatchSource, Node, PatKind, QPath,
     StmtKind,
 };
-use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, sym};
 
@@ -202,16 +200,11 @@ pub fn starts_paused_attr(attrs: &[Attribute]) -> bool {
     })
 }
 
-const WALL_CLOCKS: &[&str] = &[
-    "std::time::Instant::now",
-    "std::time::SystemTime::now",
-    "chrono::Utc::now",
-    "chrono::Local::now",
-];
-
 /// A system wall-clock read that a paused Tokio clock does not advance.
 pub fn wall_clock_call(tcx: TyCtxt<'_>, def_id: DefId) -> Option<&'static str> {
-    paths::lookup(tcx, def_id, WALL_CLOCKS, |path| *path).copied()
+    keeping_time(tcx, def_id)
+        .filter(|(path, clock)| *clock == Clock::Now && !path.starts_with("tokio::"))
+        .map(|(path, _)| path)
 }
 
 /// Real external/concurrent I/O where `#[tokio::test(start_paused = true)]` auto-advances
@@ -239,30 +232,25 @@ pub fn real_io_call(tcx: TyCtxt<'_>, def_id: DefId) -> Option<String> {
     let krate = krate.as_str();
     let name = tcx.item_name(def_id);
     let name = name.as_str();
-    let owner = owner_type_name(tcx, def_id);
     if matches!(krate, "std" | "tokio")
         && errors::in_module(tcx, def_id, "net")
-        && owner.as_deref().is_some_and(|ty| {
-            matches!(
-                ty,
-                "TcpStream"
-                    | "TcpListener"
-                    | "TcpSocket"
-                    | "UdpSocket"
-                    | "UnixStream"
-                    | "UnixListener"
-                    | "UnixDatagram"
-                    | "ToSocketAddrs"
-            )
-        })
+        && let Some(ty) = paths::owner_name(tcx, def_id)
+        && matches!(
+            ty.as_str(),
+            "TcpStream"
+                | "TcpListener"
+                | "TcpSocket"
+                | "UdpSocket"
+                | "UnixStream"
+                | "UnixListener"
+                | "UnixDatagram"
+                | "ToSocketAddrs"
+        )
     {
-        return Some(format!(
-            "{krate}::net::{}::{name}",
-            owner.as_deref().unwrap_or("")
-        ));
+        return Some(format!("{krate}::net::{ty}::{name}"));
     }
     if krate == "tokio" && errors::in_module(tcx, def_id, "fs") {
-        return Some(match owner {
+        return Some(match paths::owner_name(tcx, def_id) {
             Some(ty) => format!("tokio::fs::{ty}::{name}"),
             None => format!("tokio::fs::{name}"),
         });
@@ -311,30 +299,12 @@ pub fn real_io_call(tcx: TyCtxt<'_>, def_id: DefId) -> Option<String> {
         _ => false,
     };
     if matched {
-        return Some(match owner {
+        return Some(match paths::owner_name(tcx, def_id) {
             Some(ty) => format!("{krate}::{ty}::{name}"),
             None => format!("{krate}::{name}"),
         });
     }
     None
-}
-
-fn owner_type_name(tcx: TyCtxt<'_>, def_id: DefId) -> Option<String> {
-    let parent = tcx.opt_parent(def_id)?;
-    match tcx.def_kind(parent) {
-        DefKind::Impl { .. } => {
-            let self_ty = tcx
-                .type_of(parent)
-                .instantiate_identity()
-                .skip_normalization();
-            match self_ty.kind() {
-                ty::Adt(adt, _) => Some(tcx.item_name(adt.did()).as_str().to_owned()),
-                _ => None,
-            }
-        }
-        DefKind::Trait => Some(tcx.item_name(parent).as_str().to_owned()),
-        _ => None,
-    }
 }
 
 /// Whether `hir_id` sits inside a bounded polling loop: a loop with a conditional early exit
@@ -614,32 +584,34 @@ fn enclosed_in_timeout(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, hir_id: HirI
     false
 }
 
-/// Whether a `#[test]` function returns early when an environment variable is unset
-/// (`let Ok(..) = std::env::var("LIVE") else { return; };` or `if std::env::var(..).is_err() { return; }`).
-pub fn is_env_gated_test<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    body: &'tcx Body<'tcx>,
-) -> bool {
-    test_blocks(tcx, body)
-        .into_iter()
-        .any(|block| early_return_guards(block).any(|guard| calls_env_var(tcx, typeck, guard)))
+/// How an early-return guard in a `#[test]` gates execution on environment variables.
+pub enum EnvGate {
+    /// Directly calls `std::env::var` or `std::env::var_os`.
+    Direct,
+    /// Workspace helpers called in early-return guards (`if !testkit::live() { return; }`).
+    Helpers(Vec<CanonicalKey>),
 }
 
-/// Workspace functions called in an early-return guard of a `#[test]` (`if !testkit::live() { return; }`).
-pub fn env_gate_callees<'tcx>(
+/// Inspects a `#[test]`'s early-return guards once, returning either a direct `std::env::var`
+/// check or the workspace helpers those guards call.
+pub fn env_gate<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
     typeck: &TypeckResults<'tcx>,
     body: &'tcx Body<'tcx>,
-) -> Vec<CanonicalKey> {
-    struct GuardCalls<'a, 'tcx> {
+) -> EnvGate {
+    struct GuardScan<'a, 'tcx> {
+        tcx: TyCtxt<'tcx>,
         keys: &'a KeyBuilder<'a, 'tcx>,
         typeck: &'a TypeckResults<'tcx>,
-        found: Vec<CanonicalKey>,
+        direct: bool,
+        helpers: Vec<CanonicalKey>,
     }
-    impl<'tcx> Visitor<'tcx> for GuardCalls<'_, 'tcx> {
+    impl<'tcx> Visitor<'tcx> for GuardScan<'_, 'tcx> {
         fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            if self.direct {
+                return;
+            }
             let did = match expr.kind {
                 ExprKind::Call(callee, _) => errors::fn_def(self.typeck, callee),
                 ExprKind::MethodCall(..) if self.typeck.hir_owner == expr.hir_id.owner => {
@@ -647,27 +619,34 @@ pub fn env_gate_callees<'tcx>(
                 }
                 _ => None,
             };
-            if let Some(did) = did
-                && let Some(key) = self.keys.key_for_def(did)
-            {
-                self.found.push(key);
+            if let Some(did) = did {
+                if is_env_var(self.tcx, did) {
+                    self.direct = true;
+                    return;
+                }
+                if let Some(key) = self.keys.key_for_def(did) {
+                    self.helpers.push(key);
+                }
             }
             intravisit::walk_expr(self, expr);
         }
     }
-    let mut collector = GuardCalls {
+    let mut scan = GuardScan {
+        tcx,
         keys,
         typeck,
-        found: Vec::new(),
+        direct: false,
+        helpers: Vec::new(),
     };
     for block in test_blocks(tcx, body) {
         for guard in early_return_guards(block) {
-            collector.visit_expr(guard);
+            scan.visit_expr(guard);
+            if scan.direct {
+                return EnvGate::Direct;
+            }
         }
     }
-    collector.found.sort();
-    collector.found.dedup();
-    collector.found
+    EnvGate::Helpers(scan.helpers)
 }
 
 /// A non-test helper whose return type is `bool`, `Option` or `Result`, has no loops, and
@@ -678,6 +657,34 @@ pub fn is_env_gate_helper<'tcx>(
     def_id: LocalDefId,
     body: &'tcx Body<'tcx>,
 ) -> bool {
+    struct HelperScan<'a, 'tcx> {
+        tcx: TyCtxt<'tcx>,
+        typeck: &'a TypeckResults<'tcx>,
+        has_loop: bool,
+        has_env_var: bool,
+    }
+    impl<'tcx> Visitor<'tcx> for HelperScan<'_, 'tcx> {
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            if self.has_loop {
+                return;
+            }
+            match expr.kind {
+                ExprKind::Loop(..) => {
+                    self.has_loop = true;
+                    return;
+                }
+                ExprKind::Call(callee, _)
+                    if !self.has_env_var
+                        && errors::fn_def(self.typeck, callee)
+                            .is_some_and(|did| is_env_var(self.tcx, did)) =>
+                {
+                    self.has_env_var = true;
+                }
+                _ => {}
+            }
+            intravisit::walk_expr(self, expr);
+        }
+    }
     let output = tcx
         .fn_sig(def_id)
         .instantiate_identity()
@@ -692,28 +699,22 @@ pub fn is_env_gate_helper<'tcx>(
         }
         _ => false,
     };
-    gate_output && !contains_loop(body.value) && calls_env_var(tcx, typeck, body.value)
+    if !gate_output {
+        return false;
+    }
+    let mut scan = HelperScan {
+        tcx,
+        typeck,
+        has_loop: false,
+        has_env_var: false,
+    };
+    scan.visit_expr(body.value);
+    scan.has_env_var && !scan.has_loop
 }
 
-fn contains_loop<'tcx>(expr: &'tcx Expr<'tcx>) -> bool {
-    struct LoopFinder {
-        found: bool,
-    }
-    impl<'tcx> Visitor<'tcx> for LoopFinder {
-        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-            if self.found {
-                return;
-            }
-            if matches!(expr.kind, ExprKind::Loop(..)) {
-                self.found = true;
-                return;
-            }
-            intravisit::walk_expr(self, expr);
-        }
-    }
-    let mut finder = LoopFinder { found: false };
-    finder.visit_expr(expr);
-    finder.found
+fn is_env_var(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    const ENV_VARS: &[&str] = &["std::env::var", "std::env::var_os"];
+    paths::lookup(tcx, did, ENV_VARS, |path| *path).is_some()
 }
 
 fn test_blocks<'tcx>(tcx: TyCtxt<'tcx>, body: &'tcx Body<'tcx>) -> Vec<&'tcx Block<'tcx>> {
@@ -745,85 +746,20 @@ fn early_return_guards<'tcx>(block: &'tcx Block<'tcx>) -> impl Iterator<Item = &
 
 /// Unwraps the outer `#[tokio::test]` / macro harness around an async test's user-written block.
 fn test_async_block<'tcx>(tcx: TyCtxt<'tcx>, root: &'tcx Expr<'tcx>) -> Option<&'tcx Block<'tcx>> {
-    struct AsyncBody<'tcx> {
-        tcx: TyCtxt<'tcx>,
-        found: Option<&'tcx Block<'tcx>>,
-    }
-    impl<'tcx> Visitor<'tcx> for AsyncBody<'tcx> {
-        type NestedFilter = nested_filter::OnlyBodies;
-
-        fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
-            self.tcx
-        }
-
-        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-            if self.found.is_some() {
-                return;
+    let mut value = blocking::first_async_body(tcx, root)?;
+    loop {
+        match value.kind {
+            ExprKind::DropTemps(inner) => value = inner,
+            ExprKind::Block(block, _) if block.stmts.is_empty() => {
+                let Some(tail) = block.expr else {
+                    return Some(block);
+                };
+                value = tail;
             }
-            if let ExprKind::Closure(closure) = expr.kind
-                && blocking::is_async_closure(closure.kind)
-            {
-                let mut value = self.tcx.hir_body(closure.body).value;
-                loop {
-                    match value.kind {
-                        ExprKind::DropTemps(inner) => value = inner,
-                        ExprKind::Block(block, _) if block.stmts.is_empty() => {
-                            if let Some(tail) = block.expr {
-                                value = tail;
-                            } else {
-                                self.found = Some(block);
-                                return;
-                            }
-                        }
-                        ExprKind::Block(block, _) => {
-                            self.found = Some(block);
-                            return;
-                        }
-                        _ => return,
-                    }
-                }
-            }
-            intravisit::walk_expr(self, expr);
+            ExprKind::Block(block, _) => return Some(block),
+            _ => return None,
         }
     }
-    let mut finder = AsyncBody { tcx, found: None };
-    finder.visit_expr(root);
-    finder.found
-}
-
-fn calls_env_var<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    expr: &'tcx Expr<'tcx>,
-) -> bool {
-    const ENV_VARS: &[&str] = &["std::env::var", "std::env::var_os"];
-    struct EnvCall<'a, 'tcx> {
-        tcx: TyCtxt<'tcx>,
-        typeck: &'a TypeckResults<'tcx>,
-        found: bool,
-    }
-    impl<'tcx> Visitor<'tcx> for EnvCall<'_, 'tcx> {
-        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-            if self.found {
-                return;
-            }
-            if let ExprKind::Call(callee, _) = expr.kind
-                && errors::fn_def(self.typeck, callee)
-                    .is_some_and(|did| paths::lookup(self.tcx, did, ENV_VARS, |p| *p).is_some())
-            {
-                self.found = true;
-                return;
-            }
-            intravisit::walk_expr(self, expr);
-        }
-    }
-    let mut finder = EnvCall {
-        tcx,
-        typeck,
-        found: false,
-    };
-    finder.visit_expr(expr);
-    finder.found
 }
 
 fn block_returns_without_panic(block: &Block<'_>) -> bool {

@@ -133,7 +133,9 @@ impl Place {
                 place.fields.push(field.name);
                 Some(place)
             }
-            ExprKind::AddrOf(_, _, inner) | ExprKind::Unary(UnOp::Deref, inner) => Place::of(inner),
+            ExprKind::AddrOf(_, _, inner)
+            | ExprKind::Unary(UnOp::Deref, inner)
+            | ExprKind::DropTemps(inner) => Place::of(inner),
             _ => None,
         }
     }

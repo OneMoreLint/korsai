@@ -15,24 +15,29 @@ struct DefPath {
     modules: Vec<Symbol>,
 }
 
+/// The type of an inherent or trait impl `def_id` belongs to, or its trait.
+pub fn owner_name(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Symbol> {
+    match tcx.opt_parent(def_id) {
+        Some(parent) if matches!(tcx.def_kind(parent), DefKind::Impl { .. }) => {
+            let self_ty = tcx
+                .type_of(parent)
+                .instantiate_identity()
+                .skip_normalization();
+            match self_ty.kind() {
+                ty::Adt(adt, _) => Some(tcx.item_name(adt.did())),
+                _ => None,
+            }
+        }
+        Some(parent) if matches!(tcx.def_kind(parent), DefKind::Trait) => {
+            Some(tcx.item_name(parent))
+        }
+        _ => None,
+    }
+}
+
 impl DefPath {
     fn of(tcx: TyCtxt<'_>, def_id: DefId, krate: Symbol, name: Symbol) -> DefPath {
-        let owner = match tcx.opt_parent(def_id) {
-            Some(parent) if matches!(tcx.def_kind(parent), DefKind::Impl { .. }) => {
-                let self_ty = tcx
-                    .type_of(parent)
-                    .instantiate_identity()
-                    .skip_normalization();
-                match self_ty.kind() {
-                    ty::Adt(adt, _) => Some(tcx.item_name(adt.did())),
-                    _ => None,
-                }
-            }
-            Some(parent) if matches!(tcx.def_kind(parent), DefKind::Trait) => {
-                Some(tcx.item_name(parent))
-            }
-            _ => None,
-        };
+        let owner = owner_name(tcx, def_id);
         let mut modules = Vec::new();
         let mut cursor = tcx.opt_parent(def_id);
         while let Some(parent) = cursor {

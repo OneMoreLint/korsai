@@ -38,21 +38,21 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .collect()
 }
 
-struct ClockGraph {
+struct ClockGraph<'a> {
     paused: HashSet<ItemId>,
     skipped: HashSet<ItemId>,
-    real_io: HashMap<ItemId, String>,
-    wall_clock: HashMap<ItemId, String>,
+    real_io: HashMap<ItemId, &'a str>,
+    wall_clock: HashMap<ItemId, &'a str>,
 }
 
-impl ClockGraph {
-    fn build(program: &Program) -> ClockGraph {
-        let (outgoing, incoming) = build_call_graph(program);
+impl<'a> ClockGraph<'a> {
+    fn build(program: &'a Program) -> ClockGraph<'a> {
+        let incoming = build_incoming_calls(program);
         let mut paused: HashSet<ItemId> = HashSet::new();
         let mut skipped: HashSet<ItemId> = HashSet::new();
         let mut env_helpers: HashSet<ItemId> = HashSet::new();
-        let mut real_io: HashMap<ItemId, String> = HashMap::new();
-        let mut wall_clock: HashMap<ItemId, String> = HashMap::new();
+        let mut real_io: HashMap<ItemId, &'a str> = HashMap::new();
+        let mut wall_clock: HashMap<ItemId, &'a str> = HashMap::new();
 
         for ctx in &program.clock_contexts {
             match ctx.kind {
@@ -89,9 +89,9 @@ impl ClockGraph {
         propagate_down_set(program, &incoming, &mut skipped);
 
         // Upward: callers of functions doing real I/O or reading the wall clock reach them too.
-        propagate_up_map(&outgoing, &mut real_io);
+        propagate_up_map(&incoming, &mut real_io);
         propagate_down_map(program, &incoming, &mut real_io);
-        propagate_up_map(&outgoing, &mut wall_clock);
+        propagate_up_map(&incoming, &mut wall_clock);
 
         ClockGraph {
             paused,
@@ -102,10 +102,7 @@ impl ClockGraph {
     }
 }
 
-fn build_call_graph(
-    program: &Program,
-) -> (HashMap<ItemId, Vec<ItemId>>, HashMap<ItemId, Vec<ItemId>>) {
-    let mut outgoing: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+fn build_incoming_calls(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
     let mut incoming: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
     let is_fn = |id: ItemId| {
         program
@@ -114,7 +111,6 @@ fn build_call_graph(
     };
     let mut add = |caller: ItemId, callee: ItemId| {
         if caller != callee && is_fn(caller) && is_fn(callee) {
-            outgoing.entry(caller).or_default().push(callee);
             incoming.entry(callee).or_default().push(caller);
         }
     };
@@ -126,11 +122,11 @@ fn build_call_graph(
     for &(caller, callee) in &program.dispatches {
         add(caller, callee);
     }
-    for list in outgoing.values_mut().chain(incoming.values_mut()) {
+    for list in incoming.values_mut() {
         list.sort_unstable();
         list.dedup();
     }
-    (outgoing, incoming)
+    incoming
 }
 
 fn is_test_helper(program: &Program, id: ItemId) -> bool {
@@ -194,52 +190,48 @@ fn propagate_down_set(
     }
 }
 
-fn record_smallest(map: &mut HashMap<ItemId, String>, key: ItemId, call: &str) {
+fn record_smallest<'a>(map: &mut HashMap<ItemId, &'a str>, key: ItemId, call: &'a str) {
     map.entry(key)
         .and_modify(|existing| {
-            if call < existing.as_str() {
-                existing.clear();
-                existing.push_str(call);
+            if call < *existing {
+                *existing = call;
             }
         })
-        .or_insert_with(|| call.to_owned());
+        .or_insert(call);
 }
 
-fn propagate_up_map(
-    callees_of: &HashMap<ItemId, Vec<ItemId>>,
-    reached: &mut HashMap<ItemId, String>,
+fn propagate_up_map<'a>(
+    callers_of: &HashMap<ItemId, Vec<ItemId>>,
+    reached: &mut HashMap<ItemId, &'a str>,
 ) {
     for _ in 0..PROPAGATION_DEPTH {
-        let mut updates: Vec<(ItemId, String)> = Vec::new();
-        for (&caller, callees) in callees_of {
-            let best = callees
-                .iter()
-                .filter_map(|callee| reached.get(callee))
-                .min();
-            if let Some(best) = best
-                && reached
-                    .get(&caller)
-                    .is_none_or(|existing| best.as_str() < existing.as_str())
-            {
-                updates.push((caller, best.clone()));
+        let mut updates: Vec<(ItemId, &'a str)> = Vec::new();
+        for (&callee, callers) in callers_of {
+            let Some(&call) = reached.get(&callee) else {
+                continue;
+            };
+            for &caller in callers {
+                if reached.get(&caller).is_none_or(|&existing| call < existing) {
+                    updates.push((caller, call));
+                }
             }
         }
         if updates.is_empty() {
             break;
         }
         for (caller, call) in updates {
-            record_smallest(reached, caller, &call);
+            record_smallest(reached, caller, call);
         }
     }
 }
 
-fn propagate_down_map(
+fn propagate_down_map<'a>(
     program: &Program,
     callers_of: &HashMap<ItemId, Vec<ItemId>>,
-    reached: &mut HashMap<ItemId, String>,
+    reached: &mut HashMap<ItemId, &'a str>,
 ) {
     for _ in 0..PROPAGATION_DEPTH {
-        let mut updates: Vec<(ItemId, String)> = Vec::new();
+        let mut updates: Vec<(ItemId, &'a str)> = Vec::new();
         for (&callee, callers) in callers_of {
             if reached.contains_key(&callee)
                 || callers.is_empty()
@@ -248,19 +240,19 @@ fn propagate_down_map(
                 continue;
             }
             if callers.iter().all(|caller| reached.contains_key(caller))
-                && let Some(best) = callers
+                && let Some(&best) = callers
                     .iter()
                     .filter_map(|caller| reached.get(caller))
                     .min()
             {
-                updates.push((callee, best.clone()));
+                updates.push((callee, best));
             }
         }
         if updates.is_empty() {
             break;
         }
         for (callee, call) in updates {
-            record_smallest(reached, callee, &call);
+            reached.insert(callee, call);
         }
     }
 }
@@ -282,7 +274,7 @@ fn is_inside_any(program: &Program, holder: ItemId, set: &HashSet<ItemId>) -> bo
 
 fn report(
     program: &Program,
-    context: &ClockGraph,
+    context: &ClockGraph<'_>,
     file: FileId,
     holder: Option<ItemId>,
     uses: Vec<&ClockUse>,
@@ -291,8 +283,8 @@ fn report(
     let test = subject(program, file, holder)?;
     let waits = uses.iter().any(|clock| !clock.call.ends_with("::now"));
     let reads = uses.iter().any(|clock| clock.call.ends_with("::now"));
-    let real_io = holder.and_then(|id| context.real_io.get(&id).map(String::as_str));
-    let wall_clock = holder.and_then(|id| context.wall_clock.get(&id).map(String::as_str));
+    let real_io = holder.and_then(|id| context.real_io.get(&id).copied());
+    let wall_clock = holder.and_then(|id| context.wall_clock.get(&id).copied());
     let wait_context = if real_io.is_some() {
         WaitContext::RealIo
     } else if wall_clock.is_some() {

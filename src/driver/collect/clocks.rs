@@ -7,7 +7,7 @@ use korsai::wire::{
     CanonicalKey, ClockContextKind, CrateFacts, RawClock, RawClockContext, RawEnvGateCall,
 };
 
-use crate::clock::{self, Clock};
+use crate::clock::{self, Clock, EnvGate};
 use crate::walk::scan::{self, CrateScan};
 use crate::walk::sites::Site;
 use crate::walk::{Call, Collector, Cx, FnOwner, Function};
@@ -100,11 +100,14 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
         }
         if is_test && cx.tcx.has_typeck_results(function.def_id) {
             let typeck = cx.tcx.typeck(function.def_id);
-            if clock::is_env_gated_test(cx.tcx, typeck, function.body) {
-                self.record_context(key.clone(), ClockContextKind::SkippedTest, String::new());
-            } else {
-                for helper in clock::env_gate_callees(cx.tcx, cx.keys, typeck, function.body) {
-                    self.env_gate_calls.insert((key.clone(), helper));
+            match clock::env_gate(cx.tcx, cx.keys, typeck, function.body) {
+                EnvGate::Direct => {
+                    self.record_context(key.clone(), ClockContextKind::SkippedTest, String::new());
+                }
+                EnvGate::Helpers(helpers) => {
+                    for helper in helpers {
+                        self.env_gate_calls.insert((key.clone(), helper));
+                    }
                 }
             }
         }
@@ -131,13 +134,14 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
         if cx.keys.is_workspace_def(call.def_id) {
             return;
         }
-        if let Some(holder) = cx.scope.holder() {
-            if let Some(io) = clock::real_io_call(cx.tcx, call.def_id) {
-                self.record_context(holder.clone(), ClockContextKind::RealIo, io);
+        if let Some(io) = clock::real_io_call(cx.tcx, call.def_id) {
+            if let Some(holder) = cx.scope.holder() {
+                self.record_context(holder, ClockContextKind::RealIo, io);
             }
-            if let Some(wall) = clock::wall_clock_call(cx.tcx, call.def_id) {
-                self.record_context(holder, ClockContextKind::WallClock, wall.to_owned());
-            }
+        } else if let Some(wall) = clock::wall_clock_call(cx.tcx, call.def_id)
+            && let Some(holder) = cx.scope.holder()
+        {
+            self.record_context(holder, ClockContextKind::WallClock, wall.to_owned());
         }
         if !self.test_unit {
             return;

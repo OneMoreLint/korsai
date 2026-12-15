@@ -15,6 +15,7 @@ use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 use rustc_structures::CrateType;
 
+use crate::panics::places::Place;
 use crate::paths;
 
 fn is_proc_macro_crate(tcx: TyCtxt<'_>) -> bool {
@@ -1083,7 +1084,8 @@ fn aborted_join_handle<'tcx>(
     ) {
         return false;
     }
-    let Some(binding) = local_binding(peel_await_and_drop(awaited)) else {
+    let Some(handle) = Place::of(peel_await_and_drop(awaited)).filter(|p| p.fields.is_empty())
+    else {
         return false;
     };
     let Node::Block(block) = tcx.parent_hir_node(stmt.hir_id) else {
@@ -1097,25 +1099,11 @@ fn aborted_join_handle<'tcx>(
             StmtKind::Semi(call) | StmtKind::Expr(call) => matches!(
                 call.kind,
                 ExprKind::MethodCall(seg, recv, [], _)
-                    if seg.ident.as_str() == "abort" && local_binding(recv) == Some(binding)
+                    if seg.ident.as_str() == "abort"
+                        && Place::of(recv).as_ref() == Some(&handle)
             ),
             _ => false,
         })
-}
-
-fn local_binding(mut expr: &Expr<'_>) -> Option<HirId> {
-    loop {
-        match expr.kind {
-            ExprKind::DropTemps(inner) | ExprKind::AddrOf(_, _, inner) => expr = inner,
-            ExprKind::Path(QPath::Resolved(None, path)) => {
-                return match path.res {
-                    Res::Local(binding) => Some(binding),
-                    _ => None,
-                };
-            }
-            _ => return None,
-        }
-    }
 }
 
 /// A fallback evaluated directly as an argument of a `log::*` or `tracing::*` macro is
@@ -1154,36 +1142,6 @@ fn from_log_crate(tcx: TyCtxt<'_>, mut span: Span) -> bool {
     false
 }
 
-#[derive(PartialEq, Eq)]
-struct PlacePath {
-    root: HirId,
-    fields: Vec<Symbol>,
-}
-
-/// A local variable or field projection (`r`, `p.read`, `self.a.b`).
-fn place_path(mut expr: &Expr<'_>) -> Option<PlacePath> {
-    let mut fields = Vec::new();
-    loop {
-        match expr.kind {
-            ExprKind::DropTemps(inner) => expr = inner,
-            ExprKind::Field(base, ident) => {
-                fields.push(ident.name);
-                expr = base;
-            }
-            ExprKind::Path(QPath::Resolved(None, path)) => {
-                return match path.res {
-                    Res::Local(root) => {
-                        fields.reverse();
-                        Some(PlacePath { root, fields })
-                    }
-                    _ => None,
-                };
-            }
-            _ => return None,
-        }
-    }
-}
-
 /// `r.as_ref().map(..).unwrap_or_default()` (or `p.read.as_ref()...`) only borrows the place;
 /// when that same place is handled later in the enclosing block (`match p.read`, `r?`,
 /// `return r`, ...), its error is not lost.
@@ -1203,11 +1161,7 @@ fn borrowed_result_handled_later<'tcx>(
         if matches!(name, "as_ref" | "as_mut")
             && result_err_ty(tcx, typeck.expr_ty_adjusted(inner).peel_refs()).is_some()
         {
-            let mut target = inner;
-            while let ExprKind::DropTemps(next) | ExprKind::AddrOf(_, _, next) = target.kind {
-                target = next;
-            }
-            place = place_path(target);
+            place = Place::of(inner);
             break;
         }
         if matches!(
@@ -1262,7 +1216,7 @@ fn borrowed_result_handled_later<'tcx>(
 struct HandledPlaceUse<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     typeck: &'a TypeckResults<'tcx>,
-    place: &'a PlacePath,
+    place: &'a Place,
     found: bool,
 }
 
@@ -1272,7 +1226,7 @@ impl<'tcx> Visitor<'tcx> for HandledPlaceUse<'_, 'tcx> {
             return;
         }
         if matches!(expr.kind, ExprKind::Field(..) | ExprKind::Path(..))
-            && place_path(expr).as_ref() == Some(self.place)
+            && Place::of(expr).as_ref() == Some(self.place)
             && local_use_handles_result(self.tcx, self.typeck, expr.hir_id)
         {
             self.found = true;
