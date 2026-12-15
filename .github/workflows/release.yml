@@ -15,10 +15,8 @@ on:
 permissions:
   contents: read
 
-# Two releases must never interleave: both push main.
-concurrency:
-  group: release
-  cancel-in-progress: false
+# Two releases must never push main at the same time; concurrency lives on
+# publish-release so a slow/queued optional macOS job never blocks the next release.
 
 env:
   CARGO_TERM_COLOR: always
@@ -93,12 +91,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          # The last Intel macOS image GitHub offers; the pinned nightly ships rustc-dev
-          # for x86_64-apple-darwin.
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
           # Linux bundles are built in manylinux_2_28 (glibc 2.28), not on the runner's
           # own glibc, so they run on Debian 11, Ubuntu 20.04, RHEL 8 and newer.
           - os: ubuntu-latest
@@ -138,6 +130,64 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # macOS runners on GitHub Actions can sit queued or be unavailable; keep them
+  # optional so publish-release waits up to 5 minutes for a runner and proceeds
+  # if none appears. If a queued macOS job finishes after the release is already
+  # live, it attaches its bundle to the existing GitHub Release.
+  build-macos:
+    name: Build bundle (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          # The last Intel macOS image GitHub offers; the pinned nightly ships rustc-dev
+          # for x86_64-apple-darwin.
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - name: Apply stamped version manifests
+        uses: actions/download-artifact@v8
+        with:
+          name: release-patch
+          path: .
+
+      - uses: ./.github/actions/bundle
+        with:
+          version: ${{ needs.prepare.outputs.version }}
+          target: ${{ matrix.target }}
+          linux: false
+
+      - name: Upload bundle artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Attach bundle if release already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            gh release upload "v${VERSION}" dist/korsai-*.tar.gz dist/korsai-*.tar.gz.sha256 --clobber
+          fi
+
   smoke-linux:
     name: Smoke-test ${{ matrix.target }} on older distributions
     needs: [prepare, build]
@@ -174,13 +224,67 @@ jobs:
     name: Commit, tag & GitHub Release
     needs: [prepare, build, smoke-linux]
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
+
+      - name: Wait for macOS bundles (5m queue timeout)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          QUEUE_TIMEOUT=300
+          RUN_TIMEOUT=1200
+          DEADLINE=$(( $(date +%s) + RUN_TIMEOUT ))
+
+          while true; do
+            NOW="$(date +%s)"
+            PENDING_IN_PROGRESS=0
+            PENDING_QUEUED_FRESH=0
+            TIMED_OUT_QUEUED=""
+
+            while IFS=$'\t' read -r name status created_at; do
+              [ -z "${name}" ] && continue
+              if [ "${status}" = "completed" ]; then
+                continue
+              elif [ "${status}" = "in_progress" ]; then
+                PENDING_IN_PROGRESS=1
+              else
+                CREATED_TS="$(date -u -d "${created_at}" +%s)"
+                AGE=$(( NOW - CREATED_TS ))
+                if [ "${AGE}" -lt "${QUEUE_TIMEOUT}" ]; then
+                  PENDING_QUEUED_FRESH=1
+                else
+                  TIMED_OUT_QUEUED="${TIMED_OUT_QUEUED}${name} (queued ${AGE}s); "
+                fi
+              fi
+            done < <(
+              gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" \
+                | jq -r '.jobs[] | select(.name | test("apple-darwin")) | [.name, .status, .created_at] | @tsv'
+            )
+
+            if [ "${PENDING_IN_PROGRESS}" -eq 0 ] && [ "${PENDING_QUEUED_FRESH}" -eq 0 ]; then
+              if [ -n "${TIMED_OUT_QUEUED}" ]; then
+                echo "::warning::Proceeding without macOS job(s) that exceeded the 5-minute queue timeout: ${TIMED_OUT_QUEUED}"
+              fi
+              break
+            fi
+
+            if [ "${NOW}" -ge "${DEADLINE}" ]; then
+              echo "::warning::Proceeding without unfinished macOS job(s) after ${RUN_TIMEOUT}s wait."
+              break
+            fi
+
+            sleep 15
+          done
 
       - name: Download prepared release files
         uses: actions/download-artifact@v8
@@ -263,8 +367,16 @@ jobs:
           esac
 
           TAG="v${VERSION}"
-          SHA_MAC_ARM="$(awk '{print $1}' "release-assets/korsai-${VERSION}-aarch64-apple-darwin.tar.gz.sha256")"
-          SHA_MAC_X64="$(awk '{print $1}' "release-assets/korsai-${VERSION}-x86_64-apple-darwin.tar.gz.sha256")"
+          MAC_ARM_FILE="release-assets/korsai-${VERSION}-aarch64-apple-darwin.tar.gz.sha256"
+          MAC_X64_FILE="release-assets/korsai-${VERSION}-x86_64-apple-darwin.tar.gz.sha256"
+          SHA_MAC_ARM=""
+          SHA_MAC_X64=""
+          [ -f "${MAC_ARM_FILE}" ] && SHA_MAC_ARM="$(awk '{print $1}' "${MAC_ARM_FILE}")"
+          [ -f "${MAC_X64_FILE}" ] && SHA_MAC_X64="$(awk '{print $1}' "${MAC_X64_FILE}")"
+          if [ -z "${SHA_MAC_ARM}" ] && [ -z "${SHA_MAC_X64}" ]; then
+            echo "::warning::No macOS bundles were built for ${TAG}; skipping OneMoreLint/homebrew-tap update."
+            exit 0
+          fi
           SHA_LIN_X64="$(awk '{print $1}' "release-assets/korsai-${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256")"
           SHA_LIN_ARM="$(awk '{print $1}' "release-assets/korsai-${VERSION}-aarch64-unknown-linux-gnu.tar.gz.sha256")"
 
@@ -276,7 +388,8 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i ${KEY} -o IdentitiesOnly=yes -o UserKnownHostsFile=${RUNNER_TEMP}/known_hosts"
           git clone git@github.com:OneMoreLint/homebrew-tap.git tap
           mkdir -p tap/Formula
-          cat > tap/Formula/korsai.rb <<EOF
+          {
+            cat <<EOF
           class Korsai < Formula
             desc "Deterministic Rust linter against AI slop via rustc_driver"
             homepage "https://github.com/OneMoreLint/korsai"
@@ -285,14 +398,24 @@ jobs:
             preserve_rpath
 
             on_macos do
+          EOF
+            if [ -n "${SHA_MAC_ARM}" ]; then
+              cat <<EOF
               on_arm do
                 url "https://github.com/OneMoreLint/korsai/releases/download/${TAG}/korsai-${VERSION}-aarch64-apple-darwin.tar.gz"
                 sha256 "${SHA_MAC_ARM}"
               end
+          EOF
+            fi
+            if [ -n "${SHA_MAC_X64}" ]; then
+              cat <<EOF
               on_intel do
                 url "https://github.com/OneMoreLint/korsai/releases/download/${TAG}/korsai-${VERSION}-x86_64-apple-darwin.tar.gz"
                 sha256 "${SHA_MAC_X64}"
               end
+          EOF
+            fi
+            cat <<EOF
             end
 
             on_linux do
@@ -318,6 +441,7 @@ jobs:
             end
           end
           EOF
+          } > tap/Formula/korsai.rb
 
           cd tap
           git config user.name 'github-actions[bot]'
