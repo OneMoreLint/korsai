@@ -19,3 +19,16 @@ locks = [
     "lock_api::RwLock::read",
     "lock_api::RwLock::write",
 ]
+
+[crates.held_across_await]
+types = [
+    "lock_api::MutexGuard",
+    "lock_api::MappedMutexGuard",
+    "lock_api::RwLockReadGuard",
+    "lock_api::RwLockWriteGuard",
+    "lock_api::RwLockUpgradableReadGuard",
+    "lock_api::MappedRwLockReadGuard",
+    "lock_api::MappedRwLockWriteGuard",
+    "lock_api::ReentrantMutexGuard",
+    "lock_api::MappedReentrantMutexGuard",
+]

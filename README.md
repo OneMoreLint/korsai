@@ -34,8 +34,8 @@ brew install OneMoreLint/tap/korsai
 Then run it from any Cargo workspace root:
 
 ```bash
-korsai check                  # lint the whole workspace (all 31 rules)
-korsai check --profile slop   # only the 13 high-precision anti-slop rules
+korsai check                  # lint the whole workspace (all 32 rules)
+korsai check --profile slop   # only the 14 high-precision anti-slop rules
 korsai fix --dry-run          # preview mechanical fixes
 korsai fix                    # apply fixes, verified with cargo check
 ```
@@ -110,11 +110,12 @@ Without the plugin, add one line to your `AGENTS.md` or `CLAUDE.md`:
 
 ## What it checks
 
-All **31 rules** run by default (`slop` as errors, `architecture` as warnings). Run `--profile slop` for the **13 high-precision anti-slop rules**:
+All **32 rules** run by default (`slop` as errors, `architecture` as warnings). Run `--profile slop` for the **14 high-precision anti-slop rules**:
 
 | Rule (`slop`) | Autofix | Catches |
 |---|:---:|---|
 | [`blocking-in-async`](docs/rules/blocking-in-async.md) | — | Blocking std/SQLite/HTTP calls reached directly or transitively from `async` code |
+| [`held-across-await`](docs/rules/held-across-await.md) | — | Tracing span guards, sync lock guards, `RefCell` borrows, or modeled guards held across `.await` |
 | [`unwired-code`](docs/rules/unwired-code.md) | Yes | Production items and dead clusters unreachable from any entry point or public API |
 | [`silent-error`](docs/rules/silent-error.md) | — | Production `Result`s dropped via `let _ =`, `.ok()`, `.unwrap_or*`, or empty `Err(_)` |
 | [`error-source-erasure`](docs/rules/error-source-erasure.md) | — | Errors turned into text (`to_string()`/`format!`) where the target can keep `source()` |

@@ -36,6 +36,7 @@ pub fn check(
     diagnostics.extend(crate_allow::check(program, &liveness));
     diagnostics.extend(swallow::check(program));
     diagnostics.extend(tasks::check(program));
+    diagnostics.extend(tasks::held_across_await(program));
     diagnostics.extend(stubs::check(program, &liveness));
     diagnostics.extend(config_fields::check(program));
     diagnostics.extend(duplicates::check(program));

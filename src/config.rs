@@ -20,8 +20,8 @@ Rule selection:
 
   slop:          silent-error, stringly-error, blocking-in-async, unwired-code,
                  single-impl-trait, time-in-test, error-source-erasure,
-                 detached-fallible-task, fake-implementation, inert-config-field,
-                 test-only-api, stringly-matched-error,
+                 detached-fallible-task, held-across-await, fake-implementation,
+                 inert-config-field, test-only-api, stringly-matched-error,
                  duplicate-body
   architecture:  tangle, module-cycle, pass-through-layer, field-leak,
                  wide-directory, long-file, log-and-swallow,

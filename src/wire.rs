@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 43;
+pub const WIRE_VERSION: u32 = 44;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -254,6 +254,8 @@ pub struct CrateFacts {
     #[serde(default)]
     pub source_erasures: Vec<RawSourceErasure>,
     pub detached_tasks: Vec<RawDetachedTask>,
+    #[serde(default)]
+    pub held_across_await: Vec<RawHeldAcrossAwait>,
     #[serde(default)]
     pub stub_fns: Vec<RawStubFn>,
     pub config_fields: Vec<RawConfigField>,
@@ -1063,6 +1065,38 @@ pub struct RawBodyHash {
     pub near: u64,
     /// The expressions in the body.
     pub size: u32,
+}
+
+/// Kind of guard held alive across `.await`, for tailored fix guidance (`held-across-await`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum HeldGuardKind {
+    Span,
+    Lock,
+    Borrow,
+    Custom,
+}
+
+/// One `.await` suspension site across which a guard remains alive.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RawAwaitSite {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// A non-suspendable guard (tracing span guard, sync lock guard, `RefCell` borrow, or
+/// modeled guard type) kept alive across one or more `.await` points in production async code.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawHeldAcrossAwait {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub guard_type: String,
+    pub kind: HeldGuardKind,
+    pub await_sites: Vec<RawAwaitSite>,
 }
 
 #[cfg(test)]

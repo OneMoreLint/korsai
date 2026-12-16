@@ -173,6 +173,9 @@ rules! {
     DetachedFallibleTask => "detached-fallible-task", Slop, ASYNC,
         "Spawned tasks and threads whose `Result` output is lost because their handle is dropped.",
         "keep the handle and `.await` or `.join()` it (or hold it in a `JoinSet`), or handle the error inside the task so its output is `()`";
+    HeldAcrossAwait => "held-across-await", Slop, ASYNC,
+        "Thread-local span guards, synchronous lock guards, `RefCell` borrows, or modeled non-suspendable guards held alive across `.await`.",
+        "drop the guard before `.await` (limit it to a sync block `{ ... }`), use `.instrument(span)` for tracing spans, or use an async lock if it must stay locked across `.await`";
     FakeImplementation => "fake-implementation", Slop, HOLLOW,
         "Reachable functions whose body is a placeholder: a constant success value that ignores the parameters, under an \"in a real implementation\" / \"for now\" / TODO comment.",
         "implement the function, or make the placeholder loud (`todo!()`, an error) until it is; a deliberate no-op says so in a comment or its name";

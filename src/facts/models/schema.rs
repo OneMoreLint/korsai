@@ -25,6 +25,7 @@ pub struct ModelFile {
     pub tasks: TasksModel,
     pub config: ConfigModel,
     pub passthrough: PassthroughModel,
+    pub held_across_await: HeldAcrossAwaitModel,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -55,6 +56,8 @@ pub struct CratePackEntry {
     pub config: ConfigModel,
     #[serde(default)]
     pub passthrough: PassthroughModel,
+    #[serde(default)]
+    pub held_across_await: HeldAcrossAwaitModel,
 }
 
 /// Inline `[models]` table in `korsai.toml` / `[workspace.metadata.korsai]`.
@@ -71,6 +74,7 @@ pub struct InlineModels {
     pub tasks: TasksModel,
     pub config: ConfigModel,
     pub passthrough: PassthroughModel,
+    pub held_across_await: HeldAcrossAwaitModel,
 }
 
 /// User model configuration extracted from `korsai.toml` / `[workspace.metadata.korsai]`.
@@ -178,6 +182,14 @@ pub struct PassthroughModel {
     pub locks: BTreeSet<String>,
 }
 
+/// Model rules for `held-across-await`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HeldAcrossAwaitModel {
+    /// Guard types that must not be held alive across `.await` (`tracing::span::EnteredSpan`, ...).
+    pub types: BTreeSet<String>,
+}
+
 /// The deterministic, merged set of active crate models passed from Phase 2 (`korsai`)
 /// to Phase 1 (`korsai-driver`) via `models.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +202,7 @@ pub struct ActiveModels {
     pub tasks: TasksModel,
     pub config: ConfigModel,
     pub passthrough: PassthroughModel,
+    pub held_across_await: HeldAcrossAwaitModel,
 }
 
 macro_rules! impl_rule_section {
@@ -240,6 +253,7 @@ impl_rule_section!(ConfigModel {
     config_crates,
 });
 impl_rule_section!(PassthroughModel { locks });
+impl_rule_section!(HeldAcrossAwaitModel { types });
 
 macro_rules! impl_has_rules {
     ($ty:ty, $method:ident) => {
@@ -254,6 +268,7 @@ macro_rules! impl_has_rules {
                     || !self.tasks.is_empty()
                     || !self.config.is_empty()
                     || !self.passthrough.is_empty()
+                    || !self.held_across_await.is_empty()
             }
         }
     };
@@ -275,6 +290,7 @@ macro_rules! impl_active_merge {
                     self.tasks.merge_from(&source.tasks);
                     self.config.merge_from(&source.config);
                     self.passthrough.merge_from(&source.passthrough);
+                    self.held_across_await.merge_from(&source.held_across_await);
                 }
             )+
         }

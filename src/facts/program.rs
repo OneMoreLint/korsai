@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
-    BoolArgVia, ClockContextKind, RawCrateAllow as CrateAllow, ReexportKind,
-    WireArgKind as ArgKind, WireFieldFacts as FieldFacts, WireItemKind as ItemKind,
+    BoolArgVia, ClockContextKind, HeldGuardKind, RawAwaitSite, RawCrateAllow as CrateAllow,
+    ReexportKind, WireArgKind as ArgKind, WireFieldFacts as FieldFacts, WireItemKind as ItemKind,
     WirePanicKind as PanicKind, WireVis as Visibility,
 };
 use crate::wire::{
@@ -42,6 +42,7 @@ pub struct Program {
     pub log_swallows: Vec<LogSwallow>,
     pub source_erasures: Vec<SourceErasure>,
     pub detached_tasks: Vec<DetachedTask>,
+    pub held_across_await: Vec<HeldAcrossAwait>,
     pub stub_fns: Vec<StubFn>,
     /// Production calls passing a `bool` written in the code to a workspace function.
     pub bool_args: Vec<BoolArg>,
@@ -520,6 +521,19 @@ pub struct InstanceArg {
     pub site: Option<(FileId, u32, u32)>,
     /// The parameter it comes through, for an argument passed on by another generic.
     pub via: Option<GenericParam>,
+}
+
+/// A non-suspendable guard held alive across `.await` in production async code.
+#[derive(Debug)]
+pub struct HeldAcrossAwait {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub end: (u32, u32),
+    pub holder: Option<ItemId>,
+    pub guard_type: String,
+    pub kind: HeldGuardKind,
+    pub await_sites: Vec<RawAwaitSite>,
 }
 
 /// A place that names a trait as a bound; fields as in `RawBoundSite`.

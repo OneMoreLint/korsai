@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::program::{GenericParam, InstanceArg, InstanceSet, ItemId, ItemKind, Program, TyArg};
-use crate::wire::WireArgKind;
+use super::program::{
+    GenericParam, InstanceArg, InstanceSet, ItemId, ItemKind, Program, TestInstance, TyArg,
+};
+use super::tree::{NodeKind, Tree};
+use crate::wire::{CanonicalKey, CrateFacts, Role, WireArgKind, WireTyArg};
 
 /// Gives each parameter the concrete types it takes, directly and through the parameters of
 /// other generic items that pass theirs on.
@@ -125,4 +128,112 @@ fn markers(program: &Program) -> HashSet<ItemId> {
         })
         .map(|(key, _)| key)
         .collect()
+}
+
+/// The concrete types test code gives type parameters, directly or through other generic
+/// items that forward their parameters, for both the test-use exemption and finding evidence.
+pub(super) fn merge_test_instances(
+    crates: &[CrateFacts],
+    key_to_id: &HashMap<CanonicalKey, ItemId>,
+    program: &mut Program,
+) {
+    const MAX_TEST_INSTANCES: usize = 32;
+
+    let mut edges: BTreeMap<GenericParam, BTreeSet<GenericParam>> = BTreeMap::new();
+    for instantiation in &program.instantiations {
+        if let TyArg::Param(source) = instantiation.arg
+            && source != instantiation.param
+        {
+            edges.entry(source).or_default().insert(instantiation.param);
+        }
+    }
+
+    for krate in crates {
+        let package = program
+            .tree
+            .child(Tree::root(), NodeKind::Package, &krate.package);
+        let all_test = krate.role != Some(Role::Normal)
+            || krate.is_test_harness
+            || program.dev_only_packages.contains(&package);
+        for raw in krate
+            .instantiations
+            .iter()
+            .filter(|raw| all_test || raw.test)
+        {
+            let Some(owner) = key_to_id.get(&raw.param.owner).copied() else {
+                continue;
+            };
+            let param = GenericParam {
+                owner,
+                index: raw.param.index,
+            };
+            match &raw.arg {
+                WireTyArg::Type {
+                    text,
+                    hash,
+                    key,
+                    kind,
+                } => {
+                    let place = TestInstance {
+                        text: text.clone(),
+                        key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
+                        kind: *kind,
+                        path: raw.file.clone(),
+                        line: raw.line,
+                    };
+                    let known = program
+                        .test_instances
+                        .entry(param)
+                        .or_default()
+                        .entry(*hash)
+                        .or_insert_with(|| place.clone());
+                    if (&place.path, place.line) < (&known.path, known.line) {
+                        *known = place;
+                    }
+                }
+                WireTyArg::Param(source) => {
+                    if let Some(&source_owner) = key_to_id.get(&source.owner) {
+                        let source = GenericParam {
+                            owner: source_owner,
+                            index: source.index,
+                        };
+                        if source != param {
+                            edges.entry(source).or_default().insert(param);
+                        }
+                    }
+                }
+                WireTyArg::Opaque => {}
+            }
+        }
+    }
+
+    let mut work: BTreeSet<GenericParam> = program
+        .test_instances
+        .keys()
+        .copied()
+        .filter(|param| edges.contains_key(param))
+        .collect();
+    while let Some(source) = work.pop_first() {
+        let Some(from) = program.test_instances.get(&source).cloned() else {
+            continue;
+        };
+        for &target in edges.get(&source).into_iter().flatten() {
+            let entry = program.test_instances.entry(target).or_default();
+            let mut grew = false;
+            for (&hash, place) in &from {
+                if let Some(known) = entry.get_mut(&hash) {
+                    if (&place.path, place.line) < (&known.path, known.line) {
+                        *known = place.clone();
+                        grew = true;
+                    }
+                } else if entry.len() < MAX_TEST_INSTANCES {
+                    entry.insert(hash, place.clone());
+                    grew = true;
+                }
+            }
+            if grew && edges.contains_key(&target) {
+                work.insert(target);
+            }
+        }
+    }
 }
