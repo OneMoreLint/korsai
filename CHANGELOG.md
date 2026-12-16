@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-16
+
 ### Fixed
 
 - `korsai-driver` no longer crashes with a rustc ICE (`has escaping bound vars` in `is_freeze_raw`) when a method call or field returns a function pointer or trait object with higher-ranked lifetimes (such as `fn(JoinRequest<'_>)` or `dyn for<'a> Fn(..)`), and stops descending into `FnPtr`/`FnDef` signatures when checking interior mutability.
@@ -316,7 +318,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.1...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/OneMoreLint/korsai/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/OneMoreLint/korsai/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/OneMoreLint/korsai/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/OneMoreLint/korsai/compare/v0.8.2...v0.8.3
