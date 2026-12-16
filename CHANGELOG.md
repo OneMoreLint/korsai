@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-16
+
 ### Added
 
 - Nix flake (`flake.nix`, built with `flake-parts` and `oxalica/rust-overlay` from `rust-toolchain.toml`) exposing `packages.{default,korsai}`, `apps.{default,korsai}`, `devShells.default`, `overlays.default`, and offline `checks.smoke`, backed by the `pfaulabs.cachix.org` binary cache.
@@ -335,7 +337,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.3...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/OneMoreLint/korsai/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/OneMoreLint/korsai/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/OneMoreLint/korsai/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/OneMoreLint/korsai/compare/v0.9.0...v0.9.1
