@@ -2,18 +2,9 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-On by default; `--profile slop` leaves it out.
+Catches cross-crate `pub use` re-exports or bare `pub type` aliases that a crate's external API does not need, or that callers bypass by importing from another crate. Cleans up leftover migration shims that split import paths and obscure real dependencies.
 
 ## What it catches
-
-A `pub use` or a `pub type` alias in one workspace crate for an item of another
-workspace crate, when one of these holds:
-
-- No public signature of the re-exporting crate used from outside the crate
-  (function, inherent method, `pub` field, `pub const`/`static`, `pub trait` or
-  trait item, or exported type's generic bounds) names the item.
-- Code outside the re-exporting crate imports the item both through the
-  re-export and through another crate.
 
 ```rust
 // crate `facade`
@@ -24,22 +15,12 @@ use core_lib::model::Compression as Direct;
 use facade::Compression;
 ```
 
-A re-export that a public signature needs is part of the crate's API: callers
-of `pub fn parse(..) -> Result<u8, Error>` need a name for `Error`. That
-re-export is not reported, as long as callers do not also import the item
-from its own crate.
+Reports a `pub use` or bare-path `pub type` alias in one workspace crate for an item of another workspace crate when either holds:
 
-A `pub type` that applies generic or const arguments (`pub type DimWorld =
-World<Dim>`) defines a new type shape and is not reported; only an alias whose
-right side is a bare path counts. A `#[cfg(...)]`-gated `pub type` or `pub use`
-with a `#[cfg(...)]` sibling of the same name in the same module selects a
-target by configuration and is not reported. An item that is `#[doc(hidden)]`,
-or whose name or module name starts with `__`, is macro support that callers
-never import by hand and is not reported.
+- **Unused by public API:** No externally used public signature of the re-exporting crate (function, inherent method, `pub` field, `pub const`/`static`, `pub trait`/trait item, or exported type's generic bounds) names the item.
+- **Split imports:** Code outside the re-exporting crate imports the item both through the re-export and through another crate (even if a public signature names it).
 
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[shim-reexport]: `facade::Compression` re-exports `core_lib::model::Compression`, but no public signature of `facade` names it, and callers import it through more than one path
@@ -54,46 +35,29 @@ warning[shim-reexport]: `facade::Compression` re-exports `core_lib::model::Compr
    = fix: delete the re-export `facade::Compression` and import `core_lib::model::Compression` from its own crate where it is used
 ```
 
-## Why it matters
-
-A re-export that the crate's own API does not need is a shim: it is often what
-is left after an item moves to another crate. It gives the item a second path,
-callers split between the two paths, and the dependency on the defining crate
-hides behind the re-exporting one.
-
 ## How to fix
 
-Delete the re-export. Import the item from the crate that defines it wherever
-it is used.
-
-`korsai fix` makes this change itself for a `pub use` of one path alone on its line that keeps the item's name: it deletes the re-export and rewrites each `use` through it to the path other imports of the item already use, or to where the item is defined. It puts the change back when the workspace no longer builds, such as when a caller does not depend on the defining crate.
+- Delete the re-export and import the item from its defining crate wherever it is used.
+- **Autofix:** `korsai fix` removes single-path, non-renamed `pub use` lines and rewrites `use` imports to the existing canonical or defining path, rolling back if the workspace stops compiling (e.g., missing dependency). Multi-item `use` groups, renamed re-exports, and `pub type` aliases are left for a human.
 
 ## Options
 
 ```toml
 [workspace.metadata.korsai.rules.shim-reexport]
-# Packages that gather the API of their dependencies on purpose, such as a
-# prelude or an umbrella crate. Their re-exports are not reported.
+# Packages that intentionally aggregate dependencies (e.g., preludes or umbrella crates).
 facades = ["prelude"]
 ```
 
+## Exemptions & limitations
+
+- **Intentional aliases & macro support:** Generic/const-applied `pub type` aliases (`pub type DimWorld = World<Dim>`), `#[cfg(...)]`-gated siblings of the same name in one module, and `#[doc(hidden)]` or `__`-prefixed items/modules are exempt.
+- **Unchecked re-exports & inline paths:** Glob re-exports (`pub use other::*`) and module/crate re-exports are not checked; only `use` paths starting at a workspace crate count (inline paths like `facade::Compression::new(1)` do not).
+- **Expanded type aliases:** A defining crate's type alias is expanded in signatures, so `pub use other::Result` counts as named only when a signature writes `Result` as a path.
+
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[shim-reexport]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[shim-reexport]: <why the code stays>
+// korsai-ignore[shim-reexport]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[shim-reexport]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(shim-reexport) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.shim-reexport] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- Glob re-exports (`pub use other::*`) and re-exports of a module or a crate
-  are not checked.
-- Only `use` paths that start at a workspace crate count as imports. A path
-  written inline in code (`facade::Compression::new(1)`) does not.
-- A type alias of the defining crate is expanded in signatures: `pub use
-  other::Result` is named only by a signature that writes `Result` as a path.

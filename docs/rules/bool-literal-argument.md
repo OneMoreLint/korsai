@@ -2,44 +2,22 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-On by default; `--profile slop` leaves it out.
+Flags `bool` parameters of workspace functions when production calls pass a hard-coded `true` or `false`. Bare booleans like `render(scene, true)` hide intent at the call site and let adjacent flags be silently swapped; an enum names the mode and lets the compiler check it.
 
 ## What it catches
 
-A `bool` parameter of a workspace function that production calls fill with a
-value written in the code: `true` or `false`, an immutable local bound to one,
-or a constant of the calling crate set to one.
+- Workspace functions with a `bool` parameter whose production calls (from any workspace crate, via method or path call) pass `true`, `false`, an immutable local bound to one (`let fast = true`), or a constant of the calling crate set to one (`const FAST: bool = true`).
+- Emits one finding per parameter, pointing at the function definition and listing offending call sites as evidence.
 
 ```rust
-pub fn render(scene: &Scene, fast: bool) -> u8 {
-    ..
-}
+pub fn render(scene: &Scene, fast: bool) -> u8 { .. }
 
 pub fn frame(scene: &Scene) -> u8 {
-    render(scene, true)
+    render(scene, true) // flagged
 }
 ```
 
-The calls can come from any crate of the workspace. Method calls
-(`scene.draw(false)`) and path calls (`Scene::draw(scene, true)`) both count.
-A binding does not hide the value: `let fast = true; render(scene, fast)` and
-`const FAST: bool = true; render(scene, FAST)` are reported too.
-
-These are not reported:
-
-- a function whose name contains the parameter name, such as
-  `set_visible(visible: bool)`;
-- a value that comes from data: a parameter, a field, a `let mut` local, a
-  comparison or `cfg!(..)`;
-- a parameter of a generic type that a call fills with a `bool`;
-- calls in test code, and calls written by another package's macro.
-
-One finding covers one parameter. It points at the function and lists the
-calls as evidence.
-
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[bool-literal-argument]: calls of `fx::scene::Scene::draw` pass `false`, `true` for the `bool` parameter `wireframe`, which the call does not name
@@ -53,39 +31,23 @@ warning[bool-literal-argument]: calls of `fx::scene::Scene::draw` pass `false`, 
    = legit if: the code around every call already says what `wireframe` means; then add `// korsai-ignore[bool-literal-argument]: <reason>`
 ```
 
-## Why it matters
-
-`render(scene, true)` does not say what `true` means. A reader must open the
-signature to learn it, and two `bool` parameters can be swapped without an
-error. An enum names the case at every call, and the compiler checks it.
-
 ## How to fix
 
-Replace the parameter with an enum whose variants name both cases, such as
-`enum Quality { Fast, Exact }`. When the two cases do different work, split
-the function into two functions named after them.
+- Replace the `bool` parameter with a two-variant enum naming both modes (e.g., `enum Quality { Fast, Exact }`).
+- If the two branches do distinct work, split the function into two clearly named functions.
+
+## Exemptions & limitations
+
+- **Self-describing names:** Skipped when the function name contains the parameter name (e.g., `set_visible(visible: bool)`).
+- **Dynamic & generic values:** Values from parameters, fields, `let mut` locals, comparisons, `cfg!(..)`, non-literal constants (`const FAST: bool = !SLOW;`), and generic parameters instantiated with `bool` are skipped.
+- **Cross-crate constants:** Constants defined in another crate (`other_crate::FAST`) are not followed.
+- **Tests, macros & indirect calls:** Test calls, external-package macro expansions, closures, and function pointers are skipped; local macro literals are reported only when the call is in the same macro.
+- **Trait methods:** Reported at the trait declaration regardless of which implementation the call resolves to.
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[bool-literal-argument]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[bool-literal-argument]: <why the code stays>
+// korsai-ignore[bool-literal-argument]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[bool-literal-argument]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(bool-literal-argument) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.bool-literal-argument] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- A constant of another crate is not followed: korsai reads only the bodies
-  of the crate that makes the call. `render(scene, other_crate::FAST)` is
-  not reported.
-- A constant whose value is not a literal (`const FAST: bool = !SLOW;`) is
-  data here and is not reported.
-- A call through a closure or a function pointer is not seen.
-- A trait method is reported at its declaration in the trait, whatever
-  implementation the call reaches.
-- A literal inside a local macro's expansion is reported only when the call
-  is written in the same macro.

@@ -2,16 +2,14 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-On by default; `--profile slop` leaves it out.
+Flags strongly connected cycles of tightly coupled types and functions. Item-level cycles mean changing any member risks breaking the rest, locking a group of types so they can only evolve together.
 
 ## What it catches
 
-Strongly connected groups of types and functions that span several modules or
-are too large to hold in mind (more than 7 members).
+- Strongly connected groups of types and functions that either span multiple modules or exceed 7 members.
+- Reports the cycle members, modules involved, and the thinnest edge to break.
 
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[tangle]: 2 things know each other in a circle, across 2 modules
@@ -28,33 +26,21 @@ warning[tangle]: 2 things know each other in a circle, across 2 modules
    = legit if: the circle is one concept, such as a recursive data structure and the functions that walk it; then add `// korsai-ignore[tangle]: <reason>`
 ```
 
-## Why it matters
-
-A tangle is a cycle at the item level: changing any member risks every
-other. Agents patch features in place, adding back-references until a group of
-types can only change together.
-
 ## How to fix
 
-Pull the shared core into its own module, split responsibilities so
-dependencies point one way, or invert a dependency behind a trait or callback.
+- Extract the shared core into its own module.
+- Split responsibilities so dependencies flow in one direction.
+- Invert one dependency behind a trait or callback.
+
+## Exemptions & limitations
+
+- **Skipped structures:** Split inherent `impl` blocks, single-module mutual recursion (≤ 7 members), and constant tables are skipped.
+- **Intentional tangles:** Emitted as a warning because large libraries can have deliberate strongly connected groups (for example, `jiff` has a 139-item tangle across 41 modules).
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[tangle]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[tangle]: <why the code stays>
+// korsai-ignore[tangle]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[tangle]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(tangle) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.tangle] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- Its findings are warnings: large, carefully designed libraries contain
-  big strongly connected groups on purpose; on `jiff` korsai found a 139-item
-  tangle across 41 modules.
-- Split inherent `impl` blocks, single-module mutual recursion and constant
-  tables are skipped.

@@ -2,17 +2,14 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-On by default; `--profile slop` leaves it out.
+Flags sibling modules within a package that depend on each other in a cycle. Cyclic modules cannot be understood, tested, or moved independently, and accumulate silently when features reach across boundaries.
 
 ## What it catches
 
-Sibling modules of one package that depend on each other in a circle
-through behavior or values (calls, constants, constructors). Pure type
-mentions in signatures do not count.
+- Sibling modules of the same package forming a dependency circle through behavior or values (function calls, constants, constructors).
+- Reports the cycle members, each edge's item count, and the thinnest edge to cut.
 
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[module-cycle]: 2 modules in `net` use each other in a circle
@@ -28,36 +25,23 @@ warning[module-cycle]: 2 modules in `net` use each other in a circle
    = legit if: the modules are one unit split into files for size, and neither is used on its own; then add `// korsai-ignore[module-cycle]: <reason>`
 ```
 
-## Why it matters
-
-A cycle means neither module can be understood, tested or moved on its own.
-When agents add features by reaching into whatever module has the needed item,
-cycles accumulate silently.
-
 ## How to fix
 
-Move the items both modules need into a lower module, merge the modules, or
-invert one dependency (pass a value or callback in instead of reaching out).
+- Move the shared items into a lower module that both modules depend on.
+- Merge the modules if they form a single cohesive unit.
+- Invert one dependency by passing a value or callback in instead of reaching out.
+
+## Exemptions & limitations
+
+- **Type-only mentions:** Pure type mentions in signatures do not create a cycle edge.
+- **Intentional cycles:** Emitted as a warning because well-designed crates sometimes use intentional cycles (e.g., `serde_json`'s `Value`/`Map`/`de`/`ser` or `jiff`'s civil date/time types).
+- **Split with `impl-away-from-type`:** Calls from a type's module into a method written in a sibling module are not counted here; `impl-away-from-type` flags that `impl` and names any cycle moving it would close.
+- **Disabled `cfg`:** Cycles involving only items compiled under inactive `cfg` flags are not seen.
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[module-cycle]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[module-cycle]: <why the code stays>
+// korsai-ignore[module-cycle]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[module-cycle]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(module-cycle) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.module-cycle] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- Its findings are warnings: well-designed crates have intentional
-  cycles, for example `serde_json`'s `Value` with `Map` and its `de`/`ser`
-  modules, or `jiff`'s civil date and time types.
-- Cycles caused only by items compiled under a disabled `cfg` are not seen.
-- A call from the module of a type into a method of that type written in a
-  sibling module does not count. `impl-away-from-type` reports that `impl`
-  instead, and when moving it beside its type would close a circle of modules,
-  its fix names that circle.
