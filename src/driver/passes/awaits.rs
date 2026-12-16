@@ -226,6 +226,7 @@ struct GuardFinder<'a, 'tcx> {
     models: &'a ActiveModels,
     /// Exact top-level results for `find_guard`: a cached `None` is proven guard-free without
     /// hitting a depth cutoff or cycle, so it is valid at any recursion depth.
+    /// Uses `RefCell` so `UnordItems::any` (`Fn`) can call `find` while memoizing pure lookups.
     cache: RefCell<HashMap<Ty<'tcx>, Option<String>>>,
 }
 
@@ -261,10 +262,10 @@ impl<'a, 'tcx> GuardFinder<'a, 'tcx> {
             *hit_limit = true;
             return None;
         }
-        if let Some(cached) = self.cache.borrow().get(&ty)
-            && (cached.is_none() || depth == 0)
+        if depth > 0
+            && let Some(None) = self.cache.borrow().get(&ty)
         {
-            return cached.clone();
+            return None;
         }
         let mut sub_limit = false;
         let result = match ty.kind() {

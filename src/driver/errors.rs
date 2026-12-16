@@ -77,15 +77,17 @@ fn resolve_dead_code_spec(tcx: TyCtxt<'_>, hir_id: HirId) -> Option<LintSpec> {
     let mut warnings: Option<LintSpec> = None;
 
     for (lint_name, level) in &tcx.sess.opts.lint_opts {
-        let normalized = lint_name.to_ascii_lowercase().replace('-', "_");
         let spec = LintSpec {
             level: *level,
             source: LintSource::CommandLine,
         };
-        match normalized.as_str() {
-            "dead_code" | "unused" => update_spec(&mut direct, spec),
-            "warnings" => update_spec(&mut warnings, spec),
-            _ => {}
+        if lint_name.eq_ignore_ascii_case("dead_code")
+            || lint_name.eq_ignore_ascii_case("dead-code")
+            || lint_name.eq_ignore_ascii_case("unused")
+        {
+            update_spec(&mut direct, spec);
+        } else if lint_name.eq_ignore_ascii_case("warnings") {
+            update_spec(&mut warnings, spec);
         }
     }
 

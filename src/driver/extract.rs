@@ -40,7 +40,7 @@ pub fn extract(
     let test_target = target.role != Role::Normal;
     let production = target.role == Role::Normal && !is_test_harness;
 
-    let mut scan = CrateScan::new(tcx, &keys, models, ws_root, &paths, target);
+    let mut scan = CrateScan::new(tcx, &keys, models, &paths, target);
     let module_files = std::mem::take(&mut scan.module_files);
     let mut facts = CrateFacts {
         package: target.package.clone(),

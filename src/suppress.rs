@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::diagnostic::{Diagnostic, Lint, Location, Note};
 
@@ -359,58 +358,14 @@ fn read_file_directives(workspace: &Path, file: &str) -> Vec<(Directive, bool)> 
         .collect()
 }
 
-type FileDirectives = (String, Vec<(Directive, bool)>);
-
 fn load_sources(workspace: &Path, paths: &[&str]) -> BTreeMap<String, Vec<(Directive, bool)>> {
-    let workers = crate::worker_count(paths.len());
-    if workers <= 1 {
-        let mut sources = BTreeMap::new();
-        for &file in paths {
-            let found = read_file_directives(workspace, file);
-            if !found.is_empty() {
-                sources.insert(file.to_owned(), found);
-            }
-        }
-        return sources;
-    }
-    let next = AtomicUsize::new(0);
-    let mut buckets: Vec<Vec<FileDirectives>> = (0..workers).map(|_| Vec::new()).collect();
-    std::thread::scope(|scope| {
-        let mut iter = buckets.iter_mut();
-        let first = iter.next();
-        for bucket in iter {
-            let next = &next;
-            scope.spawn(move || load_worker(next, workspace, paths, bucket));
-        }
-        if let Some(bucket) = first {
-            load_worker(&next, workspace, paths, bucket);
-        }
-    });
-    let mut sources = BTreeMap::new();
-    for bucket in buckets {
-        for (file, found) in bucket {
-            sources.insert(file, found);
-        }
-    }
-    sources
-}
-
-fn load_worker(
-    next: &AtomicUsize,
-    workspace: &Path,
-    paths: &[&str],
-    out: &mut Vec<FileDirectives>,
-) {
-    loop {
-        let index = next.fetch_add(1, Ordering::Relaxed);
-        let Some(&file) = paths.get(index) else {
-            break;
-        };
-        let found = read_file_directives(workspace, file);
-        if !found.is_empty() {
-            out.push((file.to_owned(), found));
-        }
-    }
+    let loaded = crate::parallel_map(paths, |&file| read_file_directives(workspace, file));
+    paths
+        .iter()
+        .zip(loaded)
+        .filter(|(_, found)| !found.is_empty())
+        .map(|(&file, found)| (file.to_owned(), found))
+        .collect()
 }
 
 #[cfg(test)]

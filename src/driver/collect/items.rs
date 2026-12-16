@@ -764,10 +764,8 @@ fn point(tcx: TyCtxt<'_>, at: rustc_span::BytePos) -> WirePoint {
 fn cfg_features(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Vec<String> {
     let mut features = BTreeSet::new();
     for local in std::iter::successors(Some(local_did), |&local| tcx.opt_local_parent(local)) {
-        features.extend(scan::hir_cfg_features(
-            tcx,
-            tcx.local_def_id_to_hir_id(local),
-        ));
+        let (_, found) = scan::hir_cfg_gate(tcx, tcx.local_def_id_to_hir_id(local));
+        features.extend(found);
     }
     features.into_iter().collect()
 }

@@ -259,38 +259,37 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
                 from_vec = true;
             } else {
                 self.effects.computes = true;
+                return;
             }
         }
 
-        if !self.effects.computes && !self.effects.disqualified {
-            match expr.kind {
-                ExprKind::Binary(..)
-                | ExprKind::AssignOp(..)
-                | ExprKind::If(..)
-                | ExprKind::Loop(..)
-                | ExprKind::Match(..) => {
-                    self.effects.computes = true;
-                }
-                ExprKind::Unary(op, _) if op != UnOp::Deref => {
-                    self.effects.computes = true;
-                }
-                ExprKind::Call(callee, _) if !from_vec => {
-                    let parameter = self.func.is_param(callee);
-                    let name = last_name(callee);
-                    self.effects.computes |= !parameter && !PASSES.contains(&name);
-                    if parameter {
-                        self.effects.lending = Lending::Parameter;
-                    }
-                }
-                ExprKind::MethodCall(segment, receiver, args, _) if !from_vec => {
-                    self.func
-                        .method(segment.ident.as_str(), receiver, args, self.effects);
-                }
-                ExprKind::Field(..) => {
-                    self.func.field(expr, self.effects);
-                }
-                _ => {}
+        match expr.kind {
+            ExprKind::Binary(..)
+            | ExprKind::AssignOp(..)
+            | ExprKind::If(..)
+            | ExprKind::Loop(..)
+            | ExprKind::Match(..) => {
+                self.effects.computes = true;
             }
+            ExprKind::Unary(op, _) if op != UnOp::Deref => {
+                self.effects.computes = true;
+            }
+            ExprKind::Call(callee, _) if !from_vec => {
+                let parameter = self.func.is_param(callee);
+                let name = last_name(callee);
+                self.effects.computes |= !parameter && !PASSES.contains(&name);
+                if parameter {
+                    self.effects.lending = Lending::Parameter;
+                }
+            }
+            ExprKind::MethodCall(segment, receiver, args, _) if !from_vec => {
+                self.func
+                    .method(segment.ident.as_str(), receiver, args, self.effects);
+            }
+            ExprKind::Field(..) => {
+                self.func.field(expr, self.effects);
+            }
+            _ => {}
         }
 
         if !self.effects.computes && !self.effects.disqualified {

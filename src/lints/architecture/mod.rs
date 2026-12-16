@@ -14,91 +14,60 @@ mod visibility;
 
 use std::collections::BTreeSet;
 
-use crate::facts::Program;
-use crate::graph::Graph;
-use crate::lints::{Diagnostic, Lint};
-use crate::settings::RuleOptions;
+use crate::lints::{Lint, Task};
 
-#[derive(Clone, Copy)]
-pub enum Pass {
-    ImplsAway,
-    Cycles,
-    Visibility,
-    Deps,
-    Reexports,
-    Tangles,
-    Leaks,
-    Passthrough,
-    Generics,
-    Calls,
-    Layout,
-    Accessors,
-}
-
-pub fn passes(selected: &BTreeSet<Lint>) -> Vec<Pass> {
-    let mut out = Vec::new();
+pub(super) fn push_tasks(tasks: &mut Vec<Task>, selected: &BTreeSet<Lint>) {
     let has = |lint| selected.contains(&lint);
     if has(Lint::ImplAwayFromType) {
-        out.push(Pass::ImplsAway);
+        tasks.push(|ctx| {
+            ctx.graph.map_or_else(Vec::new, |graph| {
+                placement::impls_away(ctx.program, graph, ctx.generated)
+            })
+        });
     }
     if has(Lint::ModuleCycle) {
-        out.push(Pass::Cycles);
+        tasks.push(|ctx| cycles::check(ctx.program));
     }
     if has(Lint::PubWithoutWorkspaceUser) {
-        out.push(Pass::Visibility);
+        tasks.push(|ctx| visibility::check(ctx.program));
     }
     if has(Lint::DependencyForOneItem) {
-        out.push(Pass::Deps);
+        tasks.push(|ctx| deps::check(ctx.program));
     }
     if has(Lint::ShimReexport) {
-        out.push(Pass::Reexports);
+        tasks.push(|ctx| reexports::check(ctx.program, &ctx.options.shim_reexport));
     }
     if has(Lint::Tangle) {
-        out.push(Pass::Tangles);
+        tasks.push(|ctx| {
+            ctx.graph
+                .map_or_else(Vec::new, |graph| tangles::check(ctx.program, graph))
+        });
     }
     if has(Lint::FieldLeak) {
-        out.push(Pass::Leaks);
+        tasks.push(|ctx| {
+            ctx.graph
+                .map_or_else(Vec::new, |graph| leaks::check(ctx.program, graph))
+        });
     }
     if has(Lint::PassThroughLayer) || has(Lint::ForwardingWrapper) {
-        out.push(Pass::Passthrough);
+        tasks.push(|ctx| passthrough::check(ctx.program, ctx.selected));
     }
     if has(Lint::SingleInstantiationGeneric) {
-        out.push(Pass::Generics);
+        tasks.push(|ctx| generics::check(ctx.program));
     }
-    if has(Lint::BoolLiteralArgument) || has(Lint::TupleReturnIndexed) {
-        out.push(Pass::Calls);
+    if has(Lint::BoolLiteralArgument) {
+        tasks.push(|ctx| calls::bool_literal_arguments(ctx.program));
     }
-    if has(Lint::WideDirectory) || has(Lint::LongFile) {
-        out.push(Pass::Layout);
+    if has(Lint::TupleReturnIndexed) {
+        tasks.push(|ctx| calls::tuple_returns_indexed(ctx.program));
+    }
+    if has(Lint::LongFile) {
+        tasks.push(|ctx| layout::long_files(ctx.program));
+    }
+    if has(Lint::WideDirectory) {
+        tasks.push(|ctx| layout::wide_directories(ctx.program));
     }
     if has(Lint::AccessorBesidePubField) {
-        out.push(Pass::Accessors);
-    }
-    out
-}
-
-pub fn run(
-    pass: Pass,
-    program: &Program,
-    graph: Option<&Graph>,
-    selected: &BTreeSet<Lint>,
-    options: &RuleOptions,
-    generated: &dyn Fn(&str) -> bool,
-) -> Vec<Diagnostic> {
-    match pass {
-        Pass::ImplsAway => graph.map_or_else(Vec::new, |graph| {
-            placement::impls_away(program, graph, generated)
-        }),
-        Pass::Cycles => cycles::check(program),
-        Pass::Visibility => visibility::check(program),
-        Pass::Deps => deps::check(program),
-        Pass::Reexports => reexports::check(program, &options.shim_reexport),
-        Pass::Tangles => graph.map_or_else(Vec::new, |graph| tangles::check(program, graph)),
-        Pass::Leaks => graph.map_or_else(Vec::new, |graph| leaks::check(program, graph)),
-        Pass::Passthrough => passthrough::check(program, selected),
-        Pass::Generics => generics::check(program),
-        Pass::Calls => calls::check(program, selected),
-        Pass::Layout => layout::check(program, selected),
-        Pass::Accessors => placement::accessors_beside_pub_fields(program),
+        tasks.push(|ctx| placement::accessors_beside_pub_fields(ctx.program));
     }
 }

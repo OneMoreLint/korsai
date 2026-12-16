@@ -1,32 +1,25 @@
 //! `log-and-swallow` and `error-source-erasure`: one finding per site.
 
-use std::collections::BTreeSet;
-
 use super::report::{legit, subject};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{FileId, LogSwallow, Program, SourceErasure};
 
-pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
-    if selected.contains(&Lint::LogAndSwallow) {
-        diagnostics.extend(
-            program
-                .log_swallows
-                .iter()
-                .filter(|site| production(program, site.file))
-                .filter_map(|site| report_swallow(program, site)),
-        );
-    }
-    if selected.contains(&Lint::ErrorSourceErasure) {
-        diagnostics.extend(
-            program
-                .source_erasures
-                .iter()
-                .filter(|site| production(program, site.file))
-                .filter_map(|site| report_erasure(program, site)),
-        );
-    }
-    diagnostics
+pub fn log_swallows(program: &Program) -> Vec<Diagnostic> {
+    program
+        .log_swallows
+        .iter()
+        .filter(|site| production(program, site.file))
+        .filter_map(|site| report_swallow(program, site))
+        .collect()
+}
+
+pub fn source_erasures(program: &Program) -> Vec<Diagnostic> {
+    program
+        .source_erasures
+        .iter()
+        .filter(|site| production(program, site.file))
+        .filter_map(|site| report_erasure(program, site))
+        .collect()
 }
 
 fn production(program: &Program, file: FileId) -> bool {

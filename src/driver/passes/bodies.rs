@@ -149,28 +149,17 @@ impl Frame {
         }
     }
 
-    fn finish(self) -> (u64, u64) {
+    fn finish(mut self) -> (u64, u64) {
         let mut exact = self.exact;
         for &(child, _) in &self.children {
             exact = exact.bytes(&child.to_le_bytes());
         }
-        let near = if self.commutative && self.children.len() > 1 {
-            if let [(_, a), (_, b)] = self.children.as_slice() {
-                let (lo, hi) = if a <= b { (*a, *b) } else { (*b, *a) };
-                self.near.bytes(&lo.to_le_bytes()).bytes(&hi.to_le_bytes())
-            } else {
-                let mut near_children: Vec<u64> =
-                    self.children.into_iter().map(|(_, near)| near).collect();
-                near_children.sort_unstable();
-                near_children
-                    .iter()
-                    .fold(self.near, |hash, child| hash.bytes(&child.to_le_bytes()))
-            }
-        } else {
-            self.children.iter().fold(self.near, |hash, &(_, child)| {
-                hash.bytes(&child.to_le_bytes())
-            })
-        };
+        if self.commutative && self.children.len() > 1 {
+            self.children.sort_unstable_by_key(|&(_, near)| near);
+        }
+        let near = self.children.iter().fold(self.near, |hash, &(_, child)| {
+            hash.bytes(&child.to_le_bytes())
+        });
         (exact.finish(), near.finish())
     }
 }

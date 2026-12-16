@@ -119,8 +119,43 @@ pub fn setup(configuration: &Configuration) -> Result<(), Error> {
     facts::setup(configuration.target.as_deref())
 }
 
-/// Number of worker threads to use for `tasks` independent work items.
-pub(crate) fn worker_count(tasks: usize) -> usize {
+/// Runs `work` over `items` in parallel across up to `available_parallelism()` threads
+/// (reusing the caller thread as worker 0) and returns results in exact input order.
+pub(crate) fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = worker_count(items.len());
+    if workers <= 1 {
+        return items.iter().map(&work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut buckets: Vec<Vec<(usize, R)>> = (0..workers).map(|_| Vec::new()).collect();
+    let run_worker = |bucket: &mut Vec<(usize, R)>| loop {
+        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(item) = items.get(index) else {
+            break;
+        };
+        bucket.push((index, work(item)));
+    };
+    std::thread::scope(|scope| {
+        let mut iter = buckets.iter_mut();
+        let first = iter.next();
+        for bucket in iter {
+            let run_worker = &run_worker;
+            scope.spawn(move || run_worker(bucket));
+        }
+        if let Some(bucket) = first {
+            run_worker(bucket);
+        }
+    });
+    let mut ordered: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+    for (index, value) in buckets.into_iter().flatten() {
+        if let Some(slot) = ordered.get_mut(index) {
+            *slot = Some(value);
+        }
+    }
+    ordered.into_iter().flatten().collect()
+}
+
+fn worker_count(tasks: usize) -> usize {
     if tasks <= 1 {
         return tasks;
     }

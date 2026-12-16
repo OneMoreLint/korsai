@@ -441,11 +441,7 @@ impl<'a> Sources<'a> {
         if let Some(end) = at.end {
             return end;
         }
-        let width = self.line(at).map_or(1, |line| token_width(line, at.column));
-        (
-            at.line,
-            at.column.saturating_add(u32::try_from(width).unwrap_or(1)),
-        )
+        end_for_line(at, self.line(at))
     }
 
     fn location<'l>(&mut self, at: &'l Location) -> JsonLocation<'l> {
@@ -463,15 +459,7 @@ impl<'a> Sources<'a> {
     /// to the end of this one.
     fn snippet(&mut self, at: &Location) -> Option<Snippet> {
         let line = self.line(at)?;
-        let (end_line, end_column) = if let Some(end) = at.end {
-            end
-        } else {
-            let width = token_width(line, at.column);
-            (
-                at.line,
-                at.column.saturating_add(u32::try_from(width).unwrap_or(1)),
-            )
-        };
+        let (end_line, end_column) = end_for_line(at, Some(line));
         let end_column = if end_line == at.line {
             end_column
         } else {
@@ -480,6 +468,17 @@ impl<'a> Sources<'a> {
         };
         extract_snippet(line, at.column, end_column)
     }
+}
+
+fn end_for_line(at: &Location, line: Option<&str>) -> (u32, u32) {
+    if let Some(end) = at.end {
+        return end;
+    }
+    let width = line.map_or(1, |line| token_width(line, at.column));
+    (
+        at.line,
+        at.column.saturating_add(u32::try_from(width).unwrap_or(1)),
+    )
 }
 
 /// How many characters the token starting at 1-based `column` spans: a whole comment, an

@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
 
@@ -550,42 +548,7 @@ impl Facts {
 
 fn read_facts(units: Vec<Unit>, facts_dir: &Path) -> Facts {
     let files = units.iter().map(|unit| unit.facts_file.clone()).collect();
-    let workers = std::thread::available_parallelism()
-        .map_or(1, NonZeroUsize::get)
-        .min(units.len());
-    let loaded: Vec<Option<CrateFacts>> = if workers <= 1 {
-        units
-            .iter()
-            .map(|unit| read_unit_facts(unit, facts_dir))
-            .collect()
-    } else {
-        let next = AtomicUsize::new(0);
-        let mut buckets: Vec<Vec<(usize, Option<CrateFacts>)>> =
-            std::iter::repeat_with(Vec::new).take(workers).collect();
-        std::thread::scope(|scope| {
-            let units_ref = &units;
-            let next_ref = &next;
-            for bucket in &mut buckets {
-                scope.spawn(move || {
-                    loop {
-                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        let Some(unit) = units_ref.get(idx) else {
-                            break;
-                        };
-                        bucket.push((idx, read_unit_facts(unit, facts_dir)));
-                    }
-                });
-            }
-        });
-        let mut ordered: Vec<Option<CrateFacts>> =
-            std::iter::repeat_with(|| None).take(units.len()).collect();
-        for (idx, maybe_facts) in buckets.into_iter().flatten() {
-            if let Some(slot) = ordered.get_mut(idx) {
-                *slot = maybe_facts;
-            }
-        }
-        ordered
-    };
+    let loaded = crate::parallel_map(&units, |unit| read_unit_facts(unit, facts_dir));
     let mut crates = Vec::new();
     let mut stale = Vec::new();
     for (unit, maybe_facts) in units.into_iter().zip(loaded) {

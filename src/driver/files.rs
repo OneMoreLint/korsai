@@ -55,10 +55,18 @@ impl FilePathCache {
         })
     }
 
-    /// The real file `span` starts in, if it has one.
-    pub fn span_file_path(&self, source_map: &SourceMap, span: Span) -> Option<PathBuf> {
+    pub fn relative(&self, path: &Path) -> Option<String> {
+        relative_path(&self.ws_root, path)
+    }
+
+    /// The real file `span` starts in (canonical path and workspace-relative path), if it has one.
+    pub fn span_file_paths(
+        &self,
+        source_map: &SourceMap,
+        span: Span,
+    ) -> (Option<PathBuf>, Option<String>) {
         let file = source_map.lookup_source_file(span.lo());
-        self.abs_path(&file)
+        self.with_cached(&file, |entry| (entry.abs.clone(), entry.rel.clone()))
     }
 
     /// File (relative to `ws_root`, `None` outside it), line and 1-based column of `span`, at the

@@ -15,7 +15,6 @@ mod traits;
 mod unwired;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use crate::diagnostic::{Diagnostic, Lint, Location};
 use crate::facts::Program;
@@ -23,25 +22,7 @@ use crate::graph::Graph;
 use crate::settings::RuleOptions;
 pub use report::counted;
 
-#[derive(Clone, Copy)]
-enum Pass {
-    Architecture(architecture::Pass),
-    Clocks,
-    Errors,
-    Blocking,
-    Traits,
-    Unwired,
-    CrateAllow,
-    Swallow,
-    DetachedTasks,
-    HeldAcrossAwait,
-    Stubs,
-    ConfigFields,
-    SynonymFunction,
-    DuplicateBody,
-    TestApi,
-    Panics,
-}
+type Task = fn(&Context<'_>) -> Vec<Diagnostic>;
 
 struct Context<'a> {
     program: &'a Program,
@@ -58,8 +39,8 @@ pub fn check(
     options: &RuleOptions,
     generated: &(dyn Fn(&str) -> bool + Sync),
 ) -> Vec<Diagnostic> {
-    let passes = collect_passes(selected);
-    if passes.is_empty() {
+    let tasks = collect_tasks(selected);
+    if tasks.is_empty() {
         return Vec::new();
     }
     let need_graph = [Lint::Tangle, Lint::FieldLeak, Lint::ImplAwayFromType]
@@ -93,149 +74,80 @@ pub fn check(
         options,
         generated,
     };
-    let mut diagnostics = run_passes(&passes, &context);
+    let mut diagnostics: Vec<Diagnostic> = crate::parallel_map(&tasks, |task| task(&context))
+        .into_iter()
+        .flatten()
+        .collect();
     diagnostics.sort_by(|a, b| {
         (&a.lint, &a.key, &a.location, &a.message).cmp(&(&b.lint, &b.key, &b.location, &b.message))
     });
     diagnostics
 }
 
-fn collect_passes(selected: &BTreeSet<Lint>) -> Vec<Pass> {
-    let mut passes = Vec::new();
+fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
+    let mut tasks: Vec<Task> = Vec::new();
     let has = |lint| selected.contains(&lint);
     if has(Lint::PanicReachableFromPub) {
-        passes.push(Pass::Panics);
+        tasks.push(|ctx| panics::check(ctx.program, ctx.generated));
     }
     if has(Lint::SingleImplTrait) {
-        passes.push(Pass::Traits);
+        tasks.push(|ctx| traits::check(ctx.program, ctx.options.single_impl_trait));
     }
     if has(Lint::TimeInTest) {
-        passes.push(Pass::Clocks);
+        tasks.push(|ctx| clocks::check(ctx.program));
     }
     if has(Lint::UnwiredCode) {
-        passes.push(Pass::Unwired);
-        passes.push(Pass::CrateAllow);
+        tasks.push(|ctx| {
+            ctx.liveness
+                .map_or_else(Vec::new, |live| unwired::check(ctx.program, live))
+        });
+        tasks.push(|ctx| {
+            ctx.liveness
+                .map_or_else(Vec::new, |live| crate_allow::check(ctx.program, live))
+        });
     }
     if has(Lint::BlockingInAsync) {
-        passes.push(Pass::Blocking);
+        tasks.push(|ctx| blocking::check(ctx.program));
     }
-    passes.extend(
-        architecture::passes(selected)
-            .into_iter()
-            .map(Pass::Architecture),
-    );
+    architecture::push_tasks(&mut tasks, selected);
     if has(Lint::SynonymFunction) {
-        passes.push(Pass::SynonymFunction);
+        tasks.push(|ctx| duplicates::check(ctx.program));
     }
     if has(Lint::DuplicateBody) {
-        passes.push(Pass::DuplicateBody);
+        tasks.push(|ctx| duplicates::bodies(ctx.program));
     }
     if has(Lint::TestOnlyApi) {
-        passes.push(Pass::TestApi);
+        tasks.push(|ctx| test_api::check(ctx.program));
     }
-    if has(Lint::SilentError) || has(Lint::StringlyError) || has(Lint::StringlyMatchedError) {
-        passes.push(Pass::Errors);
+    if has(Lint::SilentError) {
+        tasks.push(|ctx| errors::silent_errors(ctx.program));
     }
-    if has(Lint::LogAndSwallow) || has(Lint::ErrorSourceErasure) {
-        passes.push(Pass::Swallow);
+    if has(Lint::StringlyError) {
+        tasks.push(|ctx| errors::stringly_errors(ctx.program));
+    }
+    if has(Lint::StringlyMatchedError) {
+        tasks.push(|ctx| errors::matched_texts(ctx.program));
+    }
+    if has(Lint::LogAndSwallow) {
+        tasks.push(|ctx| swallow::log_swallows(ctx.program));
+    }
+    if has(Lint::ErrorSourceErasure) {
+        tasks.push(|ctx| swallow::source_erasures(ctx.program));
     }
     if has(Lint::DetachedFallibleTask) {
-        passes.push(Pass::DetachedTasks);
+        tasks.push(|ctx| tasks::check(ctx.program));
     }
     if has(Lint::HeldAcrossAwait) {
-        passes.push(Pass::HeldAcrossAwait);
+        tasks.push(|ctx| tasks::held_across_await(ctx.program));
     }
     if has(Lint::FakeImplementation) {
-        passes.push(Pass::Stubs);
+        tasks.push(|ctx| {
+            ctx.liveness
+                .map_or_else(Vec::new, |live| stubs::check(ctx.program, live))
+        });
     }
     if has(Lint::InertConfigField) {
-        passes.push(Pass::ConfigFields);
+        tasks.push(|ctx| config_fields::check(ctx.program));
     }
-    passes
-}
-
-fn run_passes(passes: &[Pass], context: &Context<'_>) -> Vec<Diagnostic> {
-    let workers = crate::worker_count(passes.len());
-    if workers <= 1 {
-        let mut diagnostics = Vec::new();
-        for &pass in passes {
-            diagnostics.extend(run_pass(pass, context));
-        }
-        return diagnostics;
-    }
-    let next = AtomicUsize::new(0);
-    let mut buckets: Vec<Vec<(usize, Vec<Diagnostic>)>> = vec![Vec::new(); workers];
-    std::thread::scope(|scope| {
-        let mut iter = buckets.iter_mut();
-        let first = iter.next();
-        for bucket in iter {
-            let next = &next;
-            scope.spawn(move || run_worker(next, passes, context, bucket));
-        }
-        if let Some(bucket) = first {
-            run_worker(&next, passes, context, bucket);
-        }
-    });
-    let mut per_pass: Vec<Vec<Diagnostic>> = vec![Vec::new(); passes.len()];
-    for bucket in buckets {
-        for (index, found) in bucket {
-            if let Some(slot) = per_pass.get_mut(index) {
-                *slot = found;
-            }
-        }
-    }
-    per_pass.into_iter().flatten().collect()
-}
-
-fn run_worker(
-    next: &AtomicUsize,
-    passes: &[Pass],
-    context: &Context<'_>,
-    out: &mut Vec<(usize, Vec<Diagnostic>)>,
-) {
-    loop {
-        let index = next.fetch_add(1, Ordering::Relaxed);
-        let Some(&pass) = passes.get(index) else {
-            break;
-        };
-        let found = run_pass(pass, context);
-        if !found.is_empty() {
-            out.push((index, found));
-        }
-    }
-}
-
-fn run_pass(pass: Pass, context: &Context<'_>) -> Vec<Diagnostic> {
-    let program = context.program;
-    match pass {
-        Pass::Architecture(arch) => architecture::run(
-            arch,
-            program,
-            context.graph,
-            context.selected,
-            context.options,
-            context.generated,
-        ),
-        Pass::Clocks => clocks::check(program),
-        Pass::Errors => errors::check(program, context.selected),
-        Pass::Blocking => blocking::check(program),
-        Pass::Traits => traits::check(program, context.options.single_impl_trait),
-        Pass::Unwired => context
-            .liveness
-            .map_or_else(Vec::new, |liveness| unwired::check(program, liveness)),
-        Pass::CrateAllow => context
-            .liveness
-            .map_or_else(Vec::new, |liveness| crate_allow::check(program, liveness)),
-        Pass::Swallow => swallow::check(program, context.selected),
-        Pass::DetachedTasks => tasks::check(program),
-        Pass::HeldAcrossAwait => tasks::held_across_await(program),
-        Pass::Stubs => context
-            .liveness
-            .map_or_else(Vec::new, |liveness| stubs::check(program, liveness)),
-        Pass::ConfigFields => config_fields::check(program),
-        Pass::SynonymFunction => duplicates::check(program),
-        Pass::DuplicateBody => duplicates::bodies(program),
-        Pass::TestApi => test_api::check(program),
-        Pass::Panics => panics::check(program, context.generated),
-    }
+    tasks
 }
