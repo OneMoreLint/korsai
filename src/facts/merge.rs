@@ -4,8 +4,8 @@ use super::load::Dependencies;
 use super::program::{
     BlockingCall, BodyHash, BoolArg, BoundKind, BoundSite, Callee, ClockContext, ClockUse,
     ConfigField, DetachedTask, ErrorTextMatch, FieldReads, File, FileId, Forwarder, Gate,
-    GenericParam, ImportPath, Instantiation, Item, ItemId, ItemKind, LogSwallow, PanicSite,
-    ParamDecl, Program, Reexport, Reference, SourceErasure, StubFn, SwallowedError, TestInstance,
+    GenericParam, HeldAcrossAwait, ImportPath, Instantiation, Item, ItemId, ItemKind, LogSwallow,
+    PanicSite, ParamDecl, Program, Reexport, Reference, SourceErasure, StubFn, SwallowedError,
     TraitImpl, TraitInfo, TupleIndex, TyArg, Wrapper,
 };
 use super::tree::{NodeId, NodeKind, Tree};
@@ -98,10 +98,6 @@ fn target_segment(krate: &CrateFacts) -> Option<&str> {
         Some([segment]) if segment.contains(':') => Some(segment),
         _ => None,
     }
-}
-
-fn is_production_unit(krate: &CrateFacts) -> bool {
-    krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness
 }
 
 /// Folds non-library targets into their package's plain namespace where that is safe.
@@ -355,6 +351,9 @@ fn unsegment_sites(krate: &mut CrateFacts, package: &str, segment: &str) {
     for raw in &mut krate.detached_tasks {
         site(&mut raw.module, &mut raw.holder);
     }
+    for raw in &mut krate.held_across_await {
+        site(&mut raw.module, &mut raw.holder);
+    }
     for raw in &mut krate.bool_args {
         site(&mut raw.module, &mut raw.holder);
         key(&mut raw.callee);
@@ -413,7 +412,7 @@ fn merge_modules_and_files(
     let mut inline_mods: HashMap<NodeId, (String, usize)> = HashMap::new();
 
     for krate in crates {
-        let non_prod_unit = !is_production_unit(krate);
+        let non_prod_unit = !krate.is_production_unit();
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
@@ -685,7 +684,7 @@ fn merge_references_and_clocks<'a>(
 
     let targets_with_prod: HashSet<(&str, &str)> = crates
         .iter()
-        .filter(|k| is_production_unit(k))
+        .filter(|k| k.is_production_unit())
         .map(|k| (k.package.as_str(), k.target_src.as_str()))
         .collect();
 
@@ -974,7 +973,7 @@ fn merge_panics(
     let mut seen_sites: HashSet<(FileId, u32, u32, Option<ItemId>)> = HashSet::new();
     let mut dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
     for krate in crates {
-        if !is_production_unit(krate) {
+        if !krate.is_production_unit() {
             continue;
         }
         let package = program
@@ -1040,7 +1039,7 @@ fn merge_errors_and_blocking(
     let mut seen_text_matches: HashSet<(FileId, u32, u32, ItemId)> = HashSet::new();
 
     for krate in crates {
-        if !is_production_unit(krate) {
+        if !krate.is_production_unit() {
             continue;
         }
         let package = program
@@ -1145,7 +1144,7 @@ fn merge_traits(
     let mut seen_test_impls: HashSet<CanonicalKey> = HashSet::new();
 
     for krate in crates {
-        let production = is_production_unit(krate);
+        let production = krate.is_production_unit();
         if production {
             for key in &krate.derive_used {
                 if let Some(&id) = key_to_id.get(key) {
@@ -1529,9 +1528,10 @@ fn merge_tasks_and_stubs(
     program: &mut Program,
 ) {
     let mut seen_tasks: HashSet<(FileId, u32, u32)> = HashSet::new();
+    let mut seen_held: HashSet<(FileId, u32, u32, String)> = HashSet::new();
     let mut seen_stubs: HashSet<ItemId> = HashSet::new();
     for krate in crates {
-        if !is_production_unit(krate) || krate.target_kind == TargetKind::Example {
+        if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
             continue;
         }
         let package = program
@@ -1562,6 +1562,31 @@ fn merge_tasks_and_stubs(
                     dropped: raw.dropped.clone(),
                     runs: raw.runs.clone(),
                     option_failure: raw.option_failure,
+                });
+            }
+        }
+        for raw in &krate.held_across_await {
+            let site = production_site(
+                program,
+                package,
+                file_ids,
+                key_to_id,
+                &raw.file,
+                &raw.module,
+                raw.holder.as_ref(),
+            );
+            let Some((file, holder)) = site else {
+                continue;
+            };
+            if seen_held.insert((file, raw.line, raw.column, raw.guard_type.clone())) {
+                program.held_across_await.push(HeldAcrossAwait {
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                    end: raw.end,
+                    holder,
+                    guard_type: raw.guard_type.clone(),
+                    await_sites: raw.await_sites.clone(),
                 });
             }
         }
@@ -1604,7 +1629,7 @@ fn merge_config_and_layers(
     let mut fields: BTreeMap<CanonicalKey, ConfigField> = BTreeMap::new();
     let mut layer_fns: BTreeMap<CanonicalKey, RawLayerFn> = BTreeMap::new();
     for krate in crates {
-        let production = is_production_unit(krate);
+        let production = krate.is_production_unit();
         for raw in &krate.config_fields {
             fields
                 .entry(raw.field.clone())
@@ -1676,7 +1701,7 @@ fn merge_bodies(
     program: &mut Program,
 ) {
     let mut seen: HashSet<ItemId> = HashSet::new();
-    for krate in crates.iter().filter(|krate| is_production_unit(krate)) {
+    for krate in crates.iter().filter(|krate| krate.is_production_unit()) {
         for raw in &krate.body_hashes {
             let Some(&item) = key_to_id.get(&raw.item) else {
                 continue;
@@ -1705,7 +1730,7 @@ fn merge_declarations(
     let mut seen_reexports: HashSet<(Option<FileId>, u32, u32)> = HashSet::new();
     let mut seen_imports: HashSet<(Option<FileId>, u32, u32)> = HashSet::new();
     for krate in crates {
-        let production = is_production_unit(krate);
+        let production = krate.is_production_unit();
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
@@ -1783,7 +1808,7 @@ fn merge_instantiations(
     let param = |raw: &WireParam| generic_param(key_to_id, raw);
     let mut seen: HashSet<(GenericParam, TyArg, Option<ItemId>)> = HashSet::new();
     let mut seen_bounds: HashSet<(ItemId, BoundKind, Option<ItemId>)> = HashSet::new();
-    for krate in crates.iter().filter(|krate| is_production_unit(krate)) {
+    for krate in crates.iter().filter(|krate| krate.is_production_unit()) {
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
@@ -1841,7 +1866,7 @@ fn merge_instantiations(
             &mut seen_bounds,
         );
     }
-    merge_test_instances(crates, key_to_id, program);
+    super::instances::merge_test_instances(crates, key_to_id, program);
     program.bound_sites.sort_by(|a, b| {
         (a.trait_item, a.file, a.line, a.column, &a.kind).cmp(&(
             b.trait_item,
@@ -1856,108 +1881,6 @@ fn merge_instantiations(
             .cmp(&(b.param, b.file, b.line, b.column, &b.arg))
     });
     program.instance_sets = super::instances::instance_sets(program);
-}
-
-/// The concrete types test code gives type parameters, directly or through other generic
-/// items that forward their parameters, for both the test-use exemption and finding evidence.
-fn merge_test_instances(
-    crates: &[CrateFacts],
-    key_to_id: &HashMap<CanonicalKey, ItemId>,
-    program: &mut Program,
-) {
-    const MAX_TEST_INSTANCES: usize = 32;
-
-    let mut edges: BTreeMap<GenericParam, BTreeSet<GenericParam>> = BTreeMap::new();
-    for instantiation in &program.instantiations {
-        if let TyArg::Param(source) = instantiation.arg
-            && source != instantiation.param
-        {
-            edges.entry(source).or_default().insert(instantiation.param);
-        }
-    }
-
-    for krate in crates {
-        let package = program
-            .tree
-            .child(Tree::root(), NodeKind::Package, &krate.package);
-        let all_test = !is_production_unit(krate) || program.dev_only_packages.contains(&package);
-        for raw in krate
-            .instantiations
-            .iter()
-            .filter(|raw| all_test || raw.test)
-        {
-            let Some(owner) = key_to_id.get(&raw.param.owner).copied() else {
-                continue;
-            };
-            let param = GenericParam {
-                owner,
-                index: raw.param.index,
-            };
-            match &raw.arg {
-                WireTyArg::Type {
-                    text,
-                    hash,
-                    key,
-                    kind,
-                } => {
-                    let place = TestInstance {
-                        text: text.clone(),
-                        key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
-                        kind: *kind,
-                        path: raw.file.clone(),
-                        line: raw.line,
-                    };
-                    let known = program
-                        .test_instances
-                        .entry(param)
-                        .or_default()
-                        .entry(*hash)
-                        .or_insert_with(|| place.clone());
-                    if (&place.path, place.line) < (&known.path, known.line) {
-                        *known = place;
-                    }
-                }
-                WireTyArg::Param(source) => {
-                    if let Some(source) = generic_param(key_to_id, source)
-                        && source != param
-                    {
-                        edges.entry(source).or_default().insert(param);
-                    }
-                }
-                WireTyArg::Opaque => {}
-            }
-        }
-    }
-
-    let mut work: BTreeSet<GenericParam> = program
-        .test_instances
-        .keys()
-        .copied()
-        .filter(|param| edges.contains_key(param))
-        .collect();
-    while let Some(source) = work.pop_first() {
-        let Some(from) = program.test_instances.get(&source).cloned() else {
-            continue;
-        };
-        for &target in edges.get(&source).into_iter().flatten() {
-            let entry = program.test_instances.entry(target).or_default();
-            let mut grew = false;
-            for (&hash, place) in &from {
-                if let Some(known) = entry.get_mut(&hash) {
-                    if (&place.path, place.line) < (&known.path, known.line) {
-                        *known = place.clone();
-                        grew = true;
-                    }
-                } else if entry.len() < MAX_TEST_INSTANCES {
-                    entry.insert(hash, place.clone());
-                    grew = true;
-                }
-            }
-            if grew && edges.contains_key(&target) {
-                work.insert(target);
-            }
-        }
-    }
 }
 
 /// The bound sites of one production unit.

@@ -6,6 +6,13 @@ version = ">=0.1, <0.2"
 log_crates = ["tracing"]
 normal_err = ["tracing::subscriber::set_global_default"]
 
+[crates.held_across_await]
+types = [
+    "tracing::span::Entered",
+    "tracing::span::EnteredSpan",
+    "tracing::dispatcher::DefaultGuard",
+]
+
 [[crates]]
 name = "tracing-core"
 version = ">=0.1, <0.2"
@@ -13,6 +20,9 @@ version = ">=0.1, <0.2"
 [crates.silent_error]
 log_crates = ["tracing_core"]
 normal_err = ["tracing_core::dispatcher::set_global_default"]
+
+[crates.held_across_await]
+types = ["tracing_core::dispatcher::DefaultGuard"]
 
 [[crates]]
 name = "tracing-subscriber"

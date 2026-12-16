@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- New `slop` rule `held-across-await` (`Async safety`): inspects rustc's MIR `CoroutineLayout` to catch non-suspendable guards held alive across `.await` points in production async code (`async fn`, `async {}`, `async || {}`, `if let`/`match` temporary lifetime extension, and owning wrappers). Covers `std::sync::{MutexGuard, MappedMutexGuard, RwLockReadGuard, RwLockWriteGuard, MappedRwLockReadGuard, MappedRwLockWriteGuard}` and `core::cell::{Ref, RefMut}` out of the box, `tracing::span::{Entered, EnteredSpan}`, `tracing::dispatcher::DefaultGuard`, and `lock_api` / `parking_lot` guards via built-in Crate Models (`models/tracing.toml`, `models/parking-lot.toml`), plus custom types via `[workspace.metadata.korsai.models.held_across_await]`. The facts format changed (`WIRE_VERSION` 44).
+
 ## [0.9.2] - 2026-12-16
 
 ### Fixed

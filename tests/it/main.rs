@@ -4770,3 +4770,240 @@ fn shim_reexport_counts_pub_fields_consts_and_traits_and_skips_cfg_siblings() {
         ])
     );
 }
+
+const TRACING_STUB_SRC: &str = r"use core::marker::PhantomData;
+
+pub mod span {
+    use core::marker::PhantomData;
+
+    pub struct Span;
+
+    pub struct Entered<'a>(PhantomData<&'a ()>);
+    impl Drop for Entered<'_> {
+        fn drop(&mut self) {}
+    }
+
+    pub struct EnteredSpan(PhantomData<*const ()>);
+    impl Drop for EnteredSpan {
+        fn drop(&mut self) {}
+    }
+
+    impl Span {
+        pub fn new() -> Self { Self }
+        pub fn enter(&self) -> Entered<'_> { Entered(PhantomData) }
+        pub fn entered(self) -> EnteredSpan { EnteredSpan(PhantomData) }
+        pub fn in_scope<F: FnOnce() -> T, T>(&self, f: F) -> T {
+            let _g = self.enter();
+            f()
+        }
+    }
+}
+
+pub use span::Span;
+";
+
+const LOCK_API_STUB_SRC: &str = r"use core::marker::PhantomData;
+
+pub struct MutexGuard<'a, T>(PhantomData<&'a T>);
+impl<T> Drop for MutexGuard<'_, T> {
+    fn drop(&mut self) {}
+}
+
+pub struct Mutex<T>(T);
+impl<T> Mutex<T> {
+    pub fn new(v: T) -> Self { Self(v) }
+    pub fn lock(&self) -> MutexGuard<'_, T> { MutexGuard(PhantomData) }
+}
+";
+
+const HELD_AWAIT_APP_SRC: &str = r"use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Mutex, RwLock};
+use std::task::{Context, Poll};
+
+struct YieldOnce(bool);
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            Poll::Pending
+        }
+    }
+}
+
+async fn yield_now() {
+    YieldOnce(false).await;
+}
+
+pub struct ThreadGuard;
+impl Drop for ThreadGuard {
+    fn drop(&mut self) {}
+}
+
+struct SpanHolder(tracing::span::EnteredSpan);
+
+// --- Positive cases (MUST report) ---
+
+pub async fn bad_entered_span() {
+    let _g = tracing::Span::new().entered();
+    yield_now().await;
+}
+
+pub async fn bad_enter_ref() {
+    let span = tracing::Span::new();
+    let _g = span.enter();
+    yield_now().await;
+}
+
+pub async fn bad_std_mutex(m: &Mutex<u32>) {
+    let _g = m.lock().unwrap();
+    yield_now().await;
+}
+
+pub fn bad_rwlock_in_async_block(rw: &RwLock<u32>) -> impl Future<Output = ()> + '_ {
+    async move {
+        let _g = rw.write().unwrap();
+        yield_now().await;
+    }
+}
+
+pub async fn bad_if_let_temp_lock(m: &Mutex<Option<u32>>) {
+    if let Some(_v) = m.lock().unwrap().as_ref() {
+        yield_now().await;
+    }
+}
+
+pub async fn bad_refcell_borrow(c: &RefCell<u32>) {
+    let _b = c.borrow_mut();
+    yield_now().await;
+}
+
+pub async fn bad_wrapped_span() {
+    let _h = SpanHolder(tracing::Span::new().entered());
+    yield_now().await;
+}
+
+pub async fn bad_lock_api_mutex(m: &lock_api::Mutex<u32>) {
+    let _g = m.lock();
+    yield_now().await;
+}
+
+pub async fn bad_custom_guard() {
+    let _g = ThreadGuard;
+    yield_now().await;
+}
+
+// --- Negative cases (MUST stay silent) ---
+
+pub async fn ok_scoped_block() {
+    {
+        let _g = tracing::Span::new().entered();
+        let _ = &_g;
+    }
+    yield_now().await;
+}
+
+pub async fn ok_explicit_drop() {
+    let g = tracing::Span::new().entered();
+    drop(g);
+    yield_now().await;
+}
+
+pub async fn ok_discard_immediate() {
+    let _ = tracing::Span::new().entered();
+    yield_now().await;
+}
+
+pub async fn ok_temp_mutex_extracted(m: &Mutex<u32>) -> u32 {
+    let val = *m.lock().unwrap();
+    yield_now().await;
+    val
+}
+
+pub async fn ok_in_scope() {
+    let span = tracing::Span::new();
+    span.in_scope(|| 42);
+    yield_now().await;
+}
+
+pub async fn ok_suppressed() {
+    SUPPRESS_HELD_AWAIT
+    let _g = tracing::Span::new().entered();
+    yield_now().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_async_is_ignored() {
+        let _fut = async {
+            let _g = tracing::Span::new().entered();
+            yield_now().await;
+        };
+    }
+}
+";
+
+#[test]
+fn held_across_await_catches_guards_and_respects_drops_and_models() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"tracing\", \"lock_api\", \"app\"]\nresolver = \"2\"\n\n[workspace.metadata.korsai.models.held_across_await]\ntypes = [\"app::ThreadGuard\"]\n",
+    )
+    .unwrap();
+    for pkg in ["tracing", "lock_api", "app"] {
+        fs::create_dir_all(root.join(pkg).join("src")).unwrap();
+    }
+    fs::write(
+        root.join("tracing/Cargo.toml"),
+        "[package]\nname = \"tracing\"\nversion = \"0.1.40\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("tracing/src/lib.rs"), TRACING_STUB_SRC).unwrap();
+    fs::write(
+        root.join("lock_api/Cargo.toml"),
+        "[package]\nname = \"lock_api\"\nversion = \"0.4.12\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("lock_api/src/lib.rs"), LOCK_API_STUB_SRC).unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ntracing = { path = \"../tracing\" }\nlock_api = { path = \"../lock_api\" }\n",
+    )
+    .unwrap();
+    let app_src = HELD_AWAIT_APP_SRC.replace(
+        "SUPPRESS_HELD_AWAIT",
+        concat!(
+            "// korsai",
+            "-ignore[held-across-await]: single-task executor"
+        ),
+    );
+    fs::write(root.join("app/src/lib.rs"), app_src).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "held-across-await")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::bad_custom_guard:app::ThreadGuard".to_owned(),
+            "app::bad_enter_ref:tracing::span::Entered".to_owned(),
+            "app::bad_entered_span:tracing::span::EnteredSpan".to_owned(),
+            "app::bad_if_let_temp_lock:std::sync::MutexGuard".to_owned(),
+            "app::bad_lock_api_mutex:lock_api::MutexGuard".to_owned(),
+            "app::bad_refcell_borrow:core::cell::RefMut".to_owned(),
+            "app::bad_rwlock_in_async_block:std::sync::RwLockWriteGuard".to_owned(),
+            "app::bad_std_mutex:std::sync::MutexGuard".to_owned(),
+            "app::bad_wrapped_span:tracing::span::EnteredSpan".to_owned(),
+        ])
+    );
+}

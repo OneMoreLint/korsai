@@ -16,9 +16,9 @@ pub use load::Located;
 pub use program::{
     BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind,
     ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, Forwarder, Gate,
-    GenericParam, InstanceArg, Item, ItemId, ItemKind, LogSwallow, PanicKind, PanicSite, ParamDecl,
-    Program, Reexport, ReexportKind, Reference, SourceErasure, StubFn, SwallowedError,
-    TestInstance, TupleIndex, TyArg, Visibility, Wrapper,
+    GenericParam, HeldAcrossAwait, InstanceArg, Item, ItemId, ItemKind, LogSwallow, PanicKind,
+    PanicSite, ParamDecl, Program, Reexport, ReexportKind, Reference, SourceErasure, StubFn,
+    SwallowedError, TestInstance, TupleIndex, TyArg, Visibility, Wrapper,
 };
 pub use tree::{NodeId, NodeKind, Tree};
 

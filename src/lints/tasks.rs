@@ -1,6 +1,6 @@
-use super::report::{legit, subject};
+use super::report::{HELD_IN_MIND, counted, legit, subject};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{DetachedTask, Program};
+use crate::facts::{DetachedTask, HeldAcrossAwait, Program};
 
 /// One finding per spawn site whose fallible output nobody can observe.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -72,4 +72,109 @@ fn report(program: &Program, task: &DetachedTask) -> Option<Diagnostic> {
             ),
         ),
     })
+}
+
+/// One finding per non-suspendable guard held alive across `.await` in production async code.
+pub fn held_across_await(program: &Program) -> Vec<Diagnostic> {
+    program
+        .held_across_await
+        .iter()
+        .filter(|held| {
+            program
+                .file(held.file)
+                .is_some_and(|file| !file.generated && !file.test)
+                && held
+                    .holder
+                    .is_none_or(|holder| program.dev_only_gate(holder).is_none())
+        })
+        .filter_map(|held| report_held(program, held))
+        .collect()
+}
+
+fn report_held(program: &Program, held: &HeldAcrossAwait) -> Option<Diagnostic> {
+    let path = &program.file(held.file)?.path;
+    let subject = subject(program, held.file, held.holder)?;
+    let (why, fix, legit_why) = guard_copy(&held.guard_type, &subject);
+    let mut evidence = Vec::new();
+    evidence.push(why);
+    for site in held.await_sites.iter().take(HELD_IN_MIND) {
+        evidence.push(format!(
+            "{}:{}:{}: held across `.await`",
+            site.file, site.line, site.column
+        ));
+    }
+    if held.await_sites.len() > HELD_IN_MIND {
+        evidence.push(format!(
+            "and {}",
+            counted(held.await_sites.len() - HELD_IN_MIND, "more `.await` site")
+        ));
+    }
+
+    Some(Diagnostic {
+        edits: Vec::new(),
+        lint: Lint::HeldAcrossAwait,
+        key: format!("{subject}:{}", held.guard_type),
+        message: format!(
+            "`{}` is held across `.await` in `{subject}`",
+            held.guard_type
+        ),
+        location: Some(Location {
+            file: path.clone(),
+            line: held.line,
+            column: held.column,
+            end: Some(held.end),
+        }),
+        evidence,
+        fix,
+        legit_if: legit(Lint::HeldAcrossAwait, legit_why),
+    })
+}
+
+fn guard_copy(guard_type: &str, subject: &str) -> (String, String, &'static str) {
+    if guard_type.contains("::span::Entered") {
+        (
+            format!(
+                "`{guard_type}` stores the active span in thread-local state; yielding at `.await` leaves it entered while other tasks run on the same thread"
+            ),
+            format!(
+                "in `{subject}`, attach the span to the future with `tracing::Instrument::instrument` (`fut.instrument(span).await`) or `#[tracing::instrument]`, or drop `{guard_type}` before `.await`"
+            ),
+            "this future drives a dedicated single-task executor with no concurrent tasks sharing thread-local tracing state",
+        )
+    } else if matches!(guard_type, "core::cell::Ref" | "core::cell::RefMut") {
+        (
+            format!(
+                "`{guard_type}` keeps a `RefCell` borrow active across `.await`, so another task polling on the same thread can panic with `BorrowError` / `BorrowMutError`"
+            ),
+            format!(
+                "in `{subject}`, drop `{guard_type}` before `.await` (limit the `RefCell` borrow to a sync block `{{ ... }}`)"
+            ),
+            "no other task on the same thread can borrow this `RefCell` while the future is suspended",
+        )
+    } else if guard_type.ends_with("MutexGuard")
+        || guard_type.ends_with("RwLockReadGuard")
+        || guard_type.ends_with("RwLockWriteGuard")
+        || guard_type.ends_with("RwLockUpgradableReadGuard")
+        || guard_type.ends_with("ReentrantMutexGuard")
+    {
+        (
+            format!(
+                "`{guard_type}` holds a synchronous OS lock across `.await`, which can block or deadlock other tasks sharing the executor thread"
+            ),
+            format!(
+                "in `{subject}`, drop `{guard_type}` before `.await` (scope the lock in `{{ ... }}` and clone or extract what you need), or switch to an async lock (`tokio::sync::Mutex` / `RwLock`) if it must stay locked across `.await`"
+            ),
+            "nothing else can contend on this lock while the future is suspended, and the awaited work cannot block on it",
+        )
+    } else {
+        (
+            format!(
+                "`{guard_type}` is marked as non-suspendable and stays alive across `.await` until dropped"
+            ),
+            format!(
+                "in `{subject}`, drop `{guard_type}` before `.await` (limit it to a sync block `{{ ... }}`) so it is not held while the task is suspended"
+            ),
+            "holding this guard across `.await` is safe in this executor because no concurrent task shares its thread-local or exclusive resource",
+        )
+    }
 }
