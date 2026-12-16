@@ -312,7 +312,7 @@ warning[panic-reachable-from-pub]: `app::digits` can panic (`Result::unwrap`) an
    |     ^^^^^^^^^^^^^^^^^^^^^
    = evidence: call path: app::parse -> app::digits
    = evidence: `Result::unwrap` panics on `None` or `Err`
-   = fix: in `app::digits`, return the failure as an `Option` or a `Result` and pass it up to `app::parse` (`get`, `checked_*`, `?`), or take a type whose values cannot fail the check
+   = fix: in `app::digits`, let a type carry what the code knows: `match` or `let else` on the value instead of unwrapping it, an enum whose variants hold only what each state has instead of an `Option` that one state always fills, a type with only the reachable cases instead of an `unreachable!` arm; where real input can fail it, return the failure as an `Option` or a `Result` and pass it up to `app::parse` (`get`, `checked_*`, `?`)
 ```
 
 ## Why it matters
@@ -323,10 +323,35 @@ handled. An error value tells the caller what failed and lets it decide.
 
 ## How to fix
 
-Return the failure as an `Option` or a `Result` and pass it up with `?`.
-Use `get` instead of indexing and `checked_*` instead of an API that
-panics. When a type can make the failure impossible (a non-empty
-collection, an index type that holds only valid values), take that type.
+Most of these panics guard a fact that the code already knows: two lists
+have one length, a search found the item, a slice is not empty. When the
+code states that fact in its shape, the compiler checks it and the panic
+has nowhere to happen. Reshape the code first:
+
+| The code knows | The shape the compiler checks |
+|---|---|
+| two lists have one length (`for i in 0..n { a[i] .. b[i] }`) | `for (x, y) in a.iter().zip(&b)` |
+| a position found earlier still points at the item | carry the item (`&T`, `&mut T`) instead of its position, and return it from the function that finds it |
+| the slice is not empty (`v[0]`, `&v[1..]` after a check) | `let Some((first, rest)) = v.split_first() else { .. }`, `first()`, or `if let [first, rest @ ..] = v` |
+| counts add up to the length (`&v[at..at + n]` in a loop) | take runs off the front with `split_at_checked(n)`, and fail once if the counts do not add up |
+| neighbours with one key form a group | `chunk_by` |
+| the item to take out is the one that matched (`v.remove(i)`) | `v.extract_if(.., \|x\| ..)` |
+| `names[i]` and `prices[i]` describe one thing | one `Vec` of a struct |
+| an index into a list the code owns and only grows | an index type that only the `push` adding the item constructs |
+| an `Option` is always `Some` in one state | an enum whose variant for that state holds the value |
+| a `match` arm is `unreachable!` | a type with only the reachable cases |
+
+Where input from outside can fail the check, return the failure as an
+`Option` or a `Result` and pass it up with `?`. Use `get` instead of
+indexing and `checked_*` instead of an API that panics.
+
+Do not replace an index that cannot miss with a `get` that skips or takes
+a default. The bug the panic would have shown still happens, and now
+nothing reports it.
+
+Suppress only where the reason cannot live in a type: a contract of another
+crate that the rule does not read, or a constant that the code parses at run
+time. A check elsewhere in the code is a reason to reshape it.
 
 `unwrap` or `expect` on `Mutex::lock`, `RwLock::read` or `RwLock::write`
 fails only when an earlier holder of the lock panicked and left it

@@ -215,13 +215,33 @@ fn report(
 
 const LOCK_FIX: &str = "use `parking_lot::Mutex` or `RwLock`, whose `lock()`, `read()` and `write()` return the guard and cannot fail (a `Condvar` waiting on the lock moves to `parking_lot::Condvar` too); without a new dependency, `.unwrap_or_else(PoisonError::into_inner)` takes the data from a poisoned lock";
 
+/// How to make an index or a panicking call impossible by the shape of the code, so the
+/// compiler holds the bound.
+const INDEX_FIX: &str = "make the index unnecessary: iterate or `zip` instead of counting, carry the item instead of its position, take a slice apart with `first`, `split_first`, `split_at_checked`, `chunk_by` or a slice pattern, take items out by what they are with `extract_if`, merge parallel lists into one list of structs, or index with a type that only valid positions construct (a `get` that skips an index that cannot miss hides a bug instead of fixing it)";
+
+/// How to make an `unwrap`, an assertion or an `unreachable!` impossible by a type.
+const TYPE_FIX: &str = "let a type carry what the code knows: `match` or `let else` on the value instead of unwrapping it, an enum whose variants hold only what each state has instead of an `Option` that one state always fills, a type with only the reachable cases instead of an `unreachable!` arm";
+
 fn fix(subject: &str, root: &str, found: &[&PanicSite]) -> String {
+    let has = |kinds: &[PanicKind]| found.iter().any(|site| kinds.contains(&site.kind));
+    let shapes: Vec<&str> = [
+        (has(&[PanicKind::Indexing, PanicKind::Call]), INDEX_FIX),
+        (
+            has(&[PanicKind::Unwrap, PanicKind::Assert, PanicKind::Macro]),
+            TYPE_FIX,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(found, text)| found.then_some(text))
+    .collect();
+    if shapes.is_empty() {
+        return format!("in `{subject}`, {LOCK_FIX}");
+    }
     let general = format!(
-        "in `{subject}`, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`), or take a type whose values cannot fail the check"
+        "in `{subject}`, {}; where real input can fail it, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`)",
+        shapes.join("; ")
     );
-    if found.iter().all(|site| site.kind == PanicKind::Poisoned) {
-        format!("in `{subject}`, {LOCK_FIX}")
-    } else if found.iter().any(|site| site.kind == PanicKind::Poisoned) {
+    if has(&[PanicKind::Poisoned]) {
         format!("{general}; for the locks, {LOCK_FIX}")
     } else {
         general
@@ -233,7 +253,7 @@ fn legit_if(root: &str, found: &[&PanicSite]) -> String {
         "the lock guards data that a panic halfway through an update leaves broken, so stopping is safer than reading it".to_owned()
     } else {
         format!(
-            "no input of `{root}` can make it panic, because the code checks the value just before or a type makes the failure impossible"
+            "no input of `{root}` can make it panic and no type of this code can carry why: a contract of another crate, or a constant that the code parses at run time; a check elsewhere in the code is a reason to restructure, not to suppress"
         )
     }
 }
