@@ -73,7 +73,7 @@ impl Shim<'_> {
         let mut reasons = Vec::new();
         if unused {
             evidence.push(format!(
-                "no public function of `{here}` that is called from outside `{here}` takes or returns `{name}`"
+                "no public signature of `{here}` used from outside `{here}` names `{name}`"
             ));
             reasons.push(format!("no public signature of `{here}` names it"));
         }
@@ -109,7 +109,7 @@ impl Shim<'_> {
             legit_if: legit(
                 Lint::ShimReexport,
                 &format!(
-                    "`{here}` gathers the API of its dependencies for its users on purpose (list it under `facades` in `[rules.shim-reexport]` to exempt the whole package)"
+                    "`{here}` gathers the API of its dependencies for its users on purpose (list it under `facades` in `[rules.shim-reexport]` to exempt the whole package), or the alias picks between targets by `#[cfg]` across separate modules"
                 ),
             ),
         })
@@ -207,6 +207,18 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
             called_outside.insert(reference.item);
         }
     }
+    let is_used_outside = |mut id: ItemId| -> bool {
+        for _ in 0..8 {
+            if called_outside.contains(&id) {
+                return true;
+            }
+            let Some(parent) = program.item(id).and_then(|item| item.parent) else {
+                break;
+            };
+            id = parent;
+        }
+        false
+    };
     let mut named = HashSet::new();
     for function in program.layer_fns.iter().filter(|f| f.exported) {
         let Some(&id) = program.item_ids.get(&function.item) else {
@@ -225,6 +237,20 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
             if let Some(&named_id) = program.item_ids.get(key) {
                 named.insert((package, named_id));
             }
+        }
+    }
+    for (&id, sig_types) in &program.item_sig_types {
+        let Some(item) = program.item(id).filter(|item| item.exported) else {
+            continue;
+        };
+        if !is_used_outside(id) {
+            continue;
+        }
+        let Some(package) = program.tree.package_of(item.owner) else {
+            continue;
+        };
+        for &named_id in sig_types {
+            named.insert((package, named_id));
         }
     }
     named

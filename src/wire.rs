@@ -127,7 +127,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 42;
+pub const WIRE_VERSION: u32 = 43;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -405,6 +405,10 @@ pub struct RawItem {
     /// and the point after its end, for `korsai fix`. `None` when a macro wrote it.
     #[serde(default)]
     pub extent: Option<(WirePoint, WirePoint)>,
+    /// Workspace structs, enums, unions, aliases and traits named by an exported non-body
+    /// signature (a `pub` field, `pub const`/`static`, trait/trait item, or type generics).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sig_types: Vec<CanonicalKey>,
 }
 
 /// A place in a source file: a 1-based line and a 1-based column counted in characters.

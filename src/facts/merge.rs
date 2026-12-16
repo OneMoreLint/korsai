@@ -254,6 +254,7 @@ fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
         key(&mut item.key);
         path(&mut item.owner);
         item.parent.iter_mut().for_each(key);
+        keys(&mut item.sig_types);
     }
     unsegment_calls(krate, &package, segment);
     for raw in &mut krate.forwarders {
@@ -1708,6 +1709,22 @@ fn merge_declarations(
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
+        if production {
+            for raw in &krate.items {
+                if raw.sig_types.is_empty() {
+                    continue;
+                }
+                let Some(&id) = key_to_id.get(&raw.key) else {
+                    continue;
+                };
+                let entry = program.item_sig_types.entry(id).or_default();
+                for sig_key in &raw.sig_types {
+                    if let Some(&named_id) = key_to_id.get(sig_key) {
+                        entry.push(named_id);
+                    }
+                }
+            }
+        }
         for raw in krate.reexports.iter().filter(|_| production) {
             if !seen_reexports.insert((file(&raw.file), raw.line, raw.column)) {
                 continue;

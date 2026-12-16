@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use rustc_abi::ExternAbi;
+use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{
@@ -167,6 +168,16 @@ impl Definitions<'_> {
         if target_package == current
             || !cx.tcx.visibility(def_id).is_public()
             || is_macro_support(cx.tcx, def_id, name.map(|ident| ident.name))
+            || name.is_some_and(|ident| {
+                has_cfg_sibling(
+                    cx.tcx,
+                    def_id,
+                    span,
+                    line,
+                    ReexportKind::Use,
+                    ident.as_str(),
+                )
+            })
         {
             return;
         }
@@ -280,12 +291,12 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             return;
         };
         match &item.kind {
-            ItemKind::Struct(_, _, fields) | ItemKind::Union(_, _, fields) => {
-                self.push_adt(local_did, &key, &written, item.span);
+            ItemKind::Struct(_, generics, fields) | ItemKind::Union(_, generics, fields) => {
+                self.push_adt(local_did, &key, &written, item.span, Some(generics));
                 self.fields(fields, &written.owner, &key);
             }
-            ItemKind::Enum(_, _, enum_def) => {
-                self.push_adt(local_did, &key, &written, item.span);
+            ItemKind::Enum(_, generics, enum_def) => {
+                self.push_adt(local_did, &key, &written, item.span, Some(generics));
                 for variant in enum_def.variants {
                     if let Some(variant_key) = self.keys.key_for_def(variant.def_id.to_def_id()) {
                         let at = Written {
@@ -299,16 +310,31 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     }
                 }
             }
-            ItemKind::Trait { items, .. } => self.trait_items(local_did, &key, &written, items),
+            ItemKind::Trait {
+                generics,
+                bounds,
+                items,
+                ..
+            } => {
+                self.trait_items(local_did, &key, &written, generics, bounds, items);
+            }
             ItemKind::TyAlias(..) => {
                 self.alias_reexport(local_did, &key, &written);
                 let mut raw = self.raw(local_did, key, None, &written);
                 self.set_dead_code(&mut raw, local_did);
                 self.out.items.push(raw);
             }
-            ItemKind::Const(..) | ItemKind::Static(..) => {
+            ItemKind::Const(_, _, ty, _) | ItemKind::Static(_, _, ty, _) => {
                 let ffi = errors::is_entry_or_ffi(self.tcx, local_did, &key.name, item.span);
                 let mut raw = self.raw(local_did, key, None, &written);
+                if written.exported {
+                    let item_ty = self
+                        .tcx
+                        .type_of(local_did)
+                        .instantiate_identity()
+                        .skip_normalization();
+                    raw.sig_types = self.keys.ty_item_sig_types(item_ty, ty);
+                }
                 self.set_dead_code(&mut raw, local_did);
                 raw.is_entry_or_ffi = ffi;
                 self.out.items.push(raw);
@@ -340,6 +366,16 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             return;
         }
         let (file, line, column) = self.sites.definition(written.name);
+        if has_cfg_sibling(
+            self.tcx,
+            local_did,
+            written.name,
+            line,
+            ReexportKind::TypeAlias,
+            &key.name,
+        ) {
+            return;
+        }
         self.out.reexports.push(RawReexport {
             module: written.owner.clone(),
             alias: Some(key.clone()),
@@ -358,8 +394,12 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         key: &CanonicalKey,
         written: &Written,
         span: Span,
+        generics: Option<&'tcx hir::Generics<'tcx>>,
     ) {
         let mut raw = self.raw(local_did, key.clone(), None, written);
+        if written.exported {
+            raw.sig_types = self.keys.hir_bounds_sig_types(generics, &[], None);
+        }
         self.set_dead_code(&mut raw, local_did);
         raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, &key.name, span)
             || self
@@ -374,6 +414,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         local_did: LocalDefId,
         key: &CanonicalKey,
         written: &Written,
+        generics: &'tcx hir::Generics<'tcx>,
+        bounds: &'tcx [hir::GenericBound<'tcx>],
         items: &[hir::TraitItemId],
     ) {
         let (file, line, column) = self.sites.definition(written.name);
@@ -387,6 +429,9 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             is_supertrait: self.scan.supertraits.contains(key),
         });
         let mut raw = self.raw(local_did, key.clone(), None, written);
+        if written.exported {
+            raw.sig_types = self.keys.hir_bounds_sig_types(Some(generics), bounds, None);
+        }
         self.set_dead_code(&mut raw, local_did);
         self.out.items.push(raw);
         for &trait_item in items {
@@ -399,6 +444,26 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                 let mut raw =
                     self.raw(trait_item.owner_id.def_id, item_key, Some(key.clone()), &at);
                 raw.takes_self = matches!(&trait_item.kind, TraitItemKind::Fn(sig, _) if sig.decl.implicit_self().has_implicit_self());
+                if written.exported {
+                    raw.sig_types = match &trait_item.kind {
+                        TraitItemKind::Fn(..) => self.keys.fn_sig_types(trait_item.owner_id.def_id),
+                        TraitItemKind::Const(ty, _) => {
+                            let item_ty = self
+                                .tcx
+                                .type_of(trait_item.owner_id.def_id)
+                                .instantiate_identity()
+                                .skip_normalization();
+                            self.keys.ty_item_sig_types(item_ty, ty)
+                        }
+                        TraitItemKind::Type(item_bounds, default_ty) => {
+                            self.keys.hir_bounds_sig_types(
+                                Some(trait_item.generics),
+                                item_bounds,
+                                *default_ty,
+                            )
+                        }
+                    };
+                }
                 self.out.items.push(raw);
             }
         }
@@ -460,6 +525,9 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                 from_macro: is_non_include_macro(field.span),
             };
             let mut raw = self.raw(field.def_id, key, Some(parent.clone()), &written);
+            if written.exported {
+                raw.sig_types = self.keys.ty_item_sig_types(ty, field.ty);
+            }
             raw.field = Some(WireFieldFacts {
                 shape: types::shape(self.tcx, ty),
                 may_escape: !field.vis_span.is_empty(),
@@ -587,6 +655,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             is_cli_dto: false,
             field: None,
             crate_allow: None,
+            sig_types: Vec::new(),
             key,
         }
     }
@@ -732,4 +801,268 @@ fn is_wasm_bindgen_export(exports: &[String], fn_name: &str) -> bool {
     exports
         .iter()
         .any(|export| export.contains(&needle) || export.ends_with(&suffix))
+}
+
+/// Whether a `#[cfg(..)]`-gated `pub type` or `pub use` has another `#[cfg(..)]` declaration of
+/// the same name at the same lexical scope in the same source file (a feature/platform dispatch
+/// pair whose inactive branch rustc stripped before HIR).
+fn has_cfg_sibling(
+    tcx: TyCtxt<'_>,
+    local_did: LocalDefId,
+    span: Span,
+    active_line: u32,
+    kind: ReexportKind,
+    name: &str,
+) -> bool {
+    if span.from_expansion() || active_line == 0 {
+        return false;
+    }
+    let has_cfg = tcx
+        .hir_attrs(tcx.local_def_id_to_hir_id(local_did))
+        .iter()
+        .any(|attr| matches!(attr, Attribute::Parsed(AttributeKind::CfgTrace(entries)) if !entries.is_empty()));
+    if !has_cfg {
+        return false;
+    }
+    let sf = tcx.sess.source_map().lookup_source_file(span.lo());
+    let Some(src) = sf.src.as_deref() else {
+        return false;
+    };
+    has_cfg_sibling_in_src(src, active_line, kind, name)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tok<'a> {
+    Ident(&'a str),
+    Punct(u8),
+}
+
+fn skip_block_comment(bytes: &[u8], i: &mut usize, line: &mut u32) {
+    *i += 2;
+    let mut nest = 1usize;
+    while nest > 0 && *i < bytes.len() {
+        if bytes.get(*i) == Some(&b'\n') {
+            *line += 1;
+            *i += 1;
+        } else if bytes.get(*i) == Some(&b'/') && bytes.get(*i + 1) == Some(&b'*') {
+            nest += 1;
+            *i += 2;
+        } else if bytes.get(*i) == Some(&b'*') && bytes.get(*i + 1) == Some(&b'/') {
+            nest -= 1;
+            *i += 2;
+        } else {
+            *i += 1;
+        }
+    }
+}
+
+fn skip_raw_string(bytes: &[u8], i: &mut usize, line: &mut u32) -> bool {
+    let start = *i + 1;
+    let mut hashes = 0usize;
+    while bytes.get(start + hashes) == Some(&b'#') {
+        hashes += 1;
+    }
+    if bytes.get(start + hashes) != Some(&b'"') {
+        return false;
+    }
+    *i = start + hashes + 1;
+    while *i < bytes.len() {
+        if bytes.get(*i) == Some(&b'\n') {
+            *line += 1;
+            *i += 1;
+        } else if bytes.get(*i) == Some(&b'"')
+            && bytes
+                .get(*i + 1..*i + 1 + hashes)
+                .is_some_and(|s| s.iter().all(|&c| c == b'#'))
+        {
+            *i += 1 + hashes;
+            break;
+        } else {
+            *i += 1;
+        }
+    }
+    true
+}
+
+fn tokenize_rust(src: &str) -> Vec<(Tok<'_>, u32)> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut line: u32 = 1;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'\n' => {
+                line += 1;
+                i += 1;
+            }
+            b' ' | b'\t' | b'\r' => i += 1,
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while bytes.get(i).is_some_and(|&c| c != b'\n') {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => skip_block_comment(bytes, &mut i, &mut line),
+            b'"' => {
+                i += 1;
+                while let Some(&c) = bytes.get(i) {
+                    if c == b'\n' {
+                        line += 1;
+                    } else if c == b'\\' {
+                        i += 2;
+                        continue;
+                    } else if c == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'r' if matches!(bytes.get(i + 1), Some(b'"' | b'#')) => {
+                if !skip_raw_string(bytes, &mut i, &mut line) {
+                    out.push((Tok::Ident("r"), line));
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                if bytes.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    while let Some(&c) = bytes.get(i) {
+                        i += 1;
+                        if c == b'\n' {
+                            line += 1;
+                            break;
+                        }
+                        if c == b'\'' {
+                            break;
+                        }
+                    }
+                } else if bytes.get(i + 2) == Some(&b'\'') {
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let start = i;
+                i += 1;
+                while bytes
+                    .get(i)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                {
+                    i += 1;
+                }
+                if let Some(ident) = src.get(start..i) {
+                    out.push((Tok::Ident(ident), line));
+                }
+            }
+            _ => {
+                out.push((Tok::Punct(b), line));
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn has_cfg_sibling_in_src(src: &str, active_line: u32, kind: ReexportKind, name: &str) -> bool {
+    let tokens = tokenize_rust(src);
+    let mut depth: usize = 0;
+    let mut active_depth: Option<usize> = None;
+    let mut cfg_depth: Option<usize> = None;
+    let mut candidates: Vec<(usize, u32)> = Vec::new();
+    let mut i = 0;
+
+    while let Some(&(tok, line)) = tokens.get(i) {
+        if active_depth.is_none() && line >= active_line {
+            active_depth = Some(depth);
+        }
+        match tok {
+            Tok::Punct(b'#') if tokens.get(i + 1).map(|t| t.0) == Some(Tok::Punct(b'[')) => {
+                let is_cfg = tokens.get(i + 2).map(|t| t.0) == Some(Tok::Ident("cfg"))
+                    && tokens.get(i + 3).map(|t| t.0) == Some(Tok::Punct(b'('));
+                if is_cfg {
+                    cfg_depth = Some(depth);
+                }
+                i += 2;
+                let mut brackets = 1usize;
+                while brackets > 0 && i < tokens.len() {
+                    match tokens.get(i).map(|t| t.0) {
+                        Some(Tok::Punct(b'[')) => brackets += 1,
+                        Some(Tok::Punct(b']')) => brackets -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            Tok::Ident("pub") if cfg_depth == Some(depth) => {
+                if kind == ReexportKind::TypeAlias
+                    && tokens.get(i + 1).map(|t| t.0) == Some(Tok::Ident("type"))
+                    && let Some(&(Tok::Ident(decl), decl_line)) = tokens.get(i + 2)
+                {
+                    if decl == name {
+                        candidates.push((depth, decl_line));
+                    }
+                    cfg_depth = None;
+                    i += 3;
+                    continue;
+                }
+                if kind == ReexportKind::Use
+                    && tokens.get(i + 1).map(|t| t.0) == Some(Tok::Ident("use"))
+                {
+                    let start = i + 2;
+                    let mut end = start;
+                    while let Some(&(t, _)) = tokens.get(end) {
+                        if t == Tok::Punct(b';') {
+                            break;
+                        }
+                        end += 1;
+                    }
+                    if let Some(slice) = tokens.get(start..end)
+                        && let Some(decl_line) = use_tree_exports(slice, name)
+                    {
+                        candidates.push((depth, decl_line));
+                    }
+                    cfg_depth = None;
+                    i = end.saturating_add(1);
+                    continue;
+                }
+                cfg_depth = None;
+            }
+            Tok::Punct(b'{') => {
+                depth += 1;
+                cfg_depth = None;
+            }
+            Tok::Punct(b'}') => {
+                depth = depth.saturating_sub(1);
+                cfg_depth = None;
+            }
+            Tok::Punct(b';') => {
+                cfg_depth = None;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let Some(target_depth) = active_depth else {
+        return false;
+    };
+    candidates
+        .iter()
+        .any(|&(d, l)| d == target_depth && l != active_line)
+}
+
+/// Returns the line of an exported identifier `name` inside the token slice of a `pub use ...;`.
+fn use_tree_exports(tokens: &[(Tok<'_>, u32)], name: &str) -> Option<u32> {
+    for (idx, &(tok, line)) in tokens.iter().enumerate() {
+        if tok == Tok::Ident(name) {
+            let next = tokens.get(idx + 1).map(|t| t.0);
+            if matches!(next, None | Some(Tok::Punct(b',' | b'}'))) {
+                return Some(line);
+            }
+        }
+    }
+    None
 }

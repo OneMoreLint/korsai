@@ -6,7 +6,7 @@
 //! repository layers this rule looks for are mostly written that way, so this module reads
 //! bodies itself.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use rustc_attr_ir::LangItem;
@@ -18,7 +18,7 @@ use rustc_hir::{
     MatchSource, PatKind, StmtKind, UnOp,
 };
 use rustc_middle::hir::nested_filter;
-use rustc_middle::ty::{self, GenericArgKind, TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
 use korsai::models::schema::ActiveModels;
@@ -84,7 +84,7 @@ pub fn extract<'tcx>(
             file,
             line,
             column,
-            sig_types: sig_types(tcx, keys, owner),
+            sig_types: keys.fn_sig_types(owner),
             validates: checks_input(tcx, owner) || (constructor && is_fallible(tcx, owner)),
             own_work: does_own_work(tcx, owner, adt),
         });
@@ -301,81 +301,6 @@ fn is_fallible(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
         .output();
     matches!(output.kind(), ty::Adt(def, _)
         if tcx.is_diagnostic_item(sym::Result, def.did()) || tcx.is_diagnostic_item(sym::Option, def.did()))
-}
-
-/// The workspace types, aliases and traits that the signature names: the ADTs of the
-/// parameters and the return type, through generic arguments and the `Output` of an
-/// `async fn`'s future, and every type, alias or trait path written in the declaration and its
-/// bounds.
-fn sig_types<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    keys: &KeyBuilder<'_, 'tcx>,
-    owner: LocalDefId,
-) -> Vec<CanonicalKey> {
-    let sig = tcx
-        .fn_sig(owner)
-        .instantiate_identity()
-        .skip_normalization()
-        .skip_binder();
-    let mut found = BTreeSet::new();
-    let mut pending: Vec<ty::Ty<'_>> = sig.inputs_and_output.iter().collect();
-    while let Some(ty) = pending.pop() {
-        for arg in ty.walk() {
-            let GenericArgKind::Type(part) = arg.kind() else {
-                continue;
-            };
-            match part.kind() {
-                ty::Adt(adt, _) => found.extend(keys.key_for_def(adt.did())),
-                ty::Alias(_, alias) => {
-                    if let ty::Opaque { def_id } = alias.kind {
-                        pending.extend(opaque_outputs(tcx, def_id));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let node = tcx.hir_node_by_def_id(owner);
-    let mut written = WrittenPaths {
-        keys,
-        found: &mut found,
-    };
-    if let Some(decl) = node.fn_decl() {
-        intravisit::walk_fn_decl(&mut written, decl);
-    }
-    if let Some(generics) = node.generics() {
-        written.visit_generics(generics);
-    }
-    found.into_iter().collect()
-}
-
-struct WrittenPaths<'a, 'b, 'tcx> {
-    keys: &'a KeyBuilder<'b, 'tcx>,
-    found: &'a mut BTreeSet<CanonicalKey>,
-}
-
-impl<'tcx> Visitor<'tcx> for WrittenPaths<'_, '_, 'tcx> {
-    fn visit_path(&mut self, path: &hir::Path<'tcx>, _id: hir::HirId) {
-        if let Res::Def(
-            DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias | DefKind::Trait,
-            did,
-        ) = path.res
-        {
-            self.found.extend(self.keys.key_for_def(did));
-        }
-        intravisit::walk_path(self, path);
-    }
-}
-
-fn opaque_outputs(tcx: TyCtxt<'_>, opaque: DefId) -> Vec<ty::Ty<'_>> {
-    tcx.explicit_item_bounds(opaque)
-        .skip_binder()
-        .iter()
-        .filter_map(|(clause, _)| match clause.kind().skip_binder() {
-            ty::ClauseKind::Projection(projection) => projection.term.as_type(),
-            _ => None,
-        })
-        .collect()
 }
 
 fn layer_type(

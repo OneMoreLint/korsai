@@ -6,6 +6,12 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `korsai-driver` no longer crashes with a rustc ICE (`has escaping bound vars` in `is_freeze_raw`) when a method call or field returns a function pointer or trait object with higher-ranked lifetimes (such as `fn(JoinRequest<'_>)` or `dyn for<'a> Fn(..)`), and stops descending into `FnPtr`/`FnDef` signatures when checking interior mutability.
+- `shim-reexport` now counts types named by exported `pub` struct/enum fields, `pub const`/`static` items, `pub trait` declarations and trait items, and exported type generic bounds (when used from outside the crate) as part of a crate's public signature. The facts format changed (`WIRE_VERSION` 43).
+- `shim-reexport` no longer reports `#[cfg(...)]`-gated `pub type` or `pub use` aliases that have a `#[cfg(...)]` sibling of the same name in the same module (feature/platform dispatch pairs), and names cross-module `#[cfg]` selection in `legit if`.
+
 ## [0.9.1] - 2026-12-16
 
 ### Changed
