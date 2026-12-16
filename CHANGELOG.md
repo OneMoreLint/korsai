@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Nix flake (`flake.nix`, built with `flake-parts` and `oxalica/rust-overlay` from `rust-toolchain.toml`) exposing `packages.{default,korsai}`, `apps.{default,korsai}`, `devShells.default`, `overlays.default`, and offline `checks.smoke`, backed by the `pfaulabs.cachix.org` binary cache.
+
 ## [0.9.3] - 2026-12-16
 
 ### Added
