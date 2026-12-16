@@ -291,6 +291,14 @@ pub struct CrateFacts {
     pub bound_sites: Vec<RawBoundSite>,
 }
 
+impl CrateFacts {
+    /// Whether this unit is a production build target (normal role and not a test harness).
+    #[must_use]
+    pub fn is_production_unit(&self) -> bool {
+        self.role.unwrap_or(Role::Normal) == Role::Normal && !self.is_test_harness
+    }
+}
+
 /// A positional field read (`.0`) of the tuple that a workspace function declares as its
 /// return type, on the call itself or on an immutable local bound to the call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1067,15 +1075,6 @@ pub struct RawBodyHash {
     pub size: u32,
 }
 
-/// Kind of guard held alive across `.await`, for tailored fix guidance (`held-across-await`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum HeldGuardKind {
-    Span,
-    Lock,
-    Borrow,
-    Custom,
-}
-
 /// One `.await` suspension site across which a guard remains alive.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RawAwaitSite {
@@ -1095,7 +1094,6 @@ pub struct RawHeldAcrossAwait {
     pub module: Vec<String>,
     pub holder: Option<CanonicalKey>,
     pub guard_type: String,
-    pub kind: HeldGuardKind,
     pub await_sites: Vec<RawAwaitSite>,
 }
 

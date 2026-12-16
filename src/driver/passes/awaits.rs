@@ -11,22 +11,22 @@ use rustc_hir::{CoroutineDesugaring, CoroutineKind};
 use rustc_middle::ty::{self, Ty, TyCtxt};
 
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{HeldGuardKind, RawAwaitSite, RawHeldAcrossAwait};
+use korsai::wire::{RawAwaitSite, RawHeldAcrossAwait};
 
 use crate::files::{span_end, span_location};
 use crate::keys::KeyBuilder;
 use crate::paths;
 
 /// Built-in `std` and `core` guard types that must not stay alive across `.await`.
-const STD_GUARDS: [(&str, HeldGuardKind); 8] = [
-    ("std::sync::MutexGuard", HeldGuardKind::Lock),
-    ("std::sync::MappedMutexGuard", HeldGuardKind::Lock),
-    ("std::sync::RwLockReadGuard", HeldGuardKind::Lock),
-    ("std::sync::RwLockWriteGuard", HeldGuardKind::Lock),
-    ("std::sync::MappedRwLockReadGuard", HeldGuardKind::Lock),
-    ("std::sync::MappedRwLockWriteGuard", HeldGuardKind::Lock),
-    ("core::cell::Ref", HeldGuardKind::Borrow),
-    ("core::cell::RefMut", HeldGuardKind::Borrow),
+const STD_GUARDS: [&str; 8] = [
+    "std::sync::MutexGuard",
+    "std::sync::MappedMutexGuard",
+    "std::sync::RwLockReadGuard",
+    "std::sync::RwLockWriteGuard",
+    "std::sync::MappedRwLockReadGuard",
+    "std::sync::MappedRwLockWriteGuard",
+    "core::cell::Ref",
+    "core::cell::RefMut",
 ];
 
 /// Owning standard collection wrappers whose type argument holds owned elements.
@@ -76,7 +76,7 @@ pub fn collect(
         };
 
         // Pre-classify each saved local in this coroutine once.
-        let mut forbidden: BTreeMap<usize, (String, HeldGuardKind)> = BTreeMap::new();
+        let mut forbidden: BTreeMap<usize, String> = BTreeMap::new();
         for (saved_local, saved_ty) in layout.field_tys.iter_enumerated() {
             let mut visited = HashSet::new();
             if let Some(hit) = find_guard(tcx, saved_ty.ty, models, 0, &mut visited) {
@@ -96,22 +96,17 @@ pub fn collect(
             .iter_enumerated()
             .skip(RESERVED_COROUTINE_VARIANTS)
         {
-            let await_span = layout.variant_source_info[variant_idx]
-                .span
-                .source_callsite();
+            let await_span = layout.variant_source_info[variant_idx].span;
             let await_loc = match span_location(tcx, ws_root, await_span) {
                 (Some(file), line, column) => Some(RawAwaitSite { file, line, column }),
                 _ => None,
             };
 
             for &saved_local in fields {
-                let Some((guard_type, kind)) = forbidden.get(&saved_local.as_usize()) else {
+                let Some(guard_type) = forbidden.get(&saved_local.as_usize()) else {
                     continue;
                 };
-                let guard_span = layout.field_tys[saved_local]
-                    .source_info
-                    .span
-                    .source_callsite();
+                let guard_span = layout.field_tys[saved_local].source_info.span;
                 let (loc_span, file, line, column) = match span_location(tcx, ws_root, guard_span) {
                     (Some(file), line, column) => (guard_span, file, line, column),
                     _ => match &await_loc {
@@ -119,7 +114,6 @@ pub fn collect(
                         None => continue,
                     },
                 };
-                let end = span_end(tcx, loc_span);
                 let key = GroupKey {
                     file,
                     line,
@@ -127,10 +121,9 @@ pub fn collect(
                     guard_type: guard_type.clone(),
                 };
                 let entry = grouped.entry(key).or_insert_with(|| GroupValue {
-                    end,
+                    end: span_end(tcx, loc_span),
                     module: module.clone(),
                     holder: holder.clone(),
-                    kind: *kind,
                     await_sites: BTreeSet::new(),
                 });
                 if let Some(site) = &await_loc {
@@ -150,7 +143,6 @@ pub fn collect(
             module: value.module,
             holder: value.holder,
             guard_type: key.guard_type,
-            kind: value.kind,
             await_sites: value.await_sites.into_iter().collect(),
         })
         .collect()
@@ -168,7 +160,6 @@ struct GroupValue {
     end: (u32, u32),
     module: Vec<String>,
     holder: Option<korsai::wire::CanonicalKey>,
-    kind: HeldGuardKind,
     await_sites: BTreeSet<RawAwaitSite>,
 }
 
@@ -179,37 +170,26 @@ fn find_guard<'tcx>(
     models: &ActiveModels,
     depth: usize,
     visited: &mut HashSet<DefId>,
-) -> Option<(String, HeldGuardKind)> {
+) -> Option<String> {
     if depth > MAX_TYPE_DEPTH {
         return None;
     }
     match ty.kind() {
         ty::Adt(adt, args) => {
             let did = adt.did();
-            if let Some(&(path, kind)) = paths::lookup(tcx, did, &STD_GUARDS, |entry| entry.0) {
-                return Some((path.to_owned(), kind));
+            if let Some(&path) = paths::lookup(tcx, did, &STD_GUARDS, |&entry| entry) {
+                return Some(path.to_owned());
             }
             if let Some(matched) = paths::lookup_set(tcx, did, &models.held_across_await.types) {
-                let display = paths::display_matched_call(tcx, did, matched);
-                let kind = classify_model_guard(&display);
-                return Some((display, kind));
+                return Some(paths::display_matched_call(tcx, did, matched));
             }
             if adt.is_phantom_data() {
                 return None;
             }
-            if adt.is_box() {
+            if adt.is_box() || paths::lookup(tcx, did, &OWNING_COLLECTIONS, |&p| p).is_some() {
                 return args
                     .types()
-                    .next()
-                    .and_then(|inner| find_guard(tcx, inner, models, depth + 1, visited));
-            }
-            if paths::lookup(tcx, did, &OWNING_COLLECTIONS, |&p| p).is_some() {
-                for inner in args.types() {
-                    if let Some(hit) = find_guard(tcx, inner, models, depth + 1, visited) {
-                        return Some(hit);
-                    }
-                }
-                return None;
+                    .find_map(|inner| find_guard(tcx, inner, models, depth + 1, visited));
             }
             if (adt.is_struct() || adt.is_enum()) && visited.insert(did) {
                 let found = adt.all_fields().find_map(|field| {
@@ -231,20 +211,5 @@ fn find_guard<'tcx>(
             .iter()
             .find_map(|upvar| find_guard(tcx, upvar, models, depth + 1, visited)),
         _ => None,
-    }
-}
-
-fn classify_model_guard(path: &str) -> HeldGuardKind {
-    if path.contains("::span::Entered") {
-        HeldGuardKind::Span
-    } else if path.ends_with("MutexGuard")
-        || path.ends_with("RwLockReadGuard")
-        || path.ends_with("RwLockWriteGuard")
-        || path.ends_with("RwLockUpgradableReadGuard")
-        || path.ends_with("ReentrantMutexGuard")
-    {
-        HeldGuardKind::Lock
-    } else {
-        HeldGuardKind::Custom
     }
 }

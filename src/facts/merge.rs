@@ -100,10 +100,6 @@ fn target_segment(krate: &CrateFacts) -> Option<&str> {
     }
 }
 
-fn is_production_unit(krate: &CrateFacts) -> bool {
-    krate.role.unwrap_or(Role::Normal) == Role::Normal && !krate.is_test_harness
-}
-
 /// Folds non-library targets into their package's plain namespace where that is safe.
 ///
 /// The driver keys a non-library target's own items under a leading segment (`bin:tool`), so
@@ -416,7 +412,7 @@ fn merge_modules_and_files(
     let mut inline_mods: HashMap<NodeId, (String, usize)> = HashMap::new();
 
     for krate in crates {
-        let non_prod_unit = !is_production_unit(krate);
+        let non_prod_unit = !krate.is_production_unit();
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
@@ -688,7 +684,7 @@ fn merge_references_and_clocks<'a>(
 
     let targets_with_prod: HashSet<(&str, &str)> = crates
         .iter()
-        .filter(|k| is_production_unit(k))
+        .filter(|k| k.is_production_unit())
         .map(|k| (k.package.as_str(), k.target_src.as_str()))
         .collect();
 
@@ -977,7 +973,7 @@ fn merge_panics(
     let mut seen_sites: HashSet<(FileId, u32, u32, Option<ItemId>)> = HashSet::new();
     let mut dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
     for krate in crates {
-        if !is_production_unit(krate) {
+        if !krate.is_production_unit() {
             continue;
         }
         let package = program
@@ -1043,7 +1039,7 @@ fn merge_errors_and_blocking(
     let mut seen_text_matches: HashSet<(FileId, u32, u32, ItemId)> = HashSet::new();
 
     for krate in crates {
-        if !is_production_unit(krate) {
+        if !krate.is_production_unit() {
             continue;
         }
         let package = program
@@ -1148,7 +1144,7 @@ fn merge_traits(
     let mut seen_test_impls: HashSet<CanonicalKey> = HashSet::new();
 
     for krate in crates {
-        let production = is_production_unit(krate);
+        let production = krate.is_production_unit();
         if production {
             for key in &krate.derive_used {
                 if let Some(&id) = key_to_id.get(key) {
@@ -1535,7 +1531,7 @@ fn merge_tasks_and_stubs(
     let mut seen_held: HashSet<(FileId, u32, u32, String)> = HashSet::new();
     let mut seen_stubs: HashSet<ItemId> = HashSet::new();
     for krate in crates {
-        if !is_production_unit(krate) || krate.target_kind == TargetKind::Example {
+        if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
             continue;
         }
         let package = program
@@ -1590,7 +1586,6 @@ fn merge_tasks_and_stubs(
                     end: raw.end,
                     holder,
                     guard_type: raw.guard_type.clone(),
-                    kind: raw.kind,
                     await_sites: raw.await_sites.clone(),
                 });
             }
@@ -1634,7 +1629,7 @@ fn merge_config_and_layers(
     let mut fields: BTreeMap<CanonicalKey, ConfigField> = BTreeMap::new();
     let mut layer_fns: BTreeMap<CanonicalKey, RawLayerFn> = BTreeMap::new();
     for krate in crates {
-        let production = is_production_unit(krate);
+        let production = krate.is_production_unit();
         for raw in &krate.config_fields {
             fields
                 .entry(raw.field.clone())
@@ -1706,7 +1701,7 @@ fn merge_bodies(
     program: &mut Program,
 ) {
     let mut seen: HashSet<ItemId> = HashSet::new();
-    for krate in crates.iter().filter(|krate| is_production_unit(krate)) {
+    for krate in crates.iter().filter(|krate| krate.is_production_unit()) {
         for raw in &krate.body_hashes {
             let Some(&item) = key_to_id.get(&raw.item) else {
                 continue;
@@ -1735,7 +1730,7 @@ fn merge_declarations(
     let mut seen_reexports: HashSet<(Option<FileId>, u32, u32)> = HashSet::new();
     let mut seen_imports: HashSet<(Option<FileId>, u32, u32)> = HashSet::new();
     for krate in crates {
-        let production = is_production_unit(krate);
+        let production = krate.is_production_unit();
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
@@ -1813,7 +1808,7 @@ fn merge_instantiations(
     let param = |raw: &WireParam| generic_param(key_to_id, raw);
     let mut seen: HashSet<(GenericParam, TyArg, Option<ItemId>)> = HashSet::new();
     let mut seen_bounds: HashSet<(ItemId, BoundKind, Option<ItemId>)> = HashSet::new();
-    for krate in crates.iter().filter(|krate| is_production_unit(krate)) {
+    for krate in crates.iter().filter(|krate| krate.is_production_unit()) {
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);

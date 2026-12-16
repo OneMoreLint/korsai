@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
-    BoolArgVia, ClockContextKind, HeldGuardKind, RawAwaitSite, RawCrateAllow as CrateAllow,
-    ReexportKind, WireArgKind as ArgKind, WireFieldFacts as FieldFacts, WireItemKind as ItemKind,
+    BoolArgVia, ClockContextKind, RawAwaitSite, RawCrateAllow as CrateAllow, ReexportKind,
+    WireArgKind as ArgKind, WireFieldFacts as FieldFacts, WireItemKind as ItemKind,
     WirePanicKind as PanicKind, WireVis as Visibility,
 };
 use crate::wire::{
@@ -532,7 +532,6 @@ pub struct HeldAcrossAwait {
     pub end: (u32, u32),
     pub holder: Option<ItemId>,
     pub guard_type: String,
-    pub kind: HeldGuardKind,
     pub await_sites: Vec<RawAwaitSite>,
 }
 

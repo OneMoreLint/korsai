@@ -4,7 +4,7 @@ use super::program::{
     GenericParam, InstanceArg, InstanceSet, ItemId, ItemKind, Program, TestInstance, TyArg,
 };
 use super::tree::{NodeKind, Tree};
-use crate::wire::{CanonicalKey, CrateFacts, Role, WireArgKind, WireTyArg};
+use crate::wire::{CanonicalKey, CrateFacts, WireArgKind, WireTyArg};
 
 /// Gives each parameter the concrete types it takes, directly and through the parameters of
 /// other generic items that pass theirs on.
@@ -152,9 +152,7 @@ pub(super) fn merge_test_instances(
         let package = program
             .tree
             .child(Tree::root(), NodeKind::Package, &krate.package);
-        let all_test = krate.role != Some(Role::Normal)
-            || krate.is_test_harness
-            || program.dev_only_packages.contains(&package);
+        let all_test = !krate.is_production_unit() || program.dev_only_packages.contains(&package);
         for raw in krate
             .instantiations
             .iter()

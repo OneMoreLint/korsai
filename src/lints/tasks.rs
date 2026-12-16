@@ -1,6 +1,6 @@
-use super::report::{HELD_IN_MIND, legit, subject};
+use super::report::{HELD_IN_MIND, counted, legit, subject};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{DetachedTask, HeldAcrossAwait, HeldGuardKind, Item, Program};
+use crate::facts::{DetachedTask, HeldAcrossAwait, Program};
 
 /// One finding per spawn site whose fallible output nobody can observe.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
@@ -83,18 +83,9 @@ pub fn held_across_await(program: &Program) -> Vec<Diagnostic> {
             program
                 .file(held.file)
                 .is_some_and(|file| !file.generated && !file.test)
-        })
-        .filter(|held| {
-            !held.holder.is_some_and(|holder| {
-                program.item(holder).is_some_and(Item::is_test)
-                    || program.dev_only_gate(holder).is_some()
-                    || program.item(holder).is_some_and(|item| {
-                        program
-                            .tree
-                            .package_of(item.owner)
-                            .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
-                    })
-            })
+                && held
+                    .holder
+                    .is_none_or(|holder| program.dev_only_gate(holder).is_none())
         })
         .filter_map(|held| report_held(program, held))
         .collect()
@@ -103,18 +94,20 @@ pub fn held_across_await(program: &Program) -> Vec<Diagnostic> {
 fn report_held(program: &Program, held: &HeldAcrossAwait) -> Option<Diagnostic> {
     let path = &program.file(held.file)?.path;
     let subject = subject(program, held.file, held.holder)?;
+    let (why, fix, legit_why) = guard_copy(&held.guard_type, &subject);
     let mut evidence = Vec::new();
-    evidence.push(why_unsafe(&held.guard_type, held.kind));
+    evidence.push(why);
     for site in held.await_sites.iter().take(HELD_IN_MIND) {
         evidence.push(format!(
             "{}:{}:{}: held across `.await`",
             site.file, site.line, site.column
         ));
     }
-    if let Some(extra) = held.await_sites.len().checked_sub(HELD_IN_MIND)
-        && extra > 0
-    {
-        evidence.push(format!("and {extra} more `.await` sites"));
+    if held.await_sites.len() > HELD_IN_MIND {
+        evidence.push(format!(
+            "and {}",
+            counted(held.await_sites.len() - HELD_IN_MIND, "more `.await` site")
+        ));
     }
 
     Some(Diagnostic {
@@ -132,58 +125,56 @@ fn report_held(program: &Program, held: &HeldAcrossAwait) -> Option<Diagnostic> 
             end: Some(held.end),
         }),
         evidence,
-        fix: fix_guidance(&held.guard_type, held.kind, &subject),
-        legit_if: legit(Lint::HeldAcrossAwait, legit_reason(held.kind)),
+        fix,
+        legit_if: legit(Lint::HeldAcrossAwait, legit_why),
     })
 }
 
-fn why_unsafe(guard_type: &str, kind: HeldGuardKind) -> String {
-    match kind {
-        HeldGuardKind::Span => format!(
-            "`{guard_type}` stores the active span in thread-local state; yielding at `.await` leaves it entered while other tasks run on the same thread"
-        ),
-        HeldGuardKind::Lock => format!(
-            "`{guard_type}` holds a synchronous OS lock across `.await`, which can block or deadlock other tasks sharing the executor thread"
-        ),
-        HeldGuardKind::Borrow => format!(
-            "`{guard_type}` keeps a `RefCell` borrow active across `.await`, so another task polling on the same thread can panic with `BorrowError` / `BorrowMutError`"
-        ),
-        HeldGuardKind::Custom => format!(
-            "`{guard_type}` is marked as non-suspendable and stays alive across `.await` until dropped"
-        ),
-    }
-}
-
-fn fix_guidance(guard_type: &str, kind: HeldGuardKind, subject: &str) -> String {
-    match kind {
-        HeldGuardKind::Span => format!(
-            "in `{subject}`, attach the span to the future with `tracing::Instrument::instrument` (`fut.instrument(span).await`) or `#[tracing::instrument]`, or drop `{guard_type}` before `.await`"
-        ),
-        HeldGuardKind::Lock => format!(
-            "in `{subject}`, drop `{guard_type}` before `.await` (scope the lock in `{{ ... }}` and clone or extract what you need), or switch to an async lock (`tokio::sync::Mutex` / `RwLock`) if it must stay locked across `.await`"
-        ),
-        HeldGuardKind::Borrow => format!(
-            "in `{subject}`, drop `{guard_type}` before `.await` (limit the `RefCell` borrow to a sync block `{{ ... }}`)"
-        ),
-        HeldGuardKind::Custom => format!(
-            "in `{subject}`, drop `{guard_type}` before `.await` (limit it to a sync block `{{ ... }}`) so it is not held while the task is suspended"
-        ),
-    }
-}
-
-fn legit_reason(kind: HeldGuardKind) -> &'static str {
-    match kind {
-        HeldGuardKind::Span => {
-            "this future drives a dedicated single-task executor with no concurrent tasks sharing thread-local tracing state"
-        }
-        HeldGuardKind::Lock => {
-            "nothing else can contend on this lock while the future is suspended, and the awaited work cannot block on it"
-        }
-        HeldGuardKind::Borrow => {
-            "no other task on the same thread can borrow this `RefCell` while the future is suspended"
-        }
-        HeldGuardKind::Custom => {
-            "holding this guard across `.await` is safe in this executor because no concurrent task shares its thread-local or exclusive resource"
-        }
+fn guard_copy(guard_type: &str, subject: &str) -> (String, String, &'static str) {
+    if guard_type.contains("::span::Entered") {
+        (
+            format!(
+                "`{guard_type}` stores the active span in thread-local state; yielding at `.await` leaves it entered while other tasks run on the same thread"
+            ),
+            format!(
+                "in `{subject}`, attach the span to the future with `tracing::Instrument::instrument` (`fut.instrument(span).await`) or `#[tracing::instrument]`, or drop `{guard_type}` before `.await`"
+            ),
+            "this future drives a dedicated single-task executor with no concurrent tasks sharing thread-local tracing state",
+        )
+    } else if matches!(guard_type, "core::cell::Ref" | "core::cell::RefMut") {
+        (
+            format!(
+                "`{guard_type}` keeps a `RefCell` borrow active across `.await`, so another task polling on the same thread can panic with `BorrowError` / `BorrowMutError`"
+            ),
+            format!(
+                "in `{subject}`, drop `{guard_type}` before `.await` (limit the `RefCell` borrow to a sync block `{{ ... }}`)"
+            ),
+            "no other task on the same thread can borrow this `RefCell` while the future is suspended",
+        )
+    } else if guard_type.ends_with("MutexGuard")
+        || guard_type.ends_with("RwLockReadGuard")
+        || guard_type.ends_with("RwLockWriteGuard")
+        || guard_type.ends_with("RwLockUpgradableReadGuard")
+        || guard_type.ends_with("ReentrantMutexGuard")
+    {
+        (
+            format!(
+                "`{guard_type}` holds a synchronous OS lock across `.await`, which can block or deadlock other tasks sharing the executor thread"
+            ),
+            format!(
+                "in `{subject}`, drop `{guard_type}` before `.await` (scope the lock in `{{ ... }}` and clone or extract what you need), or switch to an async lock (`tokio::sync::Mutex` / `RwLock`) if it must stay locked across `.await`"
+            ),
+            "nothing else can contend on this lock while the future is suspended, and the awaited work cannot block on it",
+        )
+    } else {
+        (
+            format!(
+                "`{guard_type}` is marked as non-suspendable and stays alive across `.await` until dropped"
+            ),
+            format!(
+                "in `{subject}`, drop `{guard_type}` before `.await` (limit it to a sync block `{{ ... }}`) so it is not held while the task is suspended"
+            ),
+            "holding this guard across `.await` is safe in this executor because no concurrent task shares its thread-local or exclusive resource",
+        )
     }
 }
