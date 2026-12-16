@@ -177,10 +177,8 @@ fn fold_targets(crates: &mut [CrateFacts]) {
 }
 
 fn unsegment_path(path: &mut Vec<String>, segment: &str) {
-    if let Some((first, rest)) = path.split_first()
-        && first == segment
-    {
-        *path = rest.to_vec();
+    if path.first().is_some_and(|first| first == segment) {
+        path.remove(0);
     }
 }
 
@@ -609,13 +607,24 @@ fn merge_items(
         }
     }
 
+    let mut children_of: Vec<Vec<ItemId>> = vec![Vec::new(); program.items.len()];
+    let mut with_members: HashSet<ItemId> = HashSet::new();
     for (index, facts) in gate_facts.iter().enumerate() {
         if let Some(parent_id) = facts.parent.and_then(|key| key_to_id.get(key).copied())
             && let Some(item) = program.items.get_mut(index)
         {
             item.parent = Some(parent_id);
+            let child_id = ItemId::new(index);
+            if let Some(siblings) = children_of.get_mut(parent_id.index()) {
+                siblings.push(child_id);
+            }
+            if matches!(item.kind, ItemKind::Field | ItemKind::Variant) {
+                with_members.insert(parent_id);
+            }
         }
     }
+    program.children_of = children_of;
+    program.with_members = with_members;
 
     settle_item_gates(program, &gate_facts);
     key_to_id
@@ -666,15 +675,22 @@ fn settle_item_gates(program: &mut Program, gate_facts: &[ItemGateFacts<'_>]) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn merge_references_and_clocks<'a>(
     crates: &'a [CrateFacts],
     file_ids: &HashMap<String, FileId>,
     key_to_id: &HashMap<CanonicalKey, ItemId>,
     program: &mut Program,
 ) -> (Vec<WireAccess>, Vec<&'a RawForwarder>, Vec<&'a RawAccessor>) {
-    let mut seen_prod_refs: HashSet<RefDedupKey> = HashSet::new();
-    let mut seen_all_refs: HashSet<(RefDedupKey, bool)> = HashSet::new();
-    let mut references: Vec<(Reference, WireAccess)> = Vec::new();
+    let prod_refs: usize = crates
+        .iter()
+        .filter(|k| k.is_production_unit())
+        .map(|k| k.references.len())
+        .sum();
+    let total_refs: usize = crates.iter().map(|k| k.references.len()).sum();
+    let mut seen_prod_refs: HashSet<RefDedupKey> = HashSet::with_capacity(prod_refs);
+    let mut seen_all_refs: HashSet<(RefDedupKey, bool)> = HashSet::with_capacity(total_refs);
+    let mut references: Vec<(Reference, WireAccess)> = Vec::with_capacity(prod_refs);
     let mut raw_forwarders: Vec<&'a RawForwarder> = Vec::new();
     let mut raw_accessors: Vec<&'a RawAccessor> = Vec::new();
     let mut seen_clocks: HashSet<(FileId, u32, Option<ItemId>, String)> = HashSet::new();
@@ -1169,6 +1185,7 @@ fn merge_traits(
                 .as_deref()
                 .and_then(|path| file_ids.get(path).copied());
             seen_traits.insert(item, program.traits.len());
+            program.trait_ids.insert(item);
             program.traits.push(TraitInfo {
                 item,
                 file,

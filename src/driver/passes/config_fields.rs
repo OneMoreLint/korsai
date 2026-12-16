@@ -2,8 +2,7 @@
 //! fills in, every read of a workspace field outside derive-generated code, and the types that
 //! production code deserializes or serializes.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rustc_ast::tokenstream::TokenTree;
 use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind};
@@ -20,7 +19,7 @@ use korsai::wire::{
 };
 
 use crate::errors::{self, DeadCodeSuppression};
-use crate::files::span_location;
+use crate::files::FilePathCache;
 use crate::keys::KeyBuilder;
 use crate::{paths, types};
 
@@ -29,22 +28,23 @@ pub fn extract<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
     production: bool,
     facts: &mut CrateFacts,
 ) {
     if production {
-        facts.config_fields = config_fields(tcx, keys, models, ws_root);
+        facts.config_fields = config_fields(tcx, keys, models, paths);
     }
     let mut walker = Walker {
         tcx,
         keys,
         models,
-        ws_root,
+        paths,
         production,
         typeck: None,
         reads: BTreeMap::new(),
         uses: BTreeSet::new(),
+        callee_has_config_bound: HashMap::new(),
     };
     for owner in tcx.hir_body_owners() {
         if in_derived_code(tcx, owner) {
@@ -154,6 +154,7 @@ fn in_derived_code(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
 /// Workspace types whose config trait impl is derived in this crate.
 fn derived_configs(tcx: TyCtxt<'_>, models: &ActiveModels) -> Vec<(LocalDefId, ConfigSource)> {
     let mut configs: Vec<(LocalDefId, ConfigSource)> = Vec::new();
+    let mut index: HashMap<LocalDefId, usize> = HashMap::new();
     for item_id in tcx.hir_crate_items(()).free_items() {
         let item = tcx.hir_item(item_id);
         let ItemKind::Impl(imp) = &item.kind else {
@@ -177,9 +178,11 @@ fn derived_configs(tcx: TyCtxt<'_>, models: &ActiveModels) -> Vec<(LocalDefId, C
         if let ty::Adt(adt, _) = self_ty.kind()
             && let Some(local) = adt.did().as_local()
         {
-            match configs.iter_mut().find(|(known, _)| *known == local) {
-                Some((_, known)) => *known = (*known).min(source),
-                None => configs.push((local, source)),
+            if let Some(idx) = index.get(&local).copied() {
+                configs[idx].1 = configs[idx].1.min(source);
+            } else {
+                index.insert(local, configs.len());
+                configs.push((local, source));
             }
         }
     }
@@ -190,7 +193,7 @@ fn config_fields(
     tcx: TyCtxt<'_>,
     keys: &KeyBuilder<'_, '_>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
 ) -> Vec<RawConfigField> {
     let mut fields = Vec::new();
     for (adt_local, source) in derived_configs(tcx, models) {
@@ -222,7 +225,7 @@ fn config_fields(
                 let Node::Field(def) = tcx.hir_node_by_def_id(field_local) else {
                     continue;
                 };
-                let (file, line, column) = span_location(tcx, ws_root, def.ident.span);
+                let (file, line, column) = paths.span_location(tcx, def.ident.span);
                 let attrs = tcx.hir_attrs(def.hir_id);
                 let ty = tcx
                     .type_of(field.did)
@@ -291,11 +294,12 @@ struct Walker<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     models: &'a ActiveModels,
-    ws_root: &'a Path,
+    paths: &'a FilePathCache,
     production: bool,
     typeck: Option<&'tcx TypeckResults<'tcx>>,
     reads: BTreeMap<CanonicalKey, (String, u32, u32)>,
     uses: BTreeSet<RawConfigUse>,
+    callee_has_config_bound: HashMap<DefId, bool>,
 }
 
 impl<'tcx> Walker<'_, 'tcx> {
@@ -306,7 +310,7 @@ impl<'tcx> Walker<'_, 'tcx> {
         let Some(key) = self.keys.key_for_def(field) else {
             return;
         };
-        let (Some(file), line, column) = span_location(self.tcx, self.ws_root, span) else {
+        let (Some(file), line, column) = self.paths.span_location(self.tcx, span) else {
             return;
         };
         let at = (file, line, column);
@@ -376,6 +380,22 @@ impl<'tcx> Walker<'_, 'tcx> {
         }
     }
 
+    fn has_config_bound(&mut self, callee: DefId) -> bool {
+        if let Some(&cached) = self.callee_has_config_bound.get(&callee) {
+            return cached;
+        }
+        let preds = self.tcx.clauses_of(callee);
+        let found = preds.clauses.iter().any(|&(clause, _)| {
+            clause.as_trait_clause().is_some_and(|bound| {
+                bound_direction(self.tcx, bound.skip_binder().def_id(), self.models).is_some()
+            })
+        }) || preds
+            .parent
+            .is_some_and(|parent| self.has_config_bound(parent));
+        self.callee_has_config_bound.insert(callee, found);
+        found
+    }
+
     /// Records a production call whose callee is bounded by a config or `Serialize` trait.
     fn call(&mut self, typeck: &'tcx TypeckResults<'tcx>, expr: &'tcx Expr<'tcx>) {
         let (callee, args_at) = match expr.kind {
@@ -398,6 +418,9 @@ impl<'tcx> Walker<'_, 'tcx> {
             }
             _ => return,
         };
+        if !self.has_config_bound(callee) {
+            return;
+        }
         let Some(args) = typeck.node_args_opt(args_at) else {
             return;
         };

@@ -1804,17 +1804,16 @@ fn col_locations_point_at_names_calls_and_arms() {
         if path.ends_with("plan.json") {
             continue;
         }
-        let crate_facts: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-        for item in crate_facts["items"].as_array().unwrap() {
-            let name = item["name"].as_str().unwrap();
+        let crate_facts: korsai::wire::CrateFacts = serde_json::from_slice(bytes).unwrap();
+        for item in &crate_facts.items {
             if ["Mode::", "Shape::", "Config::", "Pair::"]
                 .iter()
-                .any(|prefix| name.starts_with(prefix))
+                .any(|prefix| item.name.starts_with(prefix))
             {
                 members.insert((
-                    name.to_owned(),
-                    item["line"].as_u64().unwrap(),
-                    item["column"].as_u64().unwrap(),
+                    item.name.clone(),
+                    u64::from(item.line),
+                    u64::from(item.column),
                 ));
             }
         }

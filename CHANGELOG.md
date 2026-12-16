@@ -10,6 +10,13 @@ All notable changes to `korsai` are documented here. The format follows
 
 - Nix flake (`flake.nix`, built with `flake-parts` and `oxalica/rust-overlay` from `rust-toolchain.toml`) exposing `packages.{default,korsai}`, `apps.{default,korsai}`, `devShells.default`, `overlays.default`, and offline `checks.smoke`, backed by the `pfaulabs.cachix.org` binary cache.
 
+### Changed
+
+- Major end-to-end performance improvements with zero changes to diagnostics or byte-identical determinism:
+  - **Compact wire format (`WIRE_VERSION` 45)**: interned string, module-path, and `CanonicalKey` tables plus bitpacked flags cut `target/korsai/facts/` size by ~5× and stream facts via `BufWriter`.
+  - **Phase 1 driver & Cargo**: cached `SourceFile` canonicalization (`FilePathCache`, eliminating repeated `realpath` syscalls on macro expansions), skipped production-only collectors on test targets and `tasks`/`awaits`/`stubs` on `example` targets, pre-filtered `tcx.optimized_mir` in `held-across-await` via `typeck` types with memoized `find_guard`, memoized `KeyBuilder` / `access` trait queries / `def_token` / `lex_code_tokens`, orphan-rule pre-filtered `Instance::try_resolve` and `clauses_of` instantiations, indexed `paths::lookup*`, switched driver flags to `--cap-lints=allow` (inspecting raw HIR lint attributes for `dead_code`), added `debug=0` / `opt-level=0` profile overrides and `--filter-platform` on `cargo metadata`, and disabled incremental artifacts in `CI` when `CARGO_INCREMENTAL` is unset.
+  - **Phase 2 analysis & parallelism**: parallelized fact reading (`read_facts`), rule execution (`lints::check`), and suppression scanning (`suppress::apply`) via `std::thread::scope`; skipped disabled rules and unnecessary `Graph`/`Liveness` construction (e.g. under `--profile slop` or `--only`); eliminated quadratic/cubic bottlenecks in `impl-away-from-type`, `unwired-code` (`delete_items`), `shim-reexport`, `single-instantiation-generic`, `Program::filled_by_dispatch`, `blocking-in-async`, `single-impl-trait`, `synonym-function`, `duplicate-body`, `pub-without-workspace-user`, `forwarding-wrapper`, `time-in-test`, `Graph::new`, and zero-allocation `Tree::common_ancestor` / O(1) `package_of` & `is_test`.
+
 ## [0.9.3] - 2026-12-16
 
 ### Added

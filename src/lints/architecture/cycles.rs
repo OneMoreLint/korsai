@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::facts::{ItemId, ItemKind, NodeId, NodeKind, Program, Reference, Tree};
 use crate::graph::circles;
@@ -75,83 +75,139 @@ fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) ->
                 && program.tree.is_within(item.owner, parent.owner)))
 }
 
-/// The circle of sibling modules that moving the items of an `impl` block into `destination`
-/// closes, from the module that holds `destination` back to it: a module that the items use
-/// reaches `destination` through the code that stays. A
-/// reference outside an item, such as a `use` line or the header of an `impl`, counts on neither
-/// side. An inherent method counts as code of its type's module, wherever it is written.
-pub(super) fn move_closes_circle(
-    program: &Program,
-    destination: NodeId,
-    in_block: impl Fn(ItemId) -> bool,
-) -> Option<Vec<NodeId>> {
-    let tree = &program.tree;
-    let structural = |reference: &&Reference| {
-        !reference.test
-            && !reference.foreign_macro
-            && reference.holder.is_some()
-            && program
-                .item(reference.item)
-                .is_some_and(|item| !item.is_test() && item.kind != ItemKind::Impl)
-    };
-    let reached: BTreeSet<NodeId> = program
-        .references
-        .iter()
-        .filter(structural)
-        .filter(|reference| reference.holder.is_some_and(&in_block))
-        .filter_map(|reference| home(program, reference.item))
-        .collect();
-    let mut tried = BTreeSet::new();
-    for module in reached {
-        let Some((parent, target, start)) = siblings(tree, destination, module) else {
-            continue;
-        };
-        if !tried.insert((parent, start)) {
-            continue;
-        }
-        let mut edges: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
-        for reference in program
-            .references
-            .iter()
-            .filter(structural)
-            .filter(|reference| !reference.holder.is_some_and(&in_block))
-        {
-            let (Some(from), Some(to)) = (
-                reference.holder.and_then(|holder| home(program, holder)),
-                home(program, reference.item),
-            ) else {
+/// Precomputed structural sibling-module edge counts and per-holder reference index for
+/// checking whether moving an `impl` block closes a cycle of sibling modules.
+pub(super) struct MoveCycleIndex {
+    refs_by_holder: HashMap<ItemId, Vec<usize>>,
+    edge_counts: HashMap<NodeId, HashMap<NodeId, BTreeMap<NodeId, usize>>>,
+}
+
+pub(super) struct BlockRefs {
+    reached: BTreeSet<NodeId>,
+    counts: HashMap<(NodeId, NodeId, NodeId), usize>,
+}
+
+impl MoveCycleIndex {
+    pub(super) fn new(program: &Program) -> Self {
+        let mut refs_by_holder: HashMap<ItemId, Vec<usize>> = HashMap::new();
+        let mut edge_counts: HashMap<NodeId, HashMap<NodeId, BTreeMap<NodeId, usize>>> =
+            HashMap::new();
+        for (index, reference) in program.references.iter().enumerate() {
+            if reference.test {
+                continue;
+            }
+            let Some(holder) = reference.holder else {
                 continue;
             };
-            if let Some((common, from, to)) = siblings(tree, from, to)
-                && common == parent
+            refs_by_holder.entry(holder).or_default().push(index);
+            if !is_structural(program, reference) {
+                continue;
+            }
+            if let (Some(from), Some(to)) = (home(program, holder), home(program, reference.item))
+                && let Some((common, from, to)) = siblings(&program.tree, from, to)
             {
-                edges.entry(from).or_default().insert(to);
+                *edge_counts
+                    .entry(common)
+                    .or_default()
+                    .entry(from)
+                    .or_default()
+                    .entry(to)
+                    .or_default() += 1;
             }
         }
-        let mut came_from: BTreeMap<NodeId, NodeId> = BTreeMap::new();
-        let mut seen = BTreeSet::from([start]);
-        let mut queue = vec![start];
-        while let Some(at) = queue.pop() {
-            if at == target {
-                let mut circle = vec![target];
-                let mut back = at;
-                while let Some(&previous) = came_from.get(&back) {
-                    circle.push(previous);
-                    back = previous;
-                }
-                circle.reverse();
-                circle.insert(0, target);
-                return Some(circle);
-            }
-            for &next in edges.get(&at).into_iter().flatten() {
-                if seen.insert(next) {
-                    came_from.insert(next, at);
-                    queue.push(next);
-                }
-            }
+        Self {
+            refs_by_holder,
+            edge_counts,
         }
     }
-    None
+
+    pub(super) fn refs_of(&self, holder: ItemId) -> &[usize] {
+        self.refs_by_holder.get(&holder).map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn block_refs(&self, program: &Program, holders: &[ItemId]) -> BlockRefs {
+        let mut reached = BTreeSet::new();
+        let mut counts: HashMap<(NodeId, NodeId, NodeId), usize> = HashMap::new();
+        for &holder in holders {
+            let from = home(program, holder);
+            for &ref_index in self.refs_of(holder) {
+                let Some(reference) = program.references.get(ref_index) else {
+                    continue;
+                };
+                if !is_structural(program, reference) {
+                    continue;
+                }
+                let Some(to) = home(program, reference.item) else {
+                    continue;
+                };
+                reached.insert(to);
+                if let Some(from) = from
+                    && let Some((common, from, to)) = siblings(&program.tree, from, to)
+                {
+                    *counts.entry((common, from, to)).or_default() += 1;
+                }
+            }
+        }
+        BlockRefs { reached, counts }
+    }
+
+    /// The circle of sibling modules that moving the items of an `impl` block into `destination`
+    /// closes, from the module that holds `destination` back to it: a module that the items use
+    /// reaches `destination` through the code that stays. A
+    /// reference outside an item, such as a `use` line or the header of an `impl`, counts on neither
+    /// side. An inherent method counts as code of its type's module, wherever it is written.
+    pub(super) fn move_closes_circle(
+        &self,
+        tree: &Tree,
+        destination: NodeId,
+        block: &BlockRefs,
+    ) -> Option<Vec<NodeId>> {
+        let mut tried = BTreeSet::new();
+        for &module in &block.reached {
+            let Some((parent, target, start)) = siblings(tree, destination, module) else {
+                continue;
+            };
+            if !tried.insert((parent, start)) {
+                continue;
+            }
+            let Some(parent_edges) = self.edge_counts.get(&parent) else {
+                continue;
+            };
+            let mut came_from: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+            let mut seen = BTreeSet::from([start]);
+            let mut queue = vec![start];
+            while let Some(at) = queue.pop() {
+                if at == target {
+                    let mut circle = vec![target];
+                    let mut back = at;
+                    while let Some(&previous) = came_from.get(&back) {
+                        circle.push(previous);
+                        back = previous;
+                    }
+                    circle.reverse();
+                    circle.insert(0, target);
+                    return Some(circle);
+                }
+                for (&next, &total) in parent_edges.get(&at).into_iter().flatten() {
+                    let excluded = block.counts.get(&(parent, at, next)).copied().unwrap_or(0);
+                    if total > excluded && seen.insert(next) {
+                        came_from.insert(next, at);
+                        queue.push(next);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+fn is_structural(program: &Program, reference: &Reference) -> bool {
+    !reference.test
+        && !reference.foreign_macro
+        && reference.holder.is_some()
+        && program
+            .item(reference.item)
+            .is_some_and(|item| !item.is_test() && item.kind != ItemKind::Impl)
 }
 
 fn home(program: &Program, item_id: ItemId) -> Option<NodeId> {

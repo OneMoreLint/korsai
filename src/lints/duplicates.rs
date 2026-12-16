@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::report::{
     clickable, delete_items, handwritten, item_display, item_location, legit, listed,
 };
 use super::{Diagnostic, Lint, Location};
 use crate::diagnostic::{Change, Edit};
-use crate::facts::{BodyHash, Callee, ItemId, NodeId, Program, Wrapper};
+use crate::facts::{BodyHash, Callee, ItemId, NodeId, Program, Reference, Wrapper};
 
 /// Bodies with fewer expressions are too small to call a copy (`self.items.len()`).
 const MIN_EXACT_SIZE: u32 = 8;
@@ -51,9 +51,27 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             getters.entry(reading).or_default().push(getter);
         }
     }
-    let mut diagnostics: Vec<Diagnostic> = getters
+    let groups: Vec<((ItemId, ItemId, Reading), Vec<ItemId>)> = getters
         .into_iter()
         .filter(|(_, getters)| getters.len() > 1)
+        .collect();
+    let refs_by_item = if groups.is_empty() {
+        HashMap::new()
+    } else {
+        let getter_set: HashSet<ItemId> = groups
+            .iter()
+            .flat_map(|(_, list)| list.iter().copied())
+            .collect();
+        let mut by_item: HashMap<ItemId, Vec<&Reference>> = HashMap::new();
+        for reference in &program.references {
+            if getter_set.contains(&reference.item) {
+                by_item.entry(reference.item).or_default().push(reference);
+            }
+        }
+        by_item
+    };
+    let mut diagnostics: Vec<Diagnostic> = groups
+        .into_iter()
         .filter_map(|((owner, field, _), getters)| {
             let owner_name = item_display(program, owner)?;
             let field = bare_name(program, field)?;
@@ -67,7 +85,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
                     "the getters of `{owner_name}` are the same read under names that callers of different layers use, and they cannot be merged"
                 ),
             };
-            let edits = merge_getters(program, field, &getters);
+            let edits = merge_getters(program, &refs_by_item, field, &getters);
             diagnostic(program, &shared, getters).map(|found| Diagnostic { edits, ..found })
         })
         .collect();
@@ -78,14 +96,19 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 /// Keeps one of `getters` and points the callers of the others at it, then deletes them. It
 /// keeps an exported getter over one that is not, then the one named after the field, then
 /// the most called. None when a macro of another package calls one, or a getter cannot go.
-fn merge_getters(program: &Program, field: &str, getters: &[ItemId]) -> Vec<Edit> {
-    let calls = |id: ItemId| program.references.iter().filter(move |r| r.item == id);
+fn merge_getters(
+    program: &Program,
+    refs_by_item: &HashMap<ItemId, Vec<&Reference>>,
+    field: &str,
+    getters: &[ItemId],
+) -> Vec<Edit> {
+    let calls = |id: ItemId| refs_by_item.get(&id).map_or(&[][..], Vec::as_slice);
     let Some(keep) = getters.iter().copied().max_by_key(|&id| {
         let item = program.item(id);
         (
             item.is_some_and(|item| item.exported),
             bare_name(program, id) == Some(field),
-            calls(id).count(),
+            calls(id).len(),
             std::cmp::Reverse(id),
         )
     }) else {
@@ -99,7 +122,7 @@ fn merge_getters(program: &Program, field: &str, getters: &[ItemId]) -> Vec<Edit
         let Some(from) = bare_name(program, other) else {
             return Vec::new();
         };
-        for call in calls(other) {
+        for &call in calls(other) {
             let Some(file) = program.file(call.file).filter(|_| !call.foreign_macro) else {
                 return Vec::new();
             };
@@ -301,6 +324,9 @@ pub fn bodies(program: &Program) -> Vec<Diagnostic> {
     }
     let mut diagnostics = Vec::new();
     for group in near.into_values() {
+        if group.len() < 2 {
+            continue;
+        }
         let Some(head) = group.first().copied() else {
             continue;
         };
@@ -319,7 +345,7 @@ pub fn bodies(program: &Program) -> Vec<Diagnostic> {
             exact.entry(body.exact).or_default().push(body);
         }
         for copies in exact.into_values() {
-            if packages(program, &copies).len() > 1 {
+            if copies.len() >= 2 && packages(program, &copies).len() > 1 {
                 diagnostics.extend(body_diagnostic(program, &copies, Likeness::Identical));
             }
         }

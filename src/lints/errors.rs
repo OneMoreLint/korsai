@@ -7,14 +7,7 @@ use super::report::{
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{ErrorTextMatch, FileId, Item, ItemId, Program, SwallowedError, Visibility};
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut diagnostics = check_silent_errors(program);
-    diagnostics.extend(check_stringly_errors(program));
-    diagnostics.extend(check_matched_texts(program));
-    diagnostics
-}
-
-fn check_silent_errors(program: &Program) -> Vec<Diagnostic> {
+pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<(FileId, Option<ItemId>), Vec<&SwallowedError>> = BTreeMap::new();
     for swallowed in &program.swallowed_errors {
         let Some(file) = program.file(swallowed.file) else {
@@ -88,7 +81,7 @@ fn report_silent(
     })
 }
 
-fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
+pub fn stringly_errors(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (index, item) in program.items.iter().enumerate() {
         if item.is_test() || !item.stringly_error {
@@ -135,7 +128,7 @@ fn check_stringly_errors(program: &Program) -> Vec<Diagnostic> {
     diagnostics
 }
 
-fn check_matched_texts(program: &Program) -> Vec<Diagnostic> {
+pub fn matched_texts(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<ItemId, Vec<&ErrorTextMatch>> = BTreeMap::new();
     for found in &program.error_text_matches {
         let Some(file) = program.file(found.file) else {

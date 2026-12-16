@@ -8,13 +8,7 @@ use crate::lints::{Diagnostic, Lint};
 
 /// `bool` parameters of workspace functions that production calls fill with a value written in
 /// the code, where the function's name does not say what the value means.
-pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut diagnostics = bool_literal_arguments(program);
-    diagnostics.extend(tuple_returns_indexed(program));
-    diagnostics
-}
-
-fn bool_literal_arguments(program: &Program) -> Vec<Diagnostic> {
+pub fn bool_literal_arguments(program: &Program) -> Vec<Diagnostic> {
     let mut by_param: BTreeMap<(ItemId, u32), Vec<&BoolArg>> = BTreeMap::new();
     for arg in &program.bool_args {
         if program.file(arg.file).is_none_or(|file| file.generated) {
@@ -98,7 +92,7 @@ fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagno
 }
 
 /// Workspace functions that return a tuple whose fields production calls read by position.
-fn tuple_returns_indexed(program: &Program) -> Vec<Diagnostic> {
+pub fn tuple_returns_indexed(program: &Program) -> Vec<Diagnostic> {
     let mut by_callee: BTreeMap<ItemId, Vec<&TupleIndex>> = BTreeMap::new();
     for read in &program.tuple_indexes {
         if program.file(read.file).is_none_or(|file| file.generated) {

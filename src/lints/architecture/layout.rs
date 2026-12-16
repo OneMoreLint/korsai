@@ -10,13 +10,17 @@ const MOST_LINES: usize = 2_000;
 
 const ROOT_FILES: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut diagnostics: Vec<Diagnostic> = program
+pub fn long_files(program: &Program) -> Vec<Diagnostic> {
+    program
         .files
         .iter()
         .filter(|file| !file.test && !file.generated && file.prod_lines > MOST_LINES)
         .map(long_file)
-        .collect();
+        .collect()
+}
+
+pub fn wide_directories(program: &Program) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
     let mut directories: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut packages: BTreeMap<&str, BTreeMap<NodeId, BTreeSet<&str>>> = BTreeMap::new();
     for file in program.files.iter().filter(|file| !file.test) {

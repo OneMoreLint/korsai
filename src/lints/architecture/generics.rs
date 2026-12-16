@@ -165,12 +165,9 @@ fn tests_fill_another_type(
         used.kind == ArgKind::Named
             && used.text != only.text
             && ignored.iter().all(|arg| arg.text != used.text)
-            && used.key.is_none_or(|key| {
-                program.items.iter().any(|item| {
-                    item.parent == Some(key)
-                        && matches!(item.kind, ItemKind::Field | ItemKind::Variant)
-                })
-            })
+            && used
+                .key
+                .is_none_or(|key| program.with_members.contains(&key))
     })
 }
 

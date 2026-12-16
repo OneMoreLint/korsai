@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use rustc_hir as hir;
@@ -17,6 +18,8 @@ pub struct KeyBuilder<'a, 'tcx> {
     /// primary target (see [`target_segment`]).
     target_segment: Option<String>,
     lib_crate_to_package: HashMap<&'a str, &'a str>,
+    key_cache: RefCell<HashMap<DefId, Option<CanonicalKey>>>,
+    module_path_cache: RefCell<HashMap<DefId, Vec<String>>>,
 }
 
 impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
@@ -32,6 +35,8 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
             current_package: &target.package,
             target_segment: target_segment(target),
             lib_crate_to_package,
+            key_cache: RefCell::new(HashMap::new()),
+            module_path_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -54,6 +59,9 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     }
 
     pub fn module_path(&self, def_id: DefId) -> Vec<String> {
+        if let Some(cached) = self.module_path_cache.borrow().get(&def_id) {
+            return cached.clone();
+        }
         let mut path = Vec::new();
         let local = def_id.is_local();
         let mut cursor = if matches!(self.tcx.def_kind(def_id), DefKind::Mod) {
@@ -71,6 +79,9 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
             path.push(segment.clone());
         }
         path.reverse();
+        self.module_path_cache
+            .borrow_mut()
+            .insert(def_id, path.clone());
         path
     }
 
@@ -107,6 +118,15 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     }
 
     pub fn key_for_def(&self, def_id: DefId) -> Option<CanonicalKey> {
+        if let Some(cached) = self.key_cache.borrow().get(&def_id) {
+            return cached.clone();
+        }
+        let computed = self.compute_key_for_def(def_id);
+        self.key_cache.borrow_mut().insert(def_id, computed.clone());
+        computed
+    }
+
+    fn compute_key_for_def(&self, def_id: DefId) -> Option<CanonicalKey> {
         let package = self.package_for_def(def_id)?;
         if !self.is_top_level_def(def_id) {
             return None;

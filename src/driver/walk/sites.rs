@@ -1,14 +1,13 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use rustc_middle::ty::TyCtxt;
-use rustc_span::{BytePos, ExpnKind, MacroKind, SourceFile, Span};
+use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::wire::RawFile;
 
-use crate::files::{
-    file_name_to_path, file_stats, one_based, relative_path, span_file_path, span_location,
-};
+use crate::files::{FilePathCache, file_stats, one_based};
 
 /// A place in the workspace: a path relative to the workspace root, a 1-based line and a
 /// 1-based character column.
@@ -24,9 +23,8 @@ pub struct Site {
 /// beyond the crate's module files (`include!`d files, files of local macros).
 pub struct Sites<'tcx> {
     tcx: TyCtxt<'tcx>,
-    ws_root: PathBuf,
+    paths: Rc<FilePathCache>,
     manifest_dir: PathBuf,
-    files: HashMap<BytePos, Option<PathBuf>>,
     known: BTreeSet<String>,
     /// Files outside the module files, in the order the walk first reached them.
     included: Vec<RawFile>,
@@ -35,25 +33,17 @@ pub struct Sites<'tcx> {
 impl<'tcx> Sites<'tcx> {
     pub fn new(
         tcx: TyCtxt<'tcx>,
-        ws_root: &Path,
+        paths: Rc<FilePathCache>,
         manifest_dir: &Path,
         module_files: BTreeSet<String>,
     ) -> Sites<'tcx> {
         Sites {
             tcx,
-            ws_root: ws_root.to_path_buf(),
+            paths,
             manifest_dir: manifest_dir.to_path_buf(),
-            files: HashMap::new(),
             known: module_files,
             included: Vec::new(),
         }
-    }
-
-    fn cached_file_path(&mut self, file: &SourceFile) -> Option<PathBuf> {
-        self.files
-            .entry(file.start_pos)
-            .or_insert_with(|| file_name_to_path(&file.name))
-            .clone()
     }
 
     /// Where code at `span` is written: an `include!`d workspace file keeps its own place,
@@ -64,8 +54,7 @@ impl<'tcx> Sites<'tcx> {
         let keeps_own_place = !span.from_expansion()
             || (is_include(span) && {
                 let file = source_map.lookup_source_file(span.lo());
-                self.cached_file_path(&file)
-                    .is_some_and(|path| path.starts_with(&self.ws_root))
+                self.paths.is_in_ws_root(&file)
             });
         let effective = if keeps_own_place {
             span
@@ -74,9 +63,9 @@ impl<'tcx> Sites<'tcx> {
         };
         let loc = source_map.lookup_char_pos(effective.lo());
         let end = source_map.lookup_char_pos(effective.hi());
-        let abs = self.cached_file_path(&loc.file)?;
-        let rel = relative_path(&self.ws_root, &abs)?;
+        let rel = self.paths.rel_path(&loc.file)?;
         if !self.known.contains(&rel) {
+            let abs = self.paths.abs_path(&loc.file)?;
             let (lines, generated) = file_stats(&abs);
             self.known.insert(rel.clone());
             self.included.push(RawFile {
@@ -97,13 +86,12 @@ impl<'tcx> Sites<'tcx> {
 
     /// Where the text of `span` is, also inside the body of a macro, without recording the
     /// file. `None` outside the workspace.
-    pub fn text_position(&mut self, span: Span) -> Option<Site> {
+    pub fn text_position(&self, span: Span) -> Option<Site> {
         let source_map = self.tcx.sess.source_map();
         let loc = source_map.lookup_char_pos(span.lo());
         let end = source_map.lookup_char_pos(span.hi());
-        let abs = self.cached_file_path(&loc.file)?;
         Some(Site {
-            file: relative_path(&self.ws_root, &abs)?,
+            file: self.paths.rel_path(&loc.file)?,
             line: one_based(loc.line),
             column: one_based(loc.col_display + 1),
             end: (one_based(end.line), one_based(end.col_display + 1)),
@@ -113,7 +101,7 @@ impl<'tcx> Sites<'tcx> {
     /// Where a definition is written, its macro call site for an expansion; the file is
     /// `None` outside the workspace.
     pub fn definition(&self, span: Span) -> (Option<String>, u32, u32) {
-        span_location(self.tcx, &self.ws_root, span)
+        self.paths.span_location(self.tcx, span)
     }
 
     /// Code another package wrote: an expansion (other than `include!`) whose own span lies
@@ -122,10 +110,8 @@ impl<'tcx> Sites<'tcx> {
         if !span.from_expansion() || is_include(span) {
             return false;
         }
-        let Some(file) = span_file_path(self.tcx.sess.source_map(), span) else {
-            return true;
-        };
-        !file.starts_with(&self.manifest_dir)
+        let file = self.tcx.sess.source_map().lookup_source_file(span.lo());
+        !self.paths.is_in_dir(&file, &self.manifest_dir)
     }
 
     pub fn into_included(self) -> Vec<RawFile> {

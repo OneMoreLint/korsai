@@ -102,18 +102,27 @@ impl<'a> ClockGraph<'a> {
             }
         }
 
+        let mut helper_callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+        for (&callee, callers) in &incoming {
+            if is_test_helper(program, callee) {
+                for &caller in callers {
+                    helper_callees.entry(caller).or_default().push(callee);
+                }
+            }
+        }
+
         // Upward: a test calling a helper that pauses Tokio's clock runs paused too.
         propagate_up_set(&incoming, &mut paused, |_, callee| {
             !program.item(callee).is_some_and(|item| item.own_test)
         });
         // Downward: a test helper whose every caller runs paused runs paused too.
-        propagate_down_set(program, &incoming, &mut paused);
+        propagate_down_set(&incoming, &helper_callees, &mut paused);
         // Downward: a test helper whose every caller is `#[ignore]` / env-gated is skipped too.
-        propagate_down_set(program, &incoming, &mut skipped);
+        propagate_down_set(&incoming, &helper_callees, &mut skipped);
 
         // Upward: callers of functions doing real I/O or reading the wall clock reach them too.
         propagate_up_map(&incoming, &mut real_io);
-        propagate_down_map(program, &incoming, &mut real_io);
+        propagate_down_map(&incoming, &helper_callees, &mut real_io);
         propagate_up_map(&incoming, &mut wall_clock);
 
         ClockGraph {
@@ -171,45 +180,50 @@ fn propagate_up_set(
     set: &mut HashSet<ItemId>,
     can_step: impl Fn(ItemId, ItemId) -> bool,
 ) {
+    let mut frontier: Vec<ItemId> = set.iter().copied().collect();
+    for _ in 0..PROPAGATION_DEPTH {
+        let mut next = Vec::new();
+        for callee in frontier {
+            for &caller in callers_of.get(&callee).into_iter().flatten() {
+                if can_step(caller, callee) && set.insert(caller) {
+                    next.push(caller);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+}
+
+fn propagate_down_set(
+    callers_of: &HashMap<ItemId, Vec<ItemId>>,
+    helper_callees: &HashMap<ItemId, Vec<ItemId>>,
+    set: &mut HashSet<ItemId>,
+) {
+    let mut frontier: Vec<ItemId> = set.iter().copied().collect();
     for _ in 0..PROPAGATION_DEPTH {
         let mut added = Vec::new();
-        for (&callee, callers) in callers_of {
-            if !set.contains(&callee) {
-                continue;
-            }
-            for &caller in callers {
-                if !set.contains(&caller) && can_step(caller, callee) {
-                    added.push(caller);
+        let mut checked: HashSet<ItemId> = HashSet::new();
+        for caller in frontier {
+            for &callee in helper_callees.get(&caller).into_iter().flatten() {
+                if set.contains(&callee) || !checked.insert(callee) {
+                    continue;
+                }
+                let Some(callers) = callers_of.get(&callee) else {
+                    continue;
+                };
+                if !callers.is_empty() && callers.iter().all(|c| set.contains(c)) {
+                    added.push(callee);
                 }
             }
         }
         if added.is_empty() {
             break;
         }
-        set.extend(added);
-    }
-}
-
-fn propagate_down_set(
-    program: &Program,
-    callers_of: &HashMap<ItemId, Vec<ItemId>>,
-    set: &mut HashSet<ItemId>,
-) {
-    for _ in 0..PROPAGATION_DEPTH {
-        let mut added = Vec::new();
-        for (&callee, callers) in callers_of {
-            if !set.contains(&callee)
-                && !callers.is_empty()
-                && is_test_helper(program, callee)
-                && callers.iter().all(|caller| set.contains(caller))
-            {
-                added.push(callee);
-            }
-        }
-        if added.is_empty() {
-            break;
-        }
-        set.extend(added);
+        set.extend(added.iter().copied());
+        frontier = added;
     }
 }
 
@@ -227,21 +241,23 @@ fn propagate_up_map<'a>(
     callers_of: &HashMap<ItemId, Vec<ItemId>>,
     reached: &mut HashMap<ItemId, &'a str>,
 ) {
+    let mut frontier: Vec<ItemId> = reached.keys().copied().collect();
     for _ in 0..PROPAGATION_DEPTH {
-        let mut updates: Vec<(ItemId, &'a str)> = Vec::new();
-        for (&callee, callers) in callers_of {
+        let mut updates: HashMap<ItemId, &'a str> = HashMap::new();
+        for callee in frontier {
             let Some(&call) = reached.get(&callee) else {
                 continue;
             };
-            for &caller in callers {
+            for &caller in callers_of.get(&callee).into_iter().flatten() {
                 if reached.get(&caller).is_none_or(|&existing| call < existing) {
-                    updates.push((caller, call));
+                    record_smallest(&mut updates, caller, call);
                 }
             }
         }
         if updates.is_empty() {
             break;
         }
+        frontier = updates.keys().copied().collect();
         for (caller, call) in updates {
             record_smallest(reached, caller, call);
         }
@@ -249,34 +265,35 @@ fn propagate_up_map<'a>(
 }
 
 fn propagate_down_map<'a>(
-    program: &Program,
     callers_of: &HashMap<ItemId, Vec<ItemId>>,
+    helper_callees: &HashMap<ItemId, Vec<ItemId>>,
     reached: &mut HashMap<ItemId, &'a str>,
 ) {
+    let mut frontier: Vec<ItemId> = reached.keys().copied().collect();
     for _ in 0..PROPAGATION_DEPTH {
-        let mut updates: Vec<(ItemId, &'a str)> = Vec::new();
-        for (&callee, callers) in callers_of {
-            if reached.contains_key(&callee)
-                || callers.is_empty()
-                || !is_test_helper(program, callee)
-            {
-                continue;
-            }
-            if callers.iter().all(|caller| reached.contains_key(caller))
-                && let Some(&best) = callers
-                    .iter()
-                    .filter_map(|caller| reached.get(caller))
-                    .min()
-            {
-                updates.push((callee, best));
+        let mut updates: HashMap<ItemId, &'a str> = HashMap::new();
+        let mut checked: HashSet<ItemId> = HashSet::new();
+        for caller in frontier {
+            for &callee in helper_callees.get(&caller).into_iter().flatten() {
+                if reached.contains_key(&callee) || !checked.insert(callee) {
+                    continue;
+                }
+                let Some(callers) = callers_of.get(&callee) else {
+                    continue;
+                };
+                if !callers.is_empty()
+                    && callers.iter().all(|c| reached.contains_key(c))
+                    && let Some(&best) = callers.iter().filter_map(|c| reached.get(c)).min()
+                {
+                    updates.insert(callee, best);
+                }
             }
         }
         if updates.is_empty() {
             break;
         }
-        for (callee, call) in updates {
-            reached.insert(callee, call);
-        }
+        frontier = updates.keys().copied().collect();
+        reached.extend(updates);
     }
 }
 

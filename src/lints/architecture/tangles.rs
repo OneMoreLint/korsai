@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::facts::{ItemId, ItemKind, NodeId, Program};
+use crate::facts::{ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId};
 use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, legit, listed};
 use crate::lints::{Diagnostic, Lint};
@@ -54,11 +54,10 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     if graph.tangles.is_empty() {
         return Vec::new();
     }
-    let trait_ids: HashSet<ItemId> = program.traits.iter().map(|t| t.item).collect();
     let mut diagnostics = Vec::new();
     for (members, written) in graph.tangles.iter().zip(written) {
         if !is_all_generated(program, &written.modules)
-            && !is_single_module_recursion(program, graph, &trait_ids, &written.modules, members)
+            && !is_single_module_recursion(program, graph, &written.modules, members)
             && !is_static_lookup_table(program, graph, members)
             && (written.modules.len() > 1 || members.len() > HELD_IN_MIND)
         {
@@ -83,7 +82,6 @@ fn is_all_generated(program: &Program, modules: &BTreeSet<NodeId>) -> bool {
 fn is_single_module_recursion(
     program: &Program,
     graph: &Graph,
-    trait_ids: &HashSet<ItemId>,
     modules: &BTreeSet<NodeId>,
     members: &[ThingId],
 ) -> bool {
@@ -94,7 +92,7 @@ fn is_single_module_recursion(
             };
             program.item(item_id).is_some_and(|item| {
                 matches!(item.kind, ItemKind::Function | ItemKind::Constant)
-                    || (item.kind == ItemKind::Type && trait_ids.contains(&item_id))
+                    || (item.kind == ItemKind::Type && program.trait_ids.contains(&item_id))
             })
         })
 }

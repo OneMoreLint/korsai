@@ -152,19 +152,27 @@ pub fn wrappers<'tcx>(
         passing,
     };
 
-    let mut effects = Effects::default();
-    let mut visitor = EffectsVisitor {
-        func: &reader,
-        effects: &mut effects,
-    };
-    visitor.visit_expr(body.value);
-
     let forwarder = reader
         .forwarding(body.value)
         .and_then(|forwarding| reader.forwarder(forwarding));
-    let accessor = (!effects.computes && !effects.disqualified && !effects.ops.is_empty())
-        .then(|| reader.accessor(&effects))
-        .flatten();
+    let accessor = if reader.receiver
+        && reader.passing.is_some()
+        && reader
+            .parent_key
+            .is_some_and(|parent| parent.kind == WireItemKind::Type)
+    {
+        let mut effects = Effects::default();
+        let mut visitor = EffectsVisitor {
+            func: &reader,
+            effects: &mut effects,
+        };
+        visitor.visit_expr(body.value);
+        (!effects.computes && !effects.disqualified && !effects.ops.is_empty())
+            .then(|| reader.accessor(&effects))
+            .flatten()
+    } else {
+        None
+    };
 
     Wrappers {
         forwarder,
@@ -233,6 +241,9 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.effects.computes || self.effects.disqualified {
+            return;
+        }
         // Unwrap `?` and `.await` desugarings without walking synthetic Match/Branch calls.
         if let Some(inner) = access::peel_try_or_await(expr) {
             self.visit_expr(inner);
@@ -248,6 +259,7 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
                 from_vec = true;
             } else {
                 self.effects.computes = true;
+                return;
             }
         }
 
@@ -280,7 +292,9 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
             _ => {}
         }
 
-        intravisit::walk_expr(self, expr);
+        if !self.effects.computes && !self.effects.disqualified {
+            intravisit::walk_expr(self, expr);
+        }
     }
 }
 

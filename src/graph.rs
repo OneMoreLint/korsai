@@ -48,6 +48,10 @@ impl Graph {
                 known.push(used.index());
             }
         }
+        for known in &mut knows {
+            known.sort_unstable();
+            known.dedup();
+        }
         let tangles: Vec<Vec<ThingId>> = circles(&knows)
             .into_iter()
             .map(|members| members.into_iter().map(ThingId::new).collect())
@@ -130,17 +134,16 @@ fn uses(program: &Program, thing_of: &[Option<ThingId>]) -> Vec<Use> {
         let from = reference
             .holder
             .and_then(|holder| thing_in(thing_of, holder));
-        let through = Some(reference.item).filter(|&item| is_wrapper(item));
-        for (item, copies) in behind(program, reference) {
-            if thing_in(thing_of, item).is_some() {
-                uses.push(Use {
-                    reference: index,
-                    user: from,
-                    item,
-                    through,
-                    copies,
-                });
-            }
+        if is_wrapper(reference.item) {
+            push_behind(program, thing_of, index, from, reference, &mut uses);
+        } else if thing_in(thing_of, reference.item).is_some() {
+            uses.push(Use {
+                reference: index,
+                user: from,
+                item: reference.item,
+                through: None,
+                copies: reference.copies,
+            });
         }
     }
     uses
@@ -150,26 +153,49 @@ fn thing_in(thing_of: &[Option<ThingId>], item: ItemId) -> Option<ThingId> {
     thing_of.get(item.index()).copied().flatten()
 }
 
-fn behind(program: &Program, reference: &Reference) -> Vec<(ItemId, bool)> {
-    let mut used = Vec::new();
+fn push_behind(
+    program: &Program,
+    thing_of: &[Option<ThingId>],
+    reference_index: usize,
+    user: Option<ThingId>,
+    reference: &Reference,
+    out: &mut Vec<Use>,
+) {
+    let through = Some(reference.item);
+    let mut emit = |item: ItemId, copies: bool| {
+        if thing_in(thing_of, item).is_some() {
+            out.push(Use {
+                reference: reference_index,
+                user,
+                item,
+                through,
+                copies,
+            });
+        }
+    };
     let mut at = reference.item;
     for _ in 0..256 {
         match program.wrappers.get(&at) {
             Some(Wrapper::Forwarder { target, fields }) => {
-                used.extend(fields.iter().map(|&field| (field, true)));
+                for &field in fields {
+                    emit(field, true);
+                }
                 at = *target;
             }
             Some(Wrapper::Accessor { lent, copied, .. }) => {
-                used.extend(lent.iter().map(|&field| (field, reference.copies)));
-                used.extend(copied.iter().map(|&field| (field, true)));
-                return used;
+                for &field in lent {
+                    emit(field, reference.copies);
+                }
+                for &field in copied {
+                    emit(field, true);
+                }
+                return;
             }
             None => break,
         }
     }
     let direct = at == reference.item;
-    used.push((at, direct && reference.copies));
-    used
+    emit(at, direct && reference.copies);
 }
 
 pub fn circles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {

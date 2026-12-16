@@ -34,6 +34,7 @@ const STD_CRATES: [&str; 3] = ["core", "alloc", "std"];
 /// functions written by a macro are left out.
 pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawBodyHash> {
     let mut hashes = Vec::new();
+    let mut def_tokens: HashMap<DefId, String> = HashMap::new();
     for owner in tcx.hir_body_owners() {
         if !matches!(tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
             || tcx.def_span(owner).from_expansion()
@@ -49,7 +50,7 @@ pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawB
             continue;
         };
         let body = tcx.hir_body_owned_by(owner);
-        let mut print = Fingerprint::new(tcx, tcx.typeck(owner));
+        let mut print = Fingerprint::new(tcx, tcx.typeck(owner), &mut def_tokens);
         for input in decl.inputs {
             print.visit_ty_unambig(input);
         }
@@ -150,16 +151,15 @@ impl Frame {
 
     fn finish(mut self) -> (u64, u64) {
         let mut exact = self.exact;
-        for (child, _) in &self.children {
+        for &(child, _) in &self.children {
             exact = exact.bytes(&child.to_le_bytes());
         }
-        let mut near: Vec<u64> = self.children.drain(..).map(|(_, near)| near).collect();
-        if self.commutative {
-            near.sort_unstable();
+        if self.commutative && self.children.len() > 1 {
+            self.children.sort_unstable_by_key(|&(_, near)| near);
         }
-        let near = near
-            .iter()
-            .fold(self.near, |hash, child| hash.bytes(&child.to_le_bytes()));
+        let near = self.children.iter().fold(self.near, |hash, &(_, child)| {
+            hash.bytes(&child.to_le_bytes())
+        });
         (exact.finish(), near.finish())
     }
 }
@@ -178,9 +178,10 @@ impl Hasher for Feed {
     }
 }
 
-struct Fingerprint<'tcx> {
+struct Fingerprint<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
+    def_tokens: &'a mut HashMap<DefId, String>,
     locals: HashMap<HirId, u32>,
     frames: Vec<Frame>,
     /// Distinct outermost macro call sites already counted toward `size`.
@@ -189,11 +190,16 @@ struct Fingerprint<'tcx> {
     size: u32,
 }
 
-impl<'tcx> Fingerprint<'tcx> {
-    fn new(tcx: TyCtxt<'tcx>, typeck: &'tcx TypeckResults<'tcx>) -> Fingerprint<'tcx> {
+impl<'a, 'tcx> Fingerprint<'a, 'tcx> {
+    fn new(
+        tcx: TyCtxt<'tcx>,
+        typeck: &'tcx TypeckResults<'tcx>,
+        def_tokens: &'a mut HashMap<DefId, String>,
+    ) -> Fingerprint<'a, 'tcx> {
         Fingerprint {
             tcx,
             typeck,
+            def_tokens,
             locals: HashMap::new(),
             frames: vec![Frame::new()],
             macro_sites: HashSet::new(),
@@ -257,8 +263,14 @@ impl<'tcx> Fingerprint<'tcx> {
     }
 
     fn def(&mut self, did: DefId) {
-        let token = def_token(self.tcx, did);
-        self.text(&token);
+        let token = self
+            .def_tokens
+            .entry(did)
+            .or_insert_with(|| def_token(self.tcx, did));
+        if let Some(frame) = self.frames.last_mut() {
+            frame.exact = frame.exact.field(token.as_bytes());
+            frame.near = frame.near.field(token.as_bytes());
+        }
     }
 
     fn res(&mut self, res: Res) {
@@ -317,7 +329,7 @@ fn feed(hash: StableHash, value: &impl Hash) -> StableHash {
     feed.0
 }
 
-impl<'tcx> Visitor<'tcx> for Fingerprint<'tcx> {
+impl<'tcx> Visitor<'tcx> for Fingerprint<'_, 'tcx> {
     type NestedFilter = nested_filter::OnlyBodies;
 
     fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {

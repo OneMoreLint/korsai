@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
 use rustc_hir::{
@@ -312,68 +314,113 @@ pub fn result<'tcx>(
     })
 }
 
-/// Whether the place that `base` names is reached only through shared access: a `&T`, or a
-/// smart pointer with `Deref` and no `DerefMut`. Anything unproven is not shared.
-pub fn reached_shared<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: &TypeckResults<'tcx>,
-    base: &'tcx Expr<'tcx>,
-) -> bool {
-    let owner = typeck.hir_owner.def_id;
-    let mut at = base;
-    loop {
-        let ty = typeck.expr_ty(at);
-        match ty.kind() {
-            ty::Ref(_, _, mutbl) => return !mutbl.is_mut(),
-            ty::Adt(..) if derefs(tcx, owner.to_def_id(), ty) => {
-                return !derefs_mut(tcx, owner.to_def_id(), ty);
+/// Per-walker cache for type trait queries (`Deref`/`DerefMut`, `Copy`, `Freeze`) keyed by
+/// `(owner, erased_ty)`.
+#[derive(Default)]
+pub struct TypeQueries<'tcx> {
+    /// `None`: does not implement `Deref`; `Some(true)`: `Deref` without `DerefMut` (shared);
+    /// `Some(false)`: implements both `Deref` and `DerefMut`.
+    deref_shared: HashMap<(DefId, Ty<'tcx>), Option<bool>>,
+    copy: HashMap<(DefId, Ty<'tcx>), bool>,
+    interior_mut: HashMap<(DefId, Ty<'tcx>), bool>,
+}
+
+impl<'tcx> TypeQueries<'tcx> {
+    /// Whether the place that `base` names is reached only through shared access: a `&T`, or a
+    /// smart pointer with `Deref` and no `DerefMut`. Anything unproven is not shared.
+    pub fn reached_shared(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        typeck: &TypeckResults<'tcx>,
+        base: &'tcx Expr<'tcx>,
+    ) -> bool {
+        let owner = typeck.hir_owner.def_id.to_def_id();
+        let mut at = base;
+        loop {
+            let ty = typeck.expr_ty(at);
+            match ty.kind() {
+                ty::Ref(_, _, mutbl) => return !mutbl.is_mut(),
+                ty::Adt(..) => {
+                    if let Some(shared) = self.deref_shared_only(tcx, owner, ty) {
+                        return shared;
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+            match at.kind {
+                ExprKind::Field(inner, _)
+                | ExprKind::Index(inner, _, _)
+                | ExprKind::Unary(UnOp::Deref, inner)
+                | ExprKind::DropTemps(inner) => at = inner,
+                _ => return false,
+            }
         }
-        match at.kind {
-            ExprKind::Field(inner, _)
-            | ExprKind::Index(inner, _, _)
-            | ExprKind::Unary(UnOp::Deref, inner)
-            | ExprKind::DropTemps(inner) => at = inner,
-            _ => return false,
+    }
+
+    fn deref_shared_only(&mut self, tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> Option<bool> {
+        if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
+            return None;
         }
+        let erased = tcx.erase_and_anonymize_regions(ty);
+        if let Some(&cached) = self.deref_shared.get(&(owner, erased)) {
+            return cached;
+        }
+        let result = compute_deref_shared(tcx, owner, erased);
+        self.deref_shared.insert((owner, erased), result);
+        result
+    }
+
+    pub fn is_copy_or_shared_ref(&mut self, tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
+        if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
+            return false;
+        }
+        if matches!(ty.kind(), ty::Ref(_, _, Mutability::Not)) {
+            return true;
+        }
+        let erased = tcx.erase_and_anonymize_regions(ty);
+        *self.copy.entry((owner, erased)).or_insert_with(|| {
+            tcx.type_is_copy_modulo_regions(ty::TypingEnv::non_body_analysis(tcx, owner), erased)
+        })
+    }
+
+    pub fn has_interior_mutability(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        owner: DefId,
+        ty: Ty<'tcx>,
+    ) -> bool {
+        if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
+            return true;
+        }
+        let erased = tcx.erase_and_anonymize_regions(ty);
+        if let Some(&cached) = self.interior_mut.get(&(owner, erased)) {
+            return cached;
+        }
+        let result = compute_interior_mutability(tcx, owner, erased);
+        self.interior_mut.insert((owner, erased), result);
+        result
     }
 }
 
-fn derefs<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
-    implements(tcx, owner, ty, tcx.lang_items().deref_trait())
-}
-
-fn derefs_mut<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
-    implements(tcx, owner, ty, tcx.lang_items().deref_mut_trait())
-}
-
-fn implements<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>, tr: Option<DefId>) -> bool {
-    if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
-        return false;
-    }
+fn compute_deref_shared<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> Option<bool> {
+    let deref = tcx.lang_items().deref_trait()?;
+    let param_env = tcx.param_env(owner);
     let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
-    tr.is_some_and(|tr| {
+    if !infcx
+        .type_implements_trait(deref, [ty], param_env)
+        .must_apply_modulo_regions()
+    {
+        return None;
+    }
+    let derefs_mut = tcx.lang_items().deref_mut_trait().is_some_and(|deref_mut| {
         infcx
-            .type_implements_trait(tr, [ty], tcx.param_env(owner))
+            .type_implements_trait(deref_mut, [ty], param_env)
             .must_apply_modulo_regions()
-    })
+    });
+    Some(!derefs_mut)
 }
 
-pub fn is_copy_or_shared_ref<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
-    if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
-        return false;
-    }
-    if matches!(ty.kind(), ty::Ref(_, _, Mutability::Not)) {
-        return true;
-    }
-    tcx.type_is_copy_modulo_regions(ty::TypingEnv::non_body_analysis(tcx, owner), ty)
-}
-
-pub fn has_interior_mutability<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
-    if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
-        return true;
-    }
+fn compute_interior_mutability<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::non_body_analysis(tcx, owner);
     let mut walk = ty.walk();
     while let Some(arg) = walk.next() {

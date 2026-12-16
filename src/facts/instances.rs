@@ -104,12 +104,6 @@ fn keep(list: &mut BTreeMap<u64, InstanceArg>, hash: u64, arg: InstanceArg) -> b
 /// they exist to fill it. The parameters of an `impl` block repeat those of its type and do
 /// not count.
 fn markers(program: &Program) -> HashSet<ItemId> {
-    let with_members: HashSet<ItemId> = program
-        .items
-        .iter()
-        .filter(|item| matches!(item.kind, ItemKind::Field | ItemKind::Variant))
-        .filter_map(|item| item.parent)
-        .collect();
     let mut uses: HashMap<ItemId, HashSet<GenericParam>> = HashMap::new();
     for instantiation in &program.instantiations {
         if let TyArg::Type { key: Some(key), .. } = instantiation.arg
@@ -121,7 +115,7 @@ fn markers(program: &Program) -> HashSet<ItemId> {
     uses.into_iter()
         .filter(|(key, params)| {
             params.len() == 1
-                && !with_members.contains(key)
+                && !program.with_members.contains(key)
                 && program
                     .item(*key)
                     .is_some_and(|item| item.kind == ItemKind::Type)

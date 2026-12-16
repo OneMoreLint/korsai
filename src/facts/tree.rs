@@ -16,6 +16,9 @@ pub struct Node {
     pub kind: NodeKind,
     parent: Option<NodeId>,
     pub test: bool,
+    depth: u32,
+    package: Option<NodeId>,
+    in_test: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +40,9 @@ impl Tree {
             kind: NodeKind::Workspace,
             parent: None,
             test: false,
+            depth: 0,
+            package: None,
+            in_test: false,
         };
         Tree {
             nodes: vec![root],
@@ -57,11 +63,26 @@ impl Tree {
             return id;
         }
         let id = NodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
+        let (depth, package, in_test) = match self.node(parent) {
+            Some(parent_node) => (
+                parent_node.depth.saturating_add(1),
+                if kind == NodeKind::Package {
+                    Some(id)
+                } else {
+                    parent_node.package
+                },
+                parent_node.in_test,
+            ),
+            None => (0, (kind == NodeKind::Package).then_some(id), false),
+        };
         self.nodes.push(Node {
             name: name.to_owned(),
             kind,
             parent: Some(parent),
             test: false,
+            depth,
+            package,
+            in_test,
         });
         self.children
             .entry(parent)
@@ -75,8 +96,36 @@ impl Tree {
     }
 
     pub fn set_test(&mut self, id: NodeId, test: bool) {
-        if let Some(node) = self.nodes.get_mut(id.index()) {
-            node.test = test;
+        let parent_in_test = self
+            .parent(id)
+            .and_then(|parent| self.node(parent))
+            .is_some_and(|parent| parent.in_test);
+        let Some(node) = self.nodes.get_mut(id.index()) else {
+            return;
+        };
+        node.test = test;
+        let updated = test || parent_in_test;
+        if node.in_test == updated {
+            return;
+        }
+        node.in_test = updated;
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            let current_in_test = self
+                .nodes
+                .get(current.index())
+                .is_some_and(|node| node.in_test);
+            if let Some(by_name) = self.children.get(&current) {
+                for &child_id in by_name.values() {
+                    if let Some(child) = self.nodes.get_mut(child_id.index()) {
+                        let child_in_test = child.test || current_in_test;
+                        if child.in_test != child_in_test {
+                            child.in_test = child_in_test;
+                            stack.push(child_id);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -92,27 +141,63 @@ impl Tree {
         std::iter::successors(Some(id), |&id| self.parent(id))
     }
 
-    pub fn common_ancestor(&self, a: NodeId, b: NodeId) -> NodeId {
-        let above_a: Vec<NodeId> = self.ancestors(a).collect();
-        self.ancestors(b)
-            .find(|node| above_a.contains(node))
-            .unwrap_or(Self::root())
+    pub fn common_ancestor(&self, mut a: NodeId, mut b: NodeId) -> NodeId {
+        let (Some(mut depth_a), Some(mut depth_b)) = (
+            self.node(a).map(|node| node.depth),
+            self.node(b).map(|node| node.depth),
+        ) else {
+            return Self::root();
+        };
+        while depth_a > depth_b {
+            let Some(parent) = self.parent(a) else {
+                return Self::root();
+            };
+            a = parent;
+            depth_a -= 1;
+        }
+        while depth_b > depth_a {
+            let Some(parent) = self.parent(b) else {
+                return Self::root();
+            };
+            b = parent;
+            depth_b -= 1;
+        }
+        while a != b {
+            let (Some(pa), Some(pb)) = (self.parent(a), self.parent(b)) else {
+                return Self::root();
+            };
+            a = pa;
+            b = pb;
+        }
+        a
     }
 
-    pub fn is_within(&self, id: NodeId, ancestor: NodeId) -> bool {
-        self.ancestors(id).any(|a| a == ancestor)
+    pub fn is_within(&self, mut id: NodeId, ancestor: NodeId) -> bool {
+        let (Some(mut depth), Some(target_depth)) = (
+            self.node(id).map(|node| node.depth),
+            self.node(ancestor).map(|node| node.depth),
+        ) else {
+            return id == ancestor;
+        };
+        if depth < target_depth {
+            return false;
+        }
+        while depth > target_depth {
+            let Some(parent) = self.parent(id) else {
+                return false;
+            };
+            id = parent;
+            depth -= 1;
+        }
+        id == ancestor
     }
 
     pub fn package_of(&self, id: NodeId) -> Option<NodeId> {
-        self.ancestors(id).find(|&a| {
-            self.node(a)
-                .is_some_and(|node| node.kind == NodeKind::Package)
-        })
+        self.node(id).and_then(|node| node.package)
     }
 
     pub fn is_test(&self, id: NodeId) -> bool {
-        self.ancestors(id)
-            .any(|a| self.node(a).is_some_and(|node| node.test))
+        self.node(id).is_some_and(|node| node.in_test)
     }
 
     pub fn display(&self, id: NodeId) -> String {

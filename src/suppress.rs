@@ -30,7 +30,8 @@ struct Directive {
     at: Location,
     form: Form,
     rules: Vec<String>,
-    has_reason: bool,
+    /// Why the comment is ignored, or `None` when it is valid.
+    problem: Option<String>,
     /// The lines it covers, first and last; ignored for file-wide forms.
     lines: (u32, u32),
 }
@@ -50,46 +51,7 @@ impl Directive {
 
     /// The comment as the notes name it: `korsai-ignore[a, b]` or `korsai: allow(a, b)`.
     fn label(&self) -> String {
-        let rules = self.rules.join(", ");
-        match self.form {
-            Form::Ignore => format!("{MARKER}[{rules}]"),
-            Form::IgnoreFile => format!("{MARKER}-file[{rules}]"),
-            Form::LegacyAllow { .. } => format!("`{LEGACY_MARKER} allow({rules})`"),
-        }
-    }
-
-    /// Why the comment is ignored, or `None` when it is valid.
-    fn problem(&self) -> Option<String> {
-        let unknown: Vec<String> = self
-            .rules
-            .iter()
-            .filter(|name| Lint::parse(name).is_none())
-            .map(|name| format!("`{name}`"))
-            .collect();
-        if self.rules.is_empty() {
-            let marker = if self.form == Form::IgnoreFile {
-                "korsai-ignore-file"
-            } else {
-                MARKER
-            };
-            Some(format!(
-                "{marker} names no rule and is ignored; write `{marker}[<rule>]: <reason>`"
-            ))
-        } else if !unknown.is_empty() {
-            let noun = if unknown.len() == 1 { "rule" } else { "rules" };
-            Some(format!(
-                "{} names unknown {noun} {} and is ignored",
-                self.label(),
-                unknown.join(", ")
-            ))
-        } else if !self.has_reason {
-            Some(format!(
-                "{} has no reason and is ignored; write `: <reason>` after it",
-                self.label()
-            ))
-        } else {
-            None
-        }
+        label_of(self.form, &self.rules)
     }
 
     /// The note that points an old `korsai: allow` comment to the new form.
@@ -107,6 +69,47 @@ impl Directive {
             self.label(),
             self.rules.join(", ")
         ))
+    }
+}
+
+fn label_of(form: Form, rules: &[String]) -> String {
+    let rules = rules.join(", ");
+    match form {
+        Form::Ignore => format!("{MARKER}[{rules}]"),
+        Form::IgnoreFile => format!("{MARKER}-file[{rules}]"),
+        Form::LegacyAllow { .. } => format!("`{LEGACY_MARKER} allow({rules})`"),
+    }
+}
+
+fn compute_problem(form: Form, rules: &[String], has_reason: bool) -> Option<String> {
+    let unknown: Vec<String> = rules
+        .iter()
+        .filter(|name| Lint::parse(name).is_none())
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if rules.is_empty() {
+        let marker = if form == Form::IgnoreFile {
+            "korsai-ignore-file"
+        } else {
+            MARKER
+        };
+        Some(format!(
+            "{marker} names no rule and is ignored; write `{marker}[<rule>]: <reason>`"
+        ))
+    } else if !unknown.is_empty() {
+        let noun = if unknown.len() == 1 { "rule" } else { "rules" };
+        Some(format!(
+            "{} names unknown {noun} {} and is ignored",
+            label_of(form, rules),
+            unknown.join(", ")
+        ))
+    } else if !has_reason {
+        Some(format!(
+            "{} has no reason and is ignored; write `: <reason>` after it",
+            label_of(form, rules)
+        ))
+    } else {
+        None
     }
 }
 
@@ -133,11 +136,12 @@ fn directives(file: &str, text: &str) -> Vec<Directive> {
         else {
             continue;
         };
+        let problem = compute_problem(form, &rules, has_reason);
         found.push(Directive {
             at: Location::at(file.to_owned(), line, comment.column),
             form,
             rules,
-            has_reason,
+            problem,
             lines: covered_lines(&lines, comment.after_code, line),
         });
     }
@@ -270,17 +274,14 @@ pub fn apply(
     selected: &BTreeSet<Lint>,
     diagnostics: Vec<Diagnostic>,
 ) -> Outcome {
-    // A file that cannot be read has no suppressions; its findings stay.
-    let read = |file: &str| {
-        let Ok(text) = fs::read_to_string(workspace.join(file)) else {
-            return Vec::new();
-        };
-        directives(file, &text)
-            .into_iter()
-            .map(|directive| (directive, false))
-            .collect()
-    };
-    let mut sources: BTreeMap<String, Vec<(Directive, bool)>> = BTreeMap::new();
+    let mut to_read: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    for diagnostic in &diagnostics {
+        if let Some(location) = &diagnostic.location {
+            to_read.insert(location.file.as_str());
+        }
+    }
+    let paths: Vec<&str> = to_read.into_iter().collect();
+    let mut sources = load_sources(workspace, &paths);
     let mut kept = Vec::new();
     let mut suppressed = 0;
     for diagnostic in diagnostics {
@@ -288,16 +289,15 @@ pub fn apply(
             kept.push(diagnostic);
             continue;
         };
-        let source = sources
-            .entry(location.file.clone())
-            .or_insert_with(|| read(&location.file));
-        let covering = source.iter_mut().find(|(directive, _)| {
-            directive.problem().is_none()
-                && directive.covers(location.line)
-                && directive
-                    .rules
-                    .iter()
-                    .any(|rule| rule == diagnostic.lint.name())
+        let covering = sources.get_mut(&location.file).and_then(|source| {
+            source.iter_mut().find(|(directive, _)| {
+                directive.problem.is_none()
+                    && directive.covers(location.line)
+                    && directive
+                        .rules
+                        .iter()
+                        .any(|rule| rule == diagnostic.lint.name())
+            })
         });
         match covering {
             Some((_, used)) => {
@@ -310,8 +310,10 @@ pub fn apply(
 
     let mut notes = Vec::new();
     for file in files {
-        let source = sources.entry(file.clone()).or_insert_with(|| read(file));
-        for (directive, used) in source.iter() {
+        let Some(source) = sources.get(file) else {
+            continue;
+        };
+        for (directive, used) in source {
             let mut note = |message: String| {
                 notes.push(Note {
                     location: directive.at.clone(),
@@ -321,8 +323,8 @@ pub fn apply(
             if let Some(message) = directive.legacy_note() {
                 note(message);
             }
-            if let Some(problem) = directive.problem() {
-                note(problem);
+            if let Some(problem) = &directive.problem {
+                note(problem.clone());
             } else if !used
                 && directive
                     .rules
@@ -343,6 +345,27 @@ pub fn apply(
         suppressed,
         notes,
     }
+}
+
+fn read_file_directives(workspace: &Path, file: &str) -> Vec<(Directive, bool)> {
+    // A file that cannot be read has no suppressions; its findings stay.
+    let Ok(text) = fs::read_to_string(workspace.join(file)) else {
+        return Vec::new();
+    };
+    directives(file, &text)
+        .into_iter()
+        .map(|directive| (directive, false))
+        .collect()
+}
+
+fn load_sources(workspace: &Path, paths: &[&str]) -> BTreeMap<String, Vec<(Directive, bool)>> {
+    let loaded = crate::parallel_map(paths, |&file| read_file_directives(workspace, file));
+    paths
+        .iter()
+        .zip(loaded)
+        .filter(|(_, found)| !found.is_empty())
+        .map(|(&file, found)| (file.to_owned(), found))
+        .collect()
 }
 
 #[cfg(test)]

@@ -491,6 +491,7 @@ fn query_resolved_crates(
     lockfile: &Path,
     configuration: &Configuration,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    const HOST: &str = env!("KORSAI_HOST");
     let mut cmd = Command::new(cargo_bin);
     cmd.current_dir(workspace_root)
         .args(["metadata", "--format-version=1"])
@@ -502,6 +503,14 @@ fn query_resolved_crates(
         .env("RUSTC", rustc_bin)
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "");
+    let platform = configuration
+        .target
+        .as_deref()
+        .filter(|target| !target.is_empty())
+        .or_else(|| (!HOST.is_empty()).then_some(HOST));
+    if let Some(platform) = platform {
+        cmd.arg("--filter-platform").arg(platform);
+    }
     if configuration.all_features {
         cmd.arg("--all-features");
     } else {
@@ -680,6 +689,10 @@ fn enabled_features<'a>(
     dev_only_packages: &HashSet<String>,
     edges: EdgeKinds,
 ) -> BTreeSet<(&'a str, &'a str)> {
+    let by_crate: HashMap<&str, &MetaPackage> = members
+        .values()
+        .map(|(pkg, name)| (name.as_str(), *pkg))
+        .collect();
     let follows = |dep: &MetaDep| edges == EdgeKinds::WithDev || dep.kind.as_deref() != Some("dev");
     let feature_of = |crate_name: &'a str, pkg: &'a MetaPackage, name: &str| {
         pkg.features
@@ -707,10 +720,7 @@ fn enabled_features<'a>(
         if !enabled.insert((crate_name, feature)) {
             continue;
         }
-        let Some((pkg, _)) = members
-            .values()
-            .find(|(_, name)| name.as_str() == crate_name)
-        else {
+        let Some(&pkg) = by_crate.get(crate_name) else {
             continue;
         };
         for implied in pkg.features.get(feature).into_iter().flatten() {

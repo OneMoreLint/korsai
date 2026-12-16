@@ -9,14 +9,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::facts::{Callee, Forwarder, ItemId, ItemKind, Program, Visibility};
 use crate::lints::report::{counted, key_path, legit, listed, module_location};
 use crate::lints::{Diagnostic, Lint, Location};
-use crate::wire::{CanonicalKey, ConversionTrait, RawLayerFn, RawLayerType, WireLayer};
+use crate::wire::{
+    CanonicalKey, ConversionTrait, RawConversion, RawLayerFn, RawLayerType, WireLayer,
+};
 
 /// Fewer public functions than this make an adapter, not a layer.
 const MIN_FUNCTIONS: usize = 3;
 /// Share of the public functions, in percent, that forward to the same layer.
 const FORWARDING_PERCENT: usize = 70;
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
+#[allow(clippy::too_many_lines)]
+pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
     let generated: BTreeSet<&str> = program
         .files
         .iter()
@@ -25,17 +28,25 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .collect();
     let in_generated =
         |file: &Option<String>| file.as_deref().is_some_and(|file| generated.contains(file));
+    let wrapper_diagnostics = forwarding_wrappers(program, &in_generated);
+    if !selected.contains(&Lint::PassThroughLayer) {
+        return wrapper_diagnostics;
+    }
     let mut layers: BTreeMap<&WireLayer, Vec<&RawLayerFn>> = BTreeMap::new();
     for function in &program.layer_fns {
         if function.visible && !function.constructor && !in_generated(&function.file) {
             layers.entry(&function.layer).or_default().push(function);
         }
     }
-    let mut diagnostics = forwarding_wrappers(program, &in_generated);
-    let wrappers: BTreeSet<String> = diagnostics
+    let wrappers: BTreeSet<String> = wrapper_diagnostics
         .iter()
         .map(|diagnostic| diagnostic.key.clone())
         .collect();
+    let mut diagnostics = if selected.contains(&Lint::ForwardingWrapper) {
+        wrapper_diagnostics
+    } else {
+        Vec::new()
+    };
     for (&layer, functions) in &layers {
         if functions.len() < MIN_FUNCTIONS {
             continue;
@@ -129,7 +140,13 @@ fn forwarding_wrappers(
             functions.entry(key).or_default().push(function);
         }
     }
-    let fields = fields_by_type(program);
+    let mut conversions_by_target: HashMap<&CanonicalKey, Vec<&RawConversion>> = HashMap::new();
+    for conversion in &program.conversions {
+        conversions_by_target
+            .entry(&conversion.target)
+            .or_default()
+            .push(conversion);
+    }
     let methods = Methods::new(program);
     let mut diagnostics = Vec::new();
     for (&key, functions) in &functions {
@@ -139,19 +156,16 @@ fn forwarding_wrappers(
         if !own.newtype || in_generated(&own.file) {
             continue;
         }
-        let Some(&[field]) = program
+        let Some(field) = program
             .item_ids
             .get(key)
-            .and_then(|parent| fields.get(parent))
-            .map(Vec::as_slice)
+            .and_then(|&parent| single_field(program, parent))
         else {
             continue;
         };
-        let conversions: Vec<_> = program
-            .conversions
-            .iter()
-            .filter(|conversion| &conversion.target == key)
-            .collect();
+        let conversions = conversions_by_target
+            .get(key)
+            .map_or(&[][..], Vec::as_slice);
         let checked = functions.iter().any(|function| function.validates)
             || conversions
                 .iter()
@@ -238,15 +252,15 @@ impl<'a> Methods<'a> {
     }
 }
 
-/// The fields of each type.
-fn fields_by_type(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
-    let mut fields: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
-    for (index, item) in program.items.iter().enumerate() {
-        if let (ItemKind::Field, Some(parent)) = (&item.kind, item.parent) {
-            fields.entry(parent).or_default().push(ItemId::new(index));
-        }
-    }
-    fields
+/// The sole field of a one-field type, or `None` when it has zero or multiple fields.
+fn single_field(program: &Program, parent: ItemId) -> Option<ItemId> {
+    let mut fields = program.children(parent).iter().copied().filter(|&child| {
+        program
+            .item(child)
+            .is_some_and(|item| item.kind == ItemKind::Field)
+    });
+    let only = fields.next()?;
+    fields.next().is_none().then_some(only)
 }
 
 fn wrapper_diagnostic(own: &RawLayerType, forwarded: &[String], built: &[String]) -> Diagnostic {

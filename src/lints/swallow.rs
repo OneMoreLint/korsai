@@ -4,21 +4,22 @@ use super::report::{legit, subject};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{FileId, LogSwallow, Program, SourceErasure};
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut diagnostics: Vec<Diagnostic> = program
+pub fn log_swallows(program: &Program) -> Vec<Diagnostic> {
+    program
         .log_swallows
         .iter()
         .filter(|site| production(program, site.file))
         .filter_map(|site| report_swallow(program, site))
-        .collect();
-    diagnostics.extend(
-        program
-            .source_erasures
-            .iter()
-            .filter(|site| production(program, site.file))
-            .filter_map(|site| report_erasure(program, site)),
-    );
-    diagnostics
+        .collect()
+}
+
+pub fn source_erasures(program: &Program) -> Vec<Diagnostic> {
+    program
+        .source_erasures
+        .iter()
+        .filter(|site| production(program, site.file))
+        .filter_map(|site| report_erasure(program, site))
+        .collect()
 }
 
 fn production(program: &Program, file: FileId) -> bool {

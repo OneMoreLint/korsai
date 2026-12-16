@@ -383,11 +383,37 @@ fn capitalized(text: &str) -> String {
     })
 }
 
+struct CachedFile {
+    text: String,
+    lines: Vec<(usize, usize)>,
+}
+
+impl CachedFile {
+    fn new(text: String) -> Self {
+        let mut lines = Vec::new();
+        let mut offset = 0usize;
+        for segment in text.split_inclusive('\n') {
+            let content = segment
+                .strip_suffix('\n')
+                .map_or(segment, |line| line.strip_suffix('\r').unwrap_or(line));
+            lines.push((offset, offset + content.len()));
+            offset += segment.len();
+        }
+        CachedFile { text, lines }
+    }
+
+    fn line(&self, line_number: u32) -> Option<&str> {
+        let index = usize::try_from(line_number.checked_sub(1)?).ok()?;
+        let &(start, end) = self.lines.get(index)?;
+        self.text.get(start..end)
+    }
+}
+
 /// The reported files' text, read once each. A file that cannot be read gives no snippet,
 /// and its locations end one character after they start.
 struct Sources<'a> {
     root: &'a Path,
-    files: BTreeMap<String, Option<String>>,
+    files: BTreeMap<String, Option<CachedFile>>,
 }
 
 impl<'a> Sources<'a> {
@@ -399,14 +425,14 @@ impl<'a> Sources<'a> {
     }
 
     fn line(&mut self, at: &Location) -> Option<&str> {
-        let root = self.root;
-        let text = self
-            .files
-            .entry(at.file.clone())
-            .or_insert_with(|| fs::read_to_string(root.join(&at.file)).ok());
-        text.as_deref()?
-            .lines()
-            .nth(usize::try_from(at.line.checked_sub(1)?).ok()?)
+        if !self.files.contains_key(&at.file) {
+            // A file that cannot be read gives no snippet.
+            let loaded = fs::read_to_string(self.root.join(&at.file))
+                .ok()
+                .map(CachedFile::new);
+            self.files.insert(at.file.clone(), loaded);
+        }
+        self.files.get(&at.file)?.as_ref()?.line(at.line)
     }
 
     /// Where the code at `at` ends: as the driver measured it, or else the column after the
@@ -415,11 +441,7 @@ impl<'a> Sources<'a> {
         if let Some(end) = at.end {
             return end;
         }
-        let width = self.line(at).map_or(1, |line| token_width(line, at.column));
-        (
-            at.line,
-            at.column.saturating_add(u32::try_from(width).unwrap_or(1)),
-        )
+        end_for_line(at, self.line(at))
     }
 
     fn location<'l>(&mut self, at: &'l Location) -> JsonLocation<'l> {
@@ -436,8 +458,8 @@ impl<'a> Sources<'a> {
     /// The line at `at`, underlined to the end of the code or, when that is on a later line,
     /// to the end of this one.
     fn snippet(&mut self, at: &Location) -> Option<Snippet> {
-        let (end_line, end_column) = self.end(at);
         let line = self.line(at)?;
+        let (end_line, end_column) = end_for_line(at, Some(line));
         let end_column = if end_line == at.line {
             end_column
         } else {
@@ -446,6 +468,17 @@ impl<'a> Sources<'a> {
         };
         extract_snippet(line, at.column, end_column)
     }
+}
+
+fn end_for_line(at: &Location, line: Option<&str>) -> (u32, u32) {
+    if let Some(end) = at.end {
+        return end;
+    }
+    let width = line.map_or(1, |line| token_width(line, at.column));
+    (
+        at.line,
+        at.column.saturating_add(u32::try_from(width).unwrap_or(1)),
+    )
 }
 
 /// How many characters the token starting at 1-based `column` spans: a whole comment, an

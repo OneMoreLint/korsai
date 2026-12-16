@@ -68,9 +68,10 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         None => BTreeSet::new(),
     };
     let program = facts::analyze(located, configuration, settings.models())?;
-    let mut diagnostics = lints::check(&program, settings.options(), |file| {
-        settings.generated(file)
-    });
+    let mut diagnostics =
+        lints::check(&program, settings.selected(), settings.options(), &|file| {
+            settings.generated(file)
+        });
     diagnostics.retain(|diagnostic| {
         settings.selected().contains(&diagnostic.lint)
             && !diagnostic
@@ -116,6 +117,51 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
 /// or the target's standard library cannot be installed.
 pub fn setup(configuration: &Configuration) -> Result<(), Error> {
     facts::setup(configuration.target.as_deref())
+}
+
+/// Runs `work` over `items` in parallel across up to `available_parallelism()` threads
+/// (reusing the caller thread as worker 0) and returns results in exact input order.
+pub(crate) fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = worker_count(items.len());
+    if workers <= 1 {
+        return items.iter().map(&work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut buckets: Vec<Vec<(usize, R)>> = (0..workers).map(|_| Vec::new()).collect();
+    let run_worker = |bucket: &mut Vec<(usize, R)>| loop {
+        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(item) = items.get(index) else {
+            break;
+        };
+        bucket.push((index, work(item)));
+    };
+    std::thread::scope(|scope| {
+        let mut iter = buckets.iter_mut();
+        let first = iter.next();
+        for bucket in iter {
+            let run_worker = &run_worker;
+            scope.spawn(move || run_worker(bucket));
+        }
+        if let Some(bucket) = first {
+            run_worker(bucket);
+        }
+    });
+    let mut ordered: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+    for (index, value) in buckets.into_iter().flatten() {
+        if let Some(slot) = ordered.get_mut(index) {
+            *slot = Some(value);
+        }
+    }
+    ordered.into_iter().flatten().collect()
+}
+
+fn worker_count(tasks: usize) -> usize {
+    if tasks <= 1 {
+        return tasks;
+    }
+    // Fall back to serial execution when the OS cannot report available parallelism.
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    cpus.min(tasks)
 }
 
 #[must_use]
