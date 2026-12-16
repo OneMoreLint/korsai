@@ -2,13 +2,13 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-On by default; `--profile slop` leaves it out.
+Flags a workspace crate whose `[dependencies]` pulls in another workspace crate only to use a single item. One-item dependency edges couple builds unnecessarily, misrepresent the crate graph, and usually mean a helper lives in the wrong crate.
 
 ## What it catches
 
-A workspace crate with a normal dependency (`[dependencies]`) on another
-workspace crate, when its production code uses exactly one item of that
-dependency.
+- A workspace crate with a normal `[dependencies]` edge to another workspace crate when production code uses exactly one item from that dependency.
+- Each function, method, type, constant, and field counts as its own item (calling both `Range::new` and `Range::clamp` counts as two items).
+- A `use` through the dependency (`use facade::Range;`) and a `pub use` or `pub type` of one of its items count as uses.
 
 ```toml
 # crate `app`
@@ -19,31 +19,11 @@ util = { path = "../util" }
 ```rust
 // crate `app`
 fn main() {
-    println!("{}", util::clamp(12, 0, 10));
+    println!("{}", util::clamp(12, 0, 10)); // only item used from `util`
 }
 ```
 
-Each function, method, type, constant and field counts as its own item: a
-crate that calls `Range::new` and `Range::clamp` uses more than one item of
-`util`.
-A `use` through the dependency (`use facade::Range;`) and a `pub use` or
-`pub type` of one of its items count as uses of the dependency. A glob
-re-export of the dependency (`pub use util::*;`) exempts it. A dependency of
-which production code uses no item is not reported.
-
-These edges are not reported either:
-
-- Another workspace crate uses the item too. The dependency is then the
-  shared home of the item, and there is nothing to move.
-- The item reaches every other item that the dependency exports: through its
-  fields, variants and methods, and through the items that their bodies name
-  within the dependency, transitively. Such an item is the entry point of the
-  dependency, such as a plugin type whose `build` adds the systems of its
-  crate. A dependency that exports only the item is a case of this rule.
-
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[dependency-for-one-item]: `app` depends on `util` for one item, `util::clamp`
@@ -58,33 +38,22 @@ warning[dependency-for-one-item]: `app` depends on `util` for one item, `util::c
    = fix: move `util::clamp` into `app` and remove `util` from the `[dependencies]` of `app`
 ```
 
-## Why it matters
-
-A dependency edge for one item often means that the item lives in the wrong
-crate: a helper that belongs to its only user, or to the concept that it
-serves. The edge couples the build of both crates, and it makes the
-dependency graph claim a relation that the code does not have.
-
 ## How to fix
 
-Move the item to its user and remove the dependency.
+- Move the item into the consuming crate and remove the dependency from `[dependencies]`.
+
+## Exemptions & limitations
+
+- **Shared items:** Skipped if another workspace crate also uses the item (the dependency is its shared home).
+- **Crate entry points:** Skipped when the single item transitively reaches every other exported item of the dependency through its fields, variants, methods, and bodies (e.g., a plugin type). A crate that exports *only* that item is still reported.
+- **Glob re-exports & unused deps:** A glob re-export (`pub use util::*;`) exempts the dependency, and dependencies with zero production uses are not reported.
+- **Unchecked dependency kinds:** External crates, `[dev-dependencies]`, and `[build-dependencies]` are skipped.
+- **Inline re-export paths:** An inline path through a facade crate (`facade::Range::new(0, 10)`) counts only for the defining crate, whereas a `use` of that path counts for both.
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[dependency-for-one-item]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[dependency-for-one-item]: <why the code stays>
+// korsai-ignore[dependency-for-one-item]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[dependency-for-one-item]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(dependency-for-one-item) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.dependency-for-one-item] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- Dependencies outside the workspace, dev-dependencies and build-dependencies
-  are not checked.
-- A path written inline through a re-exporting crate
-  (`facade::Range::new(0, 10)`) counts for the crate that defines the item,
-  not for the re-exporting crate. A `use` of the same path counts for both.

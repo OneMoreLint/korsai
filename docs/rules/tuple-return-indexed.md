@@ -2,49 +2,23 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-On by default; `--profile slop` leaves it out.
+Flags workspace functions returning a tuple when production calls index its fields by position (`.0`, `.1`). Positional reads like `split(text).0` hide which value is being used, allow same-type fields to be swapped silently, and shift meaning if a field is inserted.
 
 ## What it catches
 
-A workspace function that declares a tuple of two or more values as its return
-type, where production calls read a field of the returned tuple by position.
+- Workspace functions declaring a tuple of two or more values as their return type (directly, or wrapped in `Result`/`Option` for `?` and `async fn`/`impl Future` for `.await`, applied inside out) where production calls from any workspace crate read `.0`, `.1`, etc.
+- Tracks method calls, path calls, chains through `?` and `.await` (`parse(text)?.0`, `load(text).await?.1`), and immutable locals bound directly to the call (`let size = grid.size(); size.1`).
+- Emits one finding per function, listing each indexed read as evidence.
 
 ```rust
-pub fn split(text: &str) -> (String, String) {
-    ..
-}
+pub fn split(text: &str) -> (String, String) { .. }
 
 pub fn measure(text: &Text) -> usize {
-    split(&text.0).0.len()
+    split(&text.0).0.len() // flagged
 }
 ```
 
-The calls can come from any crate of the workspace. Method calls
-(`text.bounds().2`) and path calls both count. A binding does not hide the
-read: `let size = grid.size(); size.1` is reported too, when the local is
-immutable and bound to the call itself.
-
-The read can follow `?` and `.await`: `parse(text)?.0`, `fetch(text).await.1`,
-`load(text).await?.1`, and `let span = parse(text)?; span.1`. The tuple counts
-when the declared return type is the tuple itself, `Result<(A, B), E>` or
-`Option<(A, B)>` for `?`, and an `async fn` or `impl Future<Output = (A, B)>`
-for `.await`; the layers apply from the inside out.
-
-These are not reported:
-
-- calls that destructure the tuple, such as `let (head, tail) = split(text);`;
-- a generic return type that a call fills with a tuple, such as
-  `fn same<T>(value: T) -> T` or `fn lift<T>(value: T) -> Result<T, E>`;
-- the field of a tuple struct (`Width(usize)`), also through `?`, and a function of another
-  crate outside the workspace (`str::split_at`);
-- reads in test code, and reads written by another package's macro.
-
-One finding covers one function. It points at the function and lists the
-reads as evidence.
-
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[tuple-return-indexed]: calls of `fx::span::split` read `.0` of the returned tuple by position
@@ -57,39 +31,22 @@ warning[tuple-return-indexed]: calls of `fx::span::split` read `.0` of the retur
    = legit if: the tuple is a pair by nature, such as a key and its value, whose positions need no names; then add `// korsai-ignore[tuple-return-indexed]: <reason>`
 ```
 
-## Why it matters
-
-`split(text).0` does not say which part of the result it reads. A reader must
-open the signature to learn it, and two fields of one type can be swapped
-without an error. A struct names each part at every read, and a new field
-does not shift the others.
-
 ## How to fix
 
-Return a struct whose fields name the parts of the tuple, such as
-`struct Halves { head: String, tail: String }`. When the tuple is a pair by
-nature, destructure it at the call and name the parts there.
+- Return a named struct whose fields describe each part (e.g., `struct Halves { head: String, tail: String }`).
+- If the tuple is a natural pair, destructure it at the call site (`let (head, tail) = split(text);`).
+
+## Exemptions & limitations
+
+- **Destructured calls & non-tuples:** Destructured bindings, generic return types instantiated with a tuple (`fn same<T>(v: T) -> T`), tuple structs (`Width(usize)`, even through `?`), and external-crate functions (`str::split_at`) are skipped.
+- **Unfollowed wrappers & bindings:** Only `?` and `.await` are unwrapped—adapters (`.ok()?`, `.map(..)`, `.unwrap()`), `Pin<Box<dyn Future>>`, `let mut` locals, re-bound locals, and tuples escaping via fields/args/returns are not followed.
+- **Tests, macros & indirect calls:** Test reads, external-package macro expansions, closures, and function pointers are skipped.
+- **Trait methods:** Reported at the trait declaration regardless of which implementation the call resolves to.
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[tuple-return-indexed]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[tuple-return-indexed]: <why the code stays>
+// korsai-ignore[tuple-return-indexed]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[tuple-return-indexed]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(tuple-return-indexed) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.tuple-return-indexed] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- Only `?` and `.await` are followed on the call. A read after another
-  adapter (`parse(text).ok()?.0`, `.map(..)`, `.unwrap().0`) is not seen, and
-  a function that returns a boxed or pinned future (`Pin<Box<dyn Future>>`)
-  is not followed through `.await`.
-- A `let mut` local, a local bound through another local, and a tuple that
-  leaves the function (a field, an argument, a return) are not followed.
-- A call through a closure or a function pointer is not seen.
-- A trait method is reported at its declaration in the trait, whatever
-  implementation the call reaches.

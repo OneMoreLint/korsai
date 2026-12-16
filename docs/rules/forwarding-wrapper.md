@@ -2,66 +2,30 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Dead & hollow layers
 
-On by default; `--profile slop` leaves it out.
+Catches one-field tuple structs whose visible methods only forward to the inner field and that enforce no invariant. Removes hollow newtypes that pile up boilerplate forwarding methods without constraining values.
 
 ## What it catches
-
-A tuple struct with one field whose methods forward to that field, and that
-holds no invariant: every way to build it that korsai sees takes any value.
 
 ```rust
 pub struct Ids(Vec<u32>);
 
 impl Ids {
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn push(&mut self, id: u32) {
-        self.0.push(id);
-    }
+    pub fn len(&self) -> usize { self.0.len() }
+    pub fn push(&mut self, id: u32) { self.0.push(id) }
 }
 
 impl From<Vec<u32>> for Ids {
-    fn from(ids: Vec<u32>) -> Self {
-        Ids(ids)
-    }
+    fn from(ids: Vec<u32>) -> Self { Ids(ids) }
 }
 ```
 
-A type is reported when all of these hold:
+Reports one finding per type when all of these hold:
 
-- At least one visible method (`pub`, `pub(crate)`, `pub(super)`) forwards to
-  the field: its body is one call on `self.0`, or on a field of it, that passes
-  the method's parameters on unchanged. The call can go to any function,
-  `Vec::len` included. `.clone()`, an `as` cast to the same type and `+ 0` do
-  not hide a forwarder.
-- Every other visible method, constructors left out, does no work of its
-  own: its body is one expression over the field. Literals, constants,
-  operators, casts, a constructor of `Self`, and chains of field reads and
-  method calls that start at `self.0` may appear in it: `self.0.len() == 0`,
-  `(self.0.first(), self.0.last())`. A method does work of its own when its
-  body has more than one statement, control flow (`if`, `match`, a loop, `?`)
-  or a closure; when it calls a function or method that is not on `self.0`
-  and not a constructor of `Self`, such as `norm(&self.0)` or
-  `self.bits() & 3`; or when it combines the field with other state, such as
-  a parameter (`self.0 * by`), `self` itself, a local or a static. How many
-  methods without work of their own the type has does not count.
-- At least one way to build it takes any value: a visible field, a visible
-  constructor without a check, or an `impl From<_>` without a check, in any
-  crate of the workspace.
-- No function of it checks its input. A check is a branch (`if`, `match`,
-  `assert!`), a `None` or an `Err` that the body builds, or a constructor that
-  returns `Option<Self>` or `Result<Self, _>`. An `impl TryFrom<_>` or
-  `impl FromStr`, in any crate of the workspace, counts as a check, and so
-  does a check in `From::from`. `?`, `.await` and `for` loops do not.
-
-One finding covers one type. It points at the type and lists the forwarders
-and the ways to build it as evidence.
+- **At least one visible forwarder:** A `pub`/`pub(crate)`/`pub(super)` method whose body is one call on `self.0` (or its field) forwarding parameters unchanged—including std/external functions like `Vec::len`. `.clone()`, same-type `as`, and `+ 0` do not hide forwarding.
+- **No other visible method does real work:** Every non-constructor visible method is a single expression over `self.0` (literals, constants, operators, casts, `Self` constructors, or field/method chains from `self.0`). Multi-statement bodies, control flow (`if`, `match`, loops, `?`), closures, calls not on `self.0` or `Self` constructors (`norm(&self.0)`, `self.bits() & 3`), or combining with parameters/`self`/locals/statics count as work.
+- **Unchecked construction & no validation:** Constructible from any value via a visible field, unchecked visible constructor, or unchecked `impl From<_>` (anywhere in the workspace), and no function on the type checks input (branches `if`/`match`/`assert!`, returning `None`/`Err`, `Option<Self>`/`Result<Self, _>` constructor, `TryFrom`, `FromStr`, or checked `From::from`; `?`, `.await`, and `for` loops do not count).
 
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[forwarding-wrapper]: `fx::ids::Ids` only forwards to its field and holds no invariant
@@ -76,55 +40,22 @@ warning[forwarding-wrapper]: `fx::ids::Ids` only forwards to its field and holds
    = legit if: `fx::ids::Ids` keeps apart values that mean different things, such as a unit or an id, or exists to implement a trait of another crate for its field; then add `// korsai-ignore[forwarding-wrapper]: <reason>`
 ```
 
-## Why it matters
-
-A wrapper that takes any value and hands each call on to its field adds a
-name and a layer of methods, but no rule. Each method of the field that a
-caller needs becomes one more forwarder to write. A newtype earns its place
-when it holds an invariant that its constructor checks, or when it gives a
-value a meaning that its type alone does not have.
-
 ## How to fix
 
-Use the type of the field directly and delete the wrapper. Or make the
-wrapper hold an invariant: keep the field private and give it a constructor
-that rejects bad input, such as `Port::try_new` that rejects `0`.
+- Delete the wrapper and use the field's type directly.
+- Or enforce an invariant: make the field private and add a validating constructor (e.g., `Port::try_new` rejecting `0`).
 
-## Relation to `pass-through-layer`
+## Exemptions & limitations
 
-[`pass-through-layer`](pass-through-layer.md) reports types and modules whose
-public functions mostly forward to one other workspace layer. A newtype that
-this rule reports is left out of `pass-through-layer`, so one type gets one
-finding. Any other newtype stays with `pass-through-layer` and its rules:
-for example, a newtype with a check whose methods forward the whole API of a
-workspace type is still a pass-through layer, and one that forwards a subset
-of that API is still exempt.
+- **Relation to [`pass-through-layer`](pass-through-layer.md):** Newtypes reported here are omitted from `pass-through-layer` so each type gets one finding; other newtypes (e.g., checked wrappers forwarding a full workspace API) remain under `pass-through-layer`.
+- **Tuple structs only:** Single-named-field structs (`struct Ids { ids: Vec<u32> }`) are not checked.
+- **Semantic newtypes & trait impls:** Unchecked unit/id wrappers (`Meters(f64)`, `UserId(u64)`) and newtypes written to implement an external trait while also forwarding are reported—suppress with a reason.
+- **Local analysis limits:** Calling another method on `self` counts as work even if trivial (`(self.bits() & 3) as u8`); checks inside helper functions, free-function constructors, and module-local struct literals are not seen.
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[forwarding-wrapper]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[forwarding-wrapper]: <why the code stays>
+// korsai-ignore[forwarding-wrapper]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[forwarding-wrapper]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(forwarding-wrapper) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.forwarding-wrapper] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- Only tuple structs with one field are candidates. A struct with one named
-  field (`struct Ids { ids: Vec<u32> }`) is not.
-- A unit or an id type (`struct Meters(f64)`, `struct UserId(u64)`) that
-  forwards to its field is reported when it has no check; korsai cannot see
-  the meaning a name gives. Such types are what `legit if` is for.
-- A trait impl does not count as work of its own, so a newtype that exists to
-  implement a trait for its field is reported when it also forwards.
-- A method that calls another method of the type counts as work of its own,
-  even when that method only forwards: `(self.bits() & 3) as u8` keeps the
-  type out.
-- A check inside a function that a method calls, rather than in the method's
-  own body, is not seen.
-- A constructor written as a free function, or a struct literal inside the
-  defining module, is not seen as a way to build the type.

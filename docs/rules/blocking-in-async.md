@@ -2,14 +2,12 @@
 
 **Profile:** slop · **Severity:** error · **Category:** Async safety
 
-On by default.
+Catches blocking calls reached from `async fn` or `async {}` code, stalling every task scheduled on that executor thread. These pass single-task tests and surface as latency spikes under load.
 
 ## What it catches
 
-Blocking standard library calls (`std::fs::*`, `std::thread::sleep`,
-`Command::output`/`status`, `TcpStream::connect` and others) that run inside an
-`async fn` or `async {}` block, directly or through up to 4 levels of
-synchronous calls across crates.
+- Blocking stdlib and modeled crate calls (`std::fs::*`, `std::thread::sleep`, `Command::output`/`status`, `TcpStream::connect`, etc.) inside an `async fn` or `async {}` block.
+- Reached directly or transitively through up to 4 levels of synchronous calls across workspace crates.
 
 ```rust
 pub async fn load(path: &Path) -> io::Result<String> {
@@ -18,8 +16,6 @@ pub async fn load(path: &Path) -> io::Result<String> {
 ```
 
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 error[blocking-in-async]: `prec_async::boxed_direct` runs on the async executor and calls blocking operations directly: `std::fs::read_to_string`
@@ -32,41 +28,22 @@ error[blocking-in-async]: `prec_async::boxed_direct` runs on the async executor 
    = legit if: the calls cannot block for long, such as reading a small local file, or this code runs on a thread set aside for blocking work; then add `// korsai-ignore[blocking-in-async]: <reason>`
 ```
 
-## Why it matters
-
-A blocking call inside async code stalls every task scheduled on that
-executor thread. It passes tests that run one task at a time and shows up as
-latency spikes under load. Agents copy synchronous helpers into async code
-paths without noticing.
-
 ## How to fix
 
-- Use the async equivalent: `tokio::fs`, `tokio::time::sleep`,
-  `tokio::process::Command`, `tokio::net`.
-- Or move the blocking work off the executor with
-  `tokio::task::spawn_blocking` (or `std::thread::spawn` for long-lived work).
+- Use the async equivalent (`tokio::fs`, `tokio::time::sleep`, `tokio::process::Command`, `tokio::net`).
+- Move blocking work off the executor with `tokio::task::spawn_blocking` (or `std::thread::spawn` for long-lived work).
+
+## Exemptions & limitations
+
+- **Recognized offloaders:** `spawn_blocking`, `Handle::spawn_blocking`, `async_std::task::spawn_blocking`, `std::thread::spawn`, and `rayon::spawn`. `tokio::task::block_in_place` is not recognized.
+- **Dedicated blocking pools:** Tasks spawned with `bevy_tasks::IoTaskPool::get().spawn(..)` (receiver typed `IoTaskPool`) may block; `ComputeTaskPool`, `AsyncComputeTaskPool`, and blocking `async fn`s awaited inside are still checked.
+- **Crate Models:** Built-in models in `models/` define additional blocking calls and offloaders; extend them under `[workspace.metadata.korsai.models]` with `blocking_calls` and `async_offloaders`.
+- **Dynamic dispatch:** Calls through trait objects, function pointers, and stored closures are not followed.
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[blocking-in-async]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[blocking-in-async]: <why the code stays>
+// korsai-ignore[blocking-in-async]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[blocking-in-async]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(blocking-in-async) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.blocking-in-async] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- Offloading through `spawn_blocking`, `Handle::spawn_blocking`,
-  `async_std::task::spawn_blocking`, `std::thread::spawn` and `rayon::spawn` is
-  recognized; other offloading helpers are not.
-- A task spawned with `IoTaskPool::get().spawn(..)` of `bevy_tasks` may block: that pool exists
-  for blocking I/O. The receiver must have the type `IoTaskPool`; `ComputeTaskPool` and
-  `AsyncComputeTaskPool` are still checked. A blocking `async fn` that such a task awaits is
-  still reported on its own.
-- `tokio::task::block_in_place` is not recognized as offloading.
-- Calls through trait objects, function pointers and closures stored for later
-  are not followed, so blocking work behind them is missed.

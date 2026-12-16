@@ -2,56 +2,32 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-On by default; `--profile slop` leaves it out.
+Flags `pub` items in a `publish = false` library that only the library's own production code uses. Marking internal items `pub` misrepresents them as crate API and hides them from `rustc`'s dead-code analysis; `pub(crate)` states their real scope.
 
 ## What it catches
 
-A `pub` function, method, type or constant in the library of a package with
-`publish = false`, when production code of the library uses it and nothing
-else does: no other workspace crate, and no binary, test, example or bench
-target of the same package.
+- A crate-root-reachable `pub` function, method, type, or constant in a library package with `publish = false` when only that library's production code uses it—no other workspace crate, and no binary, test, example, or bench target of the same package.
+- Unlike `rustc`'s single-crate `unreachable_pub`, this rule checks visibility across the whole workspace.
+- **External uses counted:** using a member of an item, a `pub use` in another workspace crate, a type in the signature of an externally used function, or the type of a `pub` field on an externally used type.
 
 ```rust
 // crate `core-lib`, publish = false
 impl Engine {
     pub fn run(&mut self, steps: u32) -> u32 {
-        for _ in 0..steps {
-            self.advance();
-        }
+        for _ in 0..steps { self.advance(); }
         scale(self.ticks)
     }
-
-    pub fn advance(&mut self) {
-        self.ticks += 1;
-    }
+    pub fn advance(&mut self) { self.ticks += 1; } // flagged
 }
 
-pub fn scale(ticks: u32) -> u32 {
-    ticks * 2
-}
+pub fn scale(ticks: u32) -> u32 { ticks * 2 } // flagged
 
 // crate `app`
 let mut engine = core_lib::Engine::new();
-engine.run(3);
+engine.run(3); // `Engine::run` is not flagged
 ```
 
-`Engine::advance` and `scale` are reported. `Engine::run` is not: `app` calls
-it. A use of a member counts for the item that holds it. A `pub use` in
-another workspace crate counts as a use. A type that a function used outside the
-library takes or returns counts as used too, and so does the type of a `pub`
-field of a type used outside the library.
-
-Only items that the crate root reaches are checked. A `pub fn` in a private module
-that nothing re-exports is left out: nobody outside the crate can name it, and
-rustc's `dead_code` already sees it.
-
-rustc's `unreachable_pub` sees one crate. This rule sees the whole workspace:
-an item can be reachable from the crate root and still have no user outside
-its crate.
-
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[pub-without-workspace-user]: `core_lib::Engine::advance` is `pub`, but only its own library uses it
@@ -65,35 +41,23 @@ warning[pub-without-workspace-user]: `core_lib::Engine::advance` is `pub`, but o
    = fix: change `pub` to `pub(crate)` on `Engine::advance`, and widen it again when another crate needs it
 ```
 
-## Why it matters
-
-`pub` says that other crates depend on the item. When none does, the item
-reads as API, and a change to it looks like a breaking change. `pub(crate)`
-states the real scope, and rustc's dead-code analysis then sees the item.
-
 ## How to fix
 
-Change `pub` to `pub(crate)`. Widen the item again when another crate needs it.
+- Change `pub` to `pub(crate)` and widen visibility again only when another crate needs the item.
+- **Autofix:** `korsai fix` rewrites `pub` to `pub(crate)`, reverts any change that breaks the workspace build, and leaves alone items referenced inside inactive `#[cfg]` code.
 
-`korsai fix` makes this change itself, and puts it back when the workspace no longer builds.
+## Exemptions & limitations
+
+- **Publishable packages:** Packages without `publish = false` are skipped because external consumers are invisible.
+- **Private modules:** Un-re-exported `pub` items inside private modules are skipped (`rustc`'s `dead_code` already covers them).
+- **Unused or test-only items:** Items used only by tests or not used at all are left to `unwired-code`.
+- **Unchecked items:** Trait members, trait impls, struct fields, and enum variants are not checked.
+- **Signature tracking:** Only functions and inherent methods with bodies count as signatures; a type named only by a trait method or a `pub const` of a used item is still reported.
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[pub-without-workspace-user]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[pub-without-workspace-user]: <why the code stays>
+// korsai-ignore[pub-without-workspace-user]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[pub-without-workspace-user]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(pub-without-workspace-user) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.pub-without-workspace-user] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- A package that can be published is skipped: users outside the workspace are
-  not visible.
-- An item that only tests use, or that nothing uses, is left to `unwired-code`.
-- Members of a trait, trait impls, fields and enum variants are not checked.
-- Only functions and inherent methods with a body count as signatures. A type
-  that only a trait method or a `pub const` of a used item names is reported.

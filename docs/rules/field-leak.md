@@ -2,16 +2,14 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Architecture & state
 
-On by default; `--profile slop` leaves it out.
+Flags struct fields that code outside the owning type mutates or receives mutable access to. Letting callers edit fields directly breaks encapsulation, prevents the struct from enforcing invariants, and couples callers to its internal layout.
 
 ## What it catches
 
-Struct fields that code outside the owning type mutates or receives mutable
-access to, directly or through accessors.
+- Struct fields mutated from outside the owning type—either directly on `pub` fields or through `&mut` accessors.
+- Reports external access sites alongside other leaked and encapsulated fields on the same struct.
 
 ## Example
-
-From a run on the rule's test fixture:
 
 ```text
 warning[field-leak]: `RunQueue::items` is known outside `RunQueue`: 2 places in 1 module
@@ -27,32 +25,20 @@ warning[field-leak]: `RunQueue::items` is known outside `RunQueue`: 2 places in 
    = legit if: `RunQueue` is plain data with no invariant tying `RunQueue::items` to its other fields; then add `// korsai-ignore[field-leak]: <reason>`
 ```
 
-## Why it matters
-
-When outside code edits a struct's fields, the struct cannot keep its
-invariants, and every caller must know its representation. Generated code
-reaches for `pub` fields and `&mut` getters because they compile.
-
 ## How to fix
 
-Make the field private and give the owning type an operation that does the
-work. Consuming builders (`mut self -> Self`) and read-only accessors are fine.
+- Make the field private and move the mutation logic into a method on the owning type.
+- Use consuming builders (`mut self -> Self`) or read-only accessors when callers need controlled construction or inspection.
+
+## Exemptions & limitations
+
+- **Skipped automatically:** CLI argument structs (`clap` derives), scalar enums, `Option<scalar>` fields, derived impls, and standard adapters (`get_mut`, `into_inner`).
+- **Plain DTOs:** Data-transfer structs meant to expose public fields are still reported; suppress them inline or exclude their path.
 
 ## When the finding is wrong
 
-Every finding ends with a `legit if:` line. If it applies, keep the code and say why next to it:
+If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[field-leak]: <reason>` for the whole file):
 
 ```rust
-// korsai-ignore[field-leak]: <why the code stays>
+// korsai-ignore[field-leak]: <reason>
 ```
-
-The comment covers the next line of code (past blank lines, comments and attributes), or its own line when it follows code. `// korsai-ignore-file[field-leak]: <why>` covers the whole file. korsai ignores a comment without a reason and notes one that no longer silences anything. The older `// korsai: allow(field-leak) — <reason>` still works, with a note naming the new form.
-
-To turn the rule off for the workspace, add it to `ignore` under `[workspace.metadata.korsai]` in the root `Cargo.toml`, or set `[workspace.metadata.korsai.rules.field-leak] enabled = false`. To adopt korsai on existing code, record the current findings with `korsai check --write-baseline korsai-baseline.json` and run with `--baseline korsai-baseline.json`.
-
-## Known limitations
-
-- CLI argument structs (`clap` derives), scalar enums, `Option<scalar>` fields,
-  derived impls and standard adapters (`get_mut`, `into_inner`) are skipped.
-- Data-transfer structs whose purpose is to expose fields still get reported;
-  suppress them or exclude their path.
