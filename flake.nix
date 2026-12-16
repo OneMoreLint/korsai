@@ -1,6 +1,13 @@
 {
   description = "korsai — whole-workspace Rust linter against AI slop via rustc_driver";
 
+  nixConfig = {
+    extra-substituters = [ "https://pfaulabs.cachix.org" ];
+    extra-trusted-public-keys = [
+      "pfaulabs.cachix.org-1:hvoz5TibQUn3DroaF54+aqVVPEJTLpgsQpzAb5niPQo="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";

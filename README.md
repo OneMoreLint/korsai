@@ -47,6 +47,12 @@ Prebuilt bundles cover **macOS** (arm64, x64), **Linux** (x64, arm64 glibc), and
 
 **Windows:** download `korsai-<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/OneMoreLint/korsai/releases), unpack it, and put its `bin/` directory on `PATH`.
 
+**Nix (binary cache via Cachix):**
+
+```bash
+nix run github:PfauLabs/korsai -- check .
+```
+
 **Cargo (requires `rustup`):**
 
 ```bash
