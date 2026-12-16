@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `panic-reachable-from-pub` now leads its `fix` with how to make the panic impossible by the shape of the code: for indexing and panicking calls, iterating or zipping instead of counting, carrying the item instead of its position, `split_first`, `split_at_checked`, `chunk_by`, slice patterns, `extract_if`, one list of structs instead of parallel lists, and index types; for `unwrap`, assertions and `unreachable!`, `match`/`let else` and enums that hold only what each state has. Returning an `Option` or a `Result` stays for failures that real input can cause, and the `fix` warns that a `get` which skips an index that cannot miss hides the bug. `legit if` now covers only reasons no type can carry (a contract of another crate, a constant parsed at run time), and says a check elsewhere in the code is a reason to restructure. The rule's page has a table of these shapes.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added
