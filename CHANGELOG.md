@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-16
+
 ### Changed
 
 - `panic-reachable-from-pub` now leads its `fix` with how to make the panic impossible by the shape of the code: for indexing and panicking calls, iterating or zipping instead of counting, carrying the item instead of its position, `split_first`, `split_at_checked`, `chunk_by`, slice patterns, `extract_if`, one list of structs instead of parallel lists, and index types; for `unwrap`, assertions and `unreachable!`, `match`/`let else` and enums that hold only what each state has. Returning an `Option` or a `Result` stays for failures that real input can cause, and the `fix` warns that a `get` which skips an index that cannot miss hides the bug. `legit if` now covers only reasons no type can carry (a contract of another crate, a constant parsed at run time), and says a check elsewhere in the code is a reason to restructure. The rule's page has a table of these shapes.
@@ -308,7 +310,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/OneMoreLint/korsai/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/OneMoreLint/korsai/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/OneMoreLint/korsai/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/OneMoreLint/korsai/compare/v0.8.1...v0.8.2
