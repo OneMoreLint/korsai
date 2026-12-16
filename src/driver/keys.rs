@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use rustc_hir::def::{CtorOf, DefKind};
-use rustc_hir::def_id::DefId;
-use rustc_middle::ty::{self, TyCtxt};
+use rustc_hir as hir;
+use rustc_hir::def::{CtorOf, DefKind, Res};
+use rustc_hir::def_id::{DefId, LocalDefId};
+use rustc_hir::intravisit::{self, Visitor};
+use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 
 use korsai::wire::{CanonicalKey, TargetInfo, WireItemKind, WorkspacePlan};
 
@@ -325,6 +327,116 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
             format!("<{}>", rendered.join(", "))
         }
     }
+
+    fn collect_ty_keys(&self, mut pending: Vec<Ty<'tcx>>, found: &mut BTreeSet<CanonicalKey>) {
+        while let Some(ty) = pending.pop() {
+            for arg in ty.walk() {
+                let GenericArgKind::Type(part) = arg.kind() else {
+                    continue;
+                };
+                match part.kind() {
+                    ty::Adt(adt, _) => found.extend(self.key_for_def(adt.did())),
+                    ty::Alias(_, alias) => {
+                        if let ty::Opaque { def_id } = alias.kind {
+                            pending.extend(opaque_outputs(self.tcx, def_id));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Workspace types, aliases and traits named by a function or trait-method signature.
+    pub fn fn_sig_types(&self, owner: LocalDefId) -> Vec<CanonicalKey> {
+        let sig = self
+            .tcx
+            .fn_sig(owner)
+            .instantiate_identity()
+            .skip_normalization()
+            .skip_binder();
+        let mut found = BTreeSet::new();
+        self.collect_ty_keys(sig.inputs_and_output.iter().collect(), &mut found);
+        let node = self.tcx.hir_node_by_def_id(owner);
+        let mut written = WrittenPaths {
+            keys: self,
+            found: &mut found,
+        };
+        if let Some(decl) = node.fn_decl() {
+            intravisit::walk_fn_decl(&mut written, decl);
+        }
+        if let Some(generics) = node.generics() {
+            written.visit_generics(generics);
+        }
+        found.into_iter().collect()
+    }
+
+    /// Workspace types, aliases and traits named by a typed HIR item (field, `const`, `static`).
+    pub fn ty_item_sig_types(
+        &self,
+        ty: Ty<'tcx>,
+        hir_ty: &'tcx hir::Ty<'tcx>,
+    ) -> Vec<CanonicalKey> {
+        let mut found = BTreeSet::new();
+        self.collect_ty_keys(vec![ty], &mut found);
+        let mut written = WrittenPaths {
+            keys: self,
+            found: &mut found,
+        };
+        written.visit_ty_unambig(hir_ty);
+        found.into_iter().collect()
+    }
+
+    /// Workspace types, aliases and traits written in HIR generics, bounds, and an optional default type.
+    pub fn hir_bounds_sig_types(
+        &self,
+        generics: &'tcx hir::Generics<'tcx>,
+        bounds: &'tcx [hir::GenericBound<'tcx>],
+        default_ty: Option<&'tcx hir::Ty<'tcx>>,
+    ) -> Vec<CanonicalKey> {
+        let mut found = BTreeSet::new();
+        let mut written = WrittenPaths {
+            keys: self,
+            found: &mut found,
+        };
+        written.visit_generics(generics);
+        for bound in bounds {
+            written.visit_param_bound(bound);
+        }
+        if let Some(ty) = default_ty {
+            written.visit_ty_unambig(ty);
+        }
+        found.into_iter().collect()
+    }
+}
+
+struct WrittenPaths<'a, 'b, 'tcx> {
+    keys: &'a KeyBuilder<'b, 'tcx>,
+    found: &'a mut BTreeSet<CanonicalKey>,
+}
+
+impl<'tcx> Visitor<'tcx> for WrittenPaths<'_, '_, 'tcx> {
+    fn visit_path(&mut self, path: &hir::Path<'tcx>, _id: hir::HirId) {
+        if let Res::Def(
+            DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias | DefKind::Trait,
+            did,
+        ) = path.res
+        {
+            self.found.extend(self.keys.key_for_def(did));
+        }
+        intravisit::walk_path(self, path);
+    }
+}
+
+fn opaque_outputs(tcx: TyCtxt<'_>, opaque: DefId) -> Vec<Ty<'_>> {
+    tcx.explicit_item_bounds(opaque)
+        .skip_binder()
+        .iter()
+        .filter_map(|(clause, _)| match clause.kind().skip_binder() {
+            ty::ClauseKind::Projection(projection) => projection.term.as_type(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Leading module segment for the items of a non-library target.

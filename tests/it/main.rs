@@ -4530,3 +4530,243 @@ fn targeted_lint_fixes_field_leak_accessor_stringly_cycle_dup_silent() {
         ])
     );
 }
+
+#[test]
+fn higher_ranked_fn_ptr_and_dyn_fn_do_not_ice() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"hrtb_repro\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/owner.rs"),
+        r"use std::cell::Cell;
+
+pub struct JoinRequest<'a> {
+    pub name: &'a str,
+}
+
+pub struct Handlers {
+    secret: u32,
+    pub on_join: fn(JoinRequest<'_>),
+    pub on_cell: fn(&Cell<u32>),
+    pub dyn_cb: Box<dyn for<'a> Fn(JoinRequest<'a>)>,
+    pub shared_cell: Cell<u32>,
+}
+
+impl Handlers {
+    pub fn secret(&self) -> u32 {
+        self.secret + self.shared_cell.get()
+    }
+
+    pub fn on_join(&self) -> fn(JoinRequest<'_>) {
+        self.on_join
+    }
+
+    pub fn on_cell(&self) -> fn(&Cell<u32>) {
+        self.on_cell
+    }
+
+    pub fn dyn_cb(&self) -> &dyn for<'a> Fn(JoinRequest<'a>) {
+        &*self.dyn_cb
+    }
+
+    pub fn shared_cell(&self) -> &Cell<u32> {
+        &self.shared_cell
+    }
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        r"pub mod owner;
+
+pub fn run(handlers: &owner::Handlers) {
+    let _ = handlers.secret();
+    let _ = handlers.on_join();
+    let _ = handlers.on_cell();
+    let _ = handlers.dyn_cb();
+    handlers.shared_cell().set(1);
+    handlers.shared_cell.set(2);
+}
+",
+    )
+    .unwrap();
+
+    let found: BTreeSet<String> = reports(root, "field-leak")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert!(
+        found.contains("hrtb_repro::owner::Handlers::shared_cell"),
+        "real Cell interior mutability must still be caught, got: {found:?}"
+    );
+    assert!(
+        !found.contains("hrtb_repro::owner::Handlers::on_cell"),
+        "fn(&Cell<u32>) pointer itself is Copy + Freeze, got: {found:?}"
+    );
+}
+
+const SHIM_BASE_SRC: &str = r"#[derive(Default, Clone, Copy)]
+pub struct FieldTarget;
+#[derive(Default, Clone, Copy)]
+pub struct ConstTarget;
+#[derive(Default, Clone, Copy)]
+pub struct TraitTarget;
+#[derive(Default, Clone, Copy)]
+pub struct PrivateTarget;
+#[derive(Default, Clone, Copy)]
+pub struct UnusedStructTarget;
+#[derive(Default, Clone, Copy)]
+pub struct TwoPathsTarget;
+#[derive(Default, Clone, Copy)]
+pub struct Selector;
+#[derive(Default, Clone, Copy)]
+pub struct Native;
+#[derive(Default, Clone, Copy)]
+pub struct Lone;
+#[derive(Default, Clone, Copy)]
+pub struct CommentedTarget;
+";
+
+const SHIM_FACADE_SRC: &str = r#"pub type FieldAlias = base::FieldTarget;
+pub type ConstAlias = base::ConstTarget;
+pub type TraitAlias = base::TraitTarget;
+pub type PrivateAlias = base::PrivateTarget;
+pub type UnusedStructAlias = base::UnusedStructTarget;
+pub use base::TwoPathsTarget;
+
+#[derive(Default)]
+pub struct Plugin {
+    pub field: FieldAlias,
+}
+
+#[derive(Default)]
+pub struct WithPrivate {
+    private_field: PrivateAlias,
+}
+
+impl WithPrivate {
+    pub fn touch(&self) -> bool {
+        let _ = &self.private_field;
+        true
+    }
+}
+
+pub struct UnusedPlugin {
+    pub field: UnusedStructAlias,
+}
+
+pub struct DualPlugin {
+    pub field: TwoPathsTarget,
+}
+
+pub const DEFAULT_CFG: ConstAlias = base::ConstTarget;
+
+pub trait Service {
+    fn handle(&self, arg: TraitAlias);
+}
+
+// Complementary cfg pair (pub type) without any signature in facade: must NOT report.
+#[cfg(feature = "t")]
+pub type ServerSelector = base::Selector;
+#[cfg(not(feature = "t"))]
+pub type ServerSelector = base::Native;
+
+// Complementary cfg pair (pub use): must NOT report.
+#[cfg(feature = "t")]
+pub use base::Selector as UseSelector;
+#[cfg(not(feature = "t"))]
+pub use base::Native as UseSelector;
+
+// Standalone cfg alias (no sibling): MUST still report.
+#[cfg(feature = "t")]
+pub type LoneCfg = base::Lone;
+
+// Commented-out sibling must NOT fool detection: MUST still report.
+#[cfg(feature = "t")]
+pub type CommentedCfg = base::CommentedTarget;
+// #[cfg(not(feature = "t"))]
+// pub type CommentedCfg = base::Native;
+"#;
+
+const SHIM_APP_SRC: &str = r"use base::TwoPathsTarget as DirectTwo;
+use facade::{
+    CommentedCfg, DEFAULT_CFG, DualPlugin, FieldAlias, LoneCfg, Plugin, ServerSelector, Service,
+    TraitAlias, TwoPathsTarget, UseSelector, WithPrivate,
+};
+
+struct Impl;
+impl Service for Impl {
+    fn handle(&self, _arg: TraitAlias) {}
+}
+
+fn main() {
+    let p = Plugin {
+        field: FieldAlias::default(),
+    };
+    let w = WithPrivate::default();
+    let _ = (p.field, w.touch(), DEFAULT_CFG);
+    Impl.handle(TraitAlias::default());
+    let d = DualPlugin {
+        field: TwoPathsTarget::default(),
+    };
+    let _ = (d.field, DirectTwo::default());
+    let _ = (
+        ServerSelector::default(),
+        UseSelector::default(),
+        LoneCfg::default(),
+        CommentedCfg::default(),
+    );
+}
+";
+
+#[test]
+fn shim_reexport_counts_pub_fields_consts_and_traits_and_skips_cfg_siblings() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"base\", \"facade\", \"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    for pkg in ["base", "facade", "app"] {
+        fs::create_dir_all(root.join(pkg).join("src")).unwrap();
+    }
+    fs::write(
+        root.join("base/Cargo.toml"),
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("base/src/lib.rs"), SHIM_BASE_SRC).unwrap();
+    fs::write(
+        root.join("facade/Cargo.toml"),
+        "[package]\nname = \"facade\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\ndefault = [\"t\"]\nt = []\n\n[dependencies]\nbase = { path = \"../base\" }\n",
+    )
+    .unwrap();
+    fs::write(root.join("facade/src/lib.rs"), SHIM_FACADE_SRC).unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nbase = { path = \"../base\" }\nfacade = { path = \"../facade\" }\n",
+    )
+    .unwrap();
+    fs::write(root.join("app/src/main.rs"), SHIM_APP_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "shim-reexport")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "facade::CommentedCfg".to_owned(),
+            "facade::LoneCfg".to_owned(),
+            "facade::PrivateAlias".to_owned(),
+            "facade::TwoPathsTarget".to_owned(),
+            "facade::UnusedStructAlias".to_owned(),
+        ])
+    );
+}

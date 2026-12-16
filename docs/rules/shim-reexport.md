@@ -9,9 +9,9 @@ On by default; `--profile slop` leaves it out.
 A `pub use` or a `pub type` alias in one workspace crate for an item of another
 workspace crate, when one of these holds:
 
-- No public function of the re-exporting crate that code outside the crate
-  calls names the item in its signature: its parameters, its return type, its
-  generic arguments or its bounds.
+- No public signature of the re-exporting crate used from outside the crate
+  (function, inherent method, `pub` field, `pub const`/`static`, `pub trait` or
+  trait item, or exported type's generic bounds) names the item.
 - Code outside the re-exporting crate imports the item both through the
   re-export and through another crate.
 
@@ -31,9 +31,11 @@ from its own crate.
 
 A `pub type` that applies generic or const arguments (`pub type DimWorld =
 World<Dim>`) defines a new type shape and is not reported; only an alias whose
-right side is a bare path counts. An item that is `#[doc(hidden)]`, or whose
-name or module name starts with `__`, is macro support that callers never
-import by hand and is not reported.
+right side is a bare path counts. A `#[cfg(...)]`-gated `pub type` or `pub use`
+with a `#[cfg(...)]` sibling of the same name in the same module selects a
+target by configuration and is not reported. An item that is `#[doc(hidden)]`,
+or whose name or module name starts with `__`, is macro support that callers
+never import by hand and is not reported.
 
 ## Example
 
@@ -91,8 +93,6 @@ To turn the rule off for the workspace, add it to `ignore` under `[workspace.met
 
 - Glob re-exports (`pub use other::*`) and re-exports of a module or a crate
   are not checked.
-- Only functions and inherent methods with a body count as signatures. A public
-  field, a trait method or a `pub const` whose type is the item does not.
 - Only `use` paths that start at a workspace crate count as imports. A path
   written inline in code (`facade::Compression::new(1)`) does not.
 - A type alias of the defining crate is expanded in signatures: `pub use

@@ -349,6 +349,9 @@ fn derefs_mut<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
 }
 
 fn implements<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>, tr: Option<DefId>) -> bool {
+    if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
+        return false;
+    }
     let infcx = tcx.infer_ctxt().build(ty::TypingMode::non_body_analysis());
     tr.is_some_and(|tr| {
         infcx
@@ -358,7 +361,7 @@ fn implements<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>, tr: Option<De
 }
 
 pub fn is_copy_or_shared_ref<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
-    if ty.has_infer() || ty.references_error() {
+    if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
         return false;
     }
     if matches!(ty.kind(), ty::Ref(_, _, Mutability::Not)) {
@@ -368,12 +371,30 @@ pub fn is_copy_or_shared_ref<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>
 }
 
 pub fn has_interior_mutability<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
-    if ty.has_infer() || ty.references_error() {
+    if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
         return true;
     }
     let env = ty::TypingEnv::non_body_analysis(tcx, owner);
-    ty.walk()
-        .any(|arg| arg.as_type().is_some_and(|t| !t.is_freeze(tcx, env)))
+    let mut walk = ty.walk();
+    while let Some(arg) = walk.next() {
+        let Some(t) = arg.as_type() else {
+            continue;
+        };
+        // Function pointers and function items are always `Copy + Freeze` and do not hold
+        // values of their parameter or return types; descending into their signature also
+        // visits higher-ranked bound regions that panic `is_freeze`.
+        if matches!(t.kind(), ty::FnPtr(..) | ty::FnDef(..)) {
+            walk.skip_current_subtree();
+            continue;
+        }
+        if t.has_escaping_bound_vars() {
+            continue;
+        }
+        if !t.is_freeze(tcx, env) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn single_name<'a>(expr: &'a Expr<'a>) -> Option<&'a str> {

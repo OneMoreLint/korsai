@@ -64,6 +64,9 @@ pub struct Program {
     pub public_layer_fns: HashSet<CanonicalKey>,
     /// Every item, by its key.
     pub item_ids: HashMap<CanonicalKey, ItemId>,
+    /// Workspace types named by exported non-body item signatures (fields, consts, statics,
+    /// traits, trait items, type generics), from production units.
+    pub item_sig_types: BTreeMap<ItemId, Vec<ItemId>>,
     /// `pub` names for definitions of another workspace package, from production units.
     pub reexports: Vec<Reexport>,
     /// `use` paths through the crate of a workspace package.
