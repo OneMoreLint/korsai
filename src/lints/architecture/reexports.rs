@@ -193,8 +193,9 @@ impl Shim<'_> {
     }
 }
 
-/// `(package, item)` for each item named by the signature of an exported function of that
-/// package which production code outside the package's library calls.
+/// `(package, item)` for each item named by an exported signature of that package (a function,
+/// `pub` field, `pub const`/`static`, `pub trait`/trait item, or exported type's generic bounds)
+/// that production code outside the package's library uses.
 fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
     let mut called_outside: HashSet<ItemId> = HashSet::new();
     for reference in program.references.iter().filter(|r| !r.test) {

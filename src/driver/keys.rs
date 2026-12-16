@@ -390,7 +390,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     /// Workspace types, aliases and traits written in HIR generics, bounds, and an optional default type.
     pub fn hir_bounds_sig_types(
         &self,
-        generics: Option<&'tcx hir::Generics<'tcx>>,
+        generics: &'tcx hir::Generics<'tcx>,
         bounds: &'tcx [hir::GenericBound<'tcx>],
         default_ty: Option<&'tcx hir::Ty<'tcx>>,
     ) -> Vec<CanonicalKey> {
@@ -399,9 +399,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
             keys: self,
             found: &mut found,
         };
-        if let Some(generics) = generics {
-            written.visit_generics(generics);
-        }
+        written.visit_generics(generics);
         for bound in bounds {
             written.visit_param_bound(bound);
         }
