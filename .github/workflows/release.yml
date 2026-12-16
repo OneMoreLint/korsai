@@ -133,7 +133,8 @@ jobs:
   # macOS runners on GitHub Actions can sit queued or be unavailable; keep them
   # optional so publish-release waits up to 5 minutes for a runner and proceeds
   # if none appears. If a queued macOS job finishes after the release is already
-  # live, it attaches its bundle to the existing GitHub Release.
+  # live, it attaches its bundle, refreshes SHA256SUMS.txt, and updates the
+  # Homebrew tap formula.
   build-macos:
     name: Build bundle (${{ matrix.target }})
     needs: prepare
@@ -179,13 +180,15 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Attach bundle if release already published
+      - name: Attach bundle and refresh metadata if release already published
         env:
           GH_TOKEN: ${{ github.token }}
+          TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release upload "v${VERSION}" dist/korsai-*.tar.gz dist/korsai-*.tar.gz.sha256 --clobber
+            .github/scripts/sync-release-meta.sh "${VERSION}"
           fi
 
   smoke-linux:
@@ -350,104 +353,9 @@ jobs:
             --notes-file release-patch/release-notes.md \
             "${EXTRA_FLAGS[@]}"
 
-      - name: Update OneMoreLint/homebrew-tap
+      - name: Sync SHA256SUMS.txt and Homebrew tap
         env:
+          GH_TOKEN: ${{ github.token }}
           TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          if [ -z "${TAP_DEPLOY_KEY}" ]; then
-            echo "::warning::HOMEBREW_TAP_DEPLOY_KEY is not set; update OneMoreLint/homebrew-tap by hand."
-            exit 0
-          fi
-          case "${VERSION}" in
-            *-*)
-              echo "Skipping Homebrew tap update for prerelease ${VERSION}."
-              exit 0
-              ;;
-          esac
-
-          TAG="v${VERSION}"
-          MAC_ARM_FILE="release-assets/korsai-${VERSION}-aarch64-apple-darwin.tar.gz.sha256"
-          MAC_X64_FILE="release-assets/korsai-${VERSION}-x86_64-apple-darwin.tar.gz.sha256"
-          SHA_MAC_ARM=""
-          SHA_MAC_X64=""
-          [ -f "${MAC_ARM_FILE}" ] && SHA_MAC_ARM="$(awk '{print $1}' "${MAC_ARM_FILE}")"
-          [ -f "${MAC_X64_FILE}" ] && SHA_MAC_X64="$(awk '{print $1}' "${MAC_X64_FILE}")"
-          if [ -z "${SHA_MAC_ARM}" ] && [ -z "${SHA_MAC_X64}" ]; then
-            echo "::warning::No macOS bundles were built for ${TAG}; skipping OneMoreLint/homebrew-tap update."
-            exit 0
-          fi
-          SHA_LIN_X64="$(awk '{print $1}' "release-assets/korsai-${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256")"
-          SHA_LIN_ARM="$(awk '{print $1}' "release-assets/korsai-${VERSION}-aarch64-unknown-linux-gnu.tar.gz.sha256")"
-
-          # A write deploy key on homebrew-tap; GitHub's host key is pinned rather than trusted on first use.
-          KEY="${RUNNER_TEMP}/tap_deploy_key"
-          printf '%s\n' "${TAP_DEPLOY_KEY}" > "${KEY}"
-          chmod 600 "${KEY}"
-          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "${RUNNER_TEMP}/known_hosts"
-          export GIT_SSH_COMMAND="ssh -i ${KEY} -o IdentitiesOnly=yes -o UserKnownHostsFile=${RUNNER_TEMP}/known_hosts"
-          git clone git@github.com:OneMoreLint/homebrew-tap.git tap
-          mkdir -p tap/Formula
-          {
-            cat <<EOF
-          class Korsai < Formula
-            desc "Deterministic Rust linter against AI slop via rustc_driver"
-            homepage "https://github.com/OneMoreLint/korsai"
-            version "${VERSION}"
-            license "MIT"
-            preserve_rpath
-
-            on_macos do
-          EOF
-            if [ -n "${SHA_MAC_ARM}" ]; then
-              cat <<EOF
-              on_arm do
-                url "https://github.com/OneMoreLint/korsai/releases/download/${TAG}/korsai-${VERSION}-aarch64-apple-darwin.tar.gz"
-                sha256 "${SHA_MAC_ARM}"
-              end
-          EOF
-            fi
-            if [ -n "${SHA_MAC_X64}" ]; then
-              cat <<EOF
-              on_intel do
-                url "https://github.com/OneMoreLint/korsai/releases/download/${TAG}/korsai-${VERSION}-x86_64-apple-darwin.tar.gz"
-                sha256 "${SHA_MAC_X64}"
-              end
-          EOF
-            fi
-            cat <<EOF
-            end
-
-            on_linux do
-              on_intel do
-                url "https://github.com/OneMoreLint/korsai/releases/download/${TAG}/korsai-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-                sha256 "${SHA_LIN_X64}"
-              end
-              on_arm do
-                url "https://github.com/OneMoreLint/korsai/releases/download/${TAG}/korsai-${VERSION}-aarch64-unknown-linux-gnu.tar.gz"
-                sha256 "${SHA_LIN_ARM}"
-              end
-            end
-
-            def install
-              libexec.install Dir["*"]
-              bin.install_symlink libexec/"bin/korsai"
-              bin.install_symlink libexec/"bin/korsai" => "cargo-korsai"
-            end
-
-            test do
-              assert_match "korsai #{version}", shell_output("#{bin}/korsai --version")
-              assert_match "korsai #{version}", shell_output("#{bin}/cargo-korsai korsai --version")
-            end
-          end
-          EOF
-          } > tap/Formula/korsai.rb
-
-          cd tap
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add Formula/korsai.rb
-          if ! git diff --cached --quiet; then
-            git commit -m "korsai ${TAG}"
-            git push origin main
-          fi
+        run: .github/scripts/sync-release-meta.sh "${VERSION}"
