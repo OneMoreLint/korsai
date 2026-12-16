@@ -25,11 +25,9 @@ pub struct Liveness {
 impl Liveness {
     pub fn new(program: &Program) -> Self {
         let refs = collect_refs(program);
-        let trait_ids: HashSet<ItemId> = program.traits.iter().map(|t| t.item).collect();
-        let (judged, alive) = compute_liveness(program, &refs, &trait_ids, CrateAllowPolicy::Honor);
+        let (judged, alive) = compute_liveness(program, &refs, CrateAllowPolicy::Honor);
         let hidden_by_crate_allow = if program.items.iter().any(|item| item.crate_allow.is_some()) {
-            let (judged_all, alive_all) =
-                compute_liveness(program, &refs, &trait_ids, CrateAllowPolicy::Judge);
+            let (judged_all, alive_all) = compute_liveness(program, &refs, CrateAllowPolicy::Judge);
             program
                 .items
                 .iter()
@@ -133,11 +131,10 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
 fn compute_liveness(
     program: &Program,
     refs: &Refs,
-    trait_ids: &HashSet<ItemId>,
     policy: CrateAllowPolicy,
 ) -> (Vec<bool>, Vec<bool>) {
     let judged: Vec<bool> = (0..program.items.len())
-        .map(|index| is_judged(program, trait_ids, ItemId::new(index), policy))
+        .map(|index| is_judged(program, ItemId::new(index), policy))
         .collect();
     let alive = sweep(program, refs, &judged);
     (judged, alive)
@@ -196,12 +193,7 @@ fn collect_refs(program: &Program) -> Refs {
 
 /// Items the rule may report: production functions, types and constants with a real
 /// workspace location that no exemption covers. Everything else it never reports is a root.
-fn is_judged(
-    program: &Program,
-    trait_ids: &HashSet<ItemId>,
-    id: ItemId,
-    policy: CrateAllowPolicy,
-) -> bool {
+fn is_judged(program: &Program, id: ItemId, policy: CrateAllowPolicy) -> bool {
     let Some(item) = program.item(id) else {
         return false;
     };
@@ -235,10 +227,10 @@ fn is_judged(
     {
         return false;
     }
-    if trait_ids.contains(&id)
+    if program.trait_ids.contains(&id)
         || item
             .parent
-            .is_some_and(|parent| trait_ids.contains(&parent))
+            .is_some_and(|parent| program.trait_ids.contains(&parent))
     {
         return false;
     }
@@ -268,14 +260,6 @@ fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
 
 fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
     let count = program.items.len();
-    let mut children: Vec<Vec<ItemId>> = vec![Vec::new(); count];
-    for (index, item) in program.items.iter().enumerate() {
-        if let Some(parent) = item.parent
-            && let Some(siblings) = children.get_mut(parent.index())
-        {
-            siblings.push(ItemId::new(index));
-        }
-    }
     let mut alive = vec![false; count];
     let mut stack: Vec<ItemId> = (0..count)
         .map(ItemId::new)
@@ -298,13 +282,11 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
         if let Some(used) = refs.uses.get(id.index()) {
             stack.extend(used.iter().copied());
         }
-        if let Some(members) = children.get(id.index()) {
-            stack.extend(members.iter().copied().filter(|&child| {
-                program.item(child).is_some_and(|child| {
-                    matches!(child.kind, ItemKind::Field | ItemKind::Variant) || child.trait_impl
-                })
-            }));
-        }
+        stack.extend(program.children(id).iter().copied().filter(|&child| {
+            program.item(child).is_some_and(|child| {
+                matches!(child.kind, ItemKind::Field | ItemKind::Variant) || child.trait_impl
+            })
+        }));
     }
     alive
 }

@@ -1,5 +1,6 @@
 extern crate rustc_lint_defs;
 
+use rustc_attr_ir::lint::LintCheckKind;
 use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
@@ -9,8 +10,6 @@ use rustc_hir::{
     Stmt, StmtKind,
 };
 use rustc_lint_defs::Level;
-use rustc_lint_defs::builtin::DEAD_CODE;
-use rustc_middle::lint::LintLevelSource;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 use rustc_structures::CrateType;
@@ -47,28 +46,119 @@ pub enum DeadCodeSuppression {
     CrateRoot { span: Span, lint: Symbol },
 }
 
-/// Classifies the effective `dead_code` level at an item, the way the compiler resolves it.
+#[derive(Clone, Copy)]
+enum LintSource {
+    CommandLine,
+    Node {
+        holder: HirId,
+        span: Span,
+        reason: Option<Symbol>,
+        lint: Symbol,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct LintSpec {
+    level: Level,
+    source: LintSource,
+}
+
+fn update_spec(slot: &mut Option<LintSpec>, next: LintSpec) {
+    if !matches!(
+        slot.map(|spec| spec.level),
+        Some(Level::ForceWarn | Level::Forbid)
+    ) {
+        *slot = Some(next);
+    }
+}
+
+fn resolve_dead_code_spec(tcx: TyCtxt<'_>, hir_id: HirId) -> Option<LintSpec> {
+    let mut direct: Option<LintSpec> = None;
+    let mut warnings: Option<LintSpec> = None;
+
+    for (lint_name, level) in &tcx.sess.opts.lint_opts {
+        let normalized = lint_name.to_ascii_lowercase().replace('-', "_");
+        let spec = LintSpec {
+            level: *level,
+            source: LintSource::CommandLine,
+        };
+        match normalized.as_str() {
+            "dead_code" | "unused" => update_spec(&mut direct, spec),
+            "warnings" => update_spec(&mut warnings, spec),
+            _ => {}
+        }
+    }
+
+    let chain: Vec<HirId> = std::iter::once(hir_id)
+        .chain(tcx.hir_parent_id_iter(hir_id))
+        .collect();
+    for node_id in chain.into_iter().rev() {
+        for attr in tcx.hir_attrs(node_id) {
+            let Attribute::Parsed(AttributeKind::LintCheck(checks)) = attr else {
+                continue;
+            };
+            for check in checks {
+                if check.lint_name_normalized.tool.is_some() {
+                    continue;
+                }
+                let lint = check.lint_name_normalized.name;
+                let level = match check.kind {
+                    LintCheckKind::Allow => Level::Allow,
+                    LintCheckKind::Warn => Level::Warn,
+                    LintCheckKind::Deny => Level::Deny,
+                    LintCheckKind::Forbid => Level::Forbid,
+                    LintCheckKind::Expect => Level::Expect,
+                };
+                let spec = LintSpec {
+                    level,
+                    source: LintSource::Node {
+                        holder: node_id,
+                        span: check.lint_span,
+                        reason: check.reason,
+                        lint,
+                    },
+                };
+                match lint.as_str() {
+                    "dead_code" | "unused" => update_spec(&mut direct, spec),
+                    "warnings" => update_spec(&mut warnings, spec),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // `dead_code` defaults to `Warn`; `warnings` overrides only when `dead_code` is at `Warn`.
+    match direct {
+        Some(spec) if spec.level != Level::Warn => Some(spec),
+        other => match warnings {
+            Some(warn_spec) if warn_spec.level != Level::Warn => Some(warn_spec),
+            _ => other,
+        },
+    }
+}
+
+/// Classifies the effective `dead_code` level at an item from command-line lint flags and
+/// raw HIR `LintCheck` attributes, independent of `--cap-lints`.
 pub fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCodeSuppression {
     let hir_id = tcx.local_def_id_to_hir_id(local_did);
-    let spec = tcx.lint_level_spec_at_node(DEAD_CODE, hir_id);
-    if !matches!(spec.level(), Level::Allow | Level::Expect) {
+    let Some(effective) = resolve_dead_code_spec(tcx, hir_id) else {
+        return DeadCodeSuppression::None;
+    };
+    if !matches!(effective.level, Level::Allow | Level::Expect) {
         return DeadCodeSuppression::None;
     }
-    let (span, reason, lint) = match spec.src {
-        LintLevelSource::Default => return DeadCodeSuppression::None,
-        LintLevelSource::CommandLine(..) => return DeadCodeSuppression::Justified,
-        LintLevelSource::Node { span, reason, name } => (span, reason, name.name),
+    let (holder, span, reason, lint) = match effective.source {
+        LintSource::CommandLine => return DeadCodeSuppression::Justified,
+        LintSource::Node {
+            holder,
+            span,
+            reason,
+            lint,
+        } => (holder, span, reason, lint),
     };
     if reason.is_some() {
         return DeadCodeSuppression::Justified;
     }
-    let holder = std::iter::once(hir_id)
-        .chain(tcx.hir_parent_id_iter(hir_id))
-        .find(|&id| declares_lint_at(tcx.hir_attrs(id), span));
-    let Some(holder) = holder else {
-        // The level comes from an attribute we cannot place (e.g. one a macro wrote).
-        return DeadCodeSuppression::Justified;
-    };
     let attrs = tcx.hir_attrs(holder);
     let crate_root = matches!(tcx.hir_node(holder), Node::Crate(_));
     let module_level = matches!(
@@ -95,15 +185,6 @@ pub fn dead_code_suppression(tcx: TyCtxt<'_>, local_did: LocalDefId) -> DeadCode
     } else {
         DeadCodeSuppression::Bare
     }
-}
-
-fn declares_lint_at(attrs: &[Attribute], span: Span) -> bool {
-    attrs.iter().any(|attr| match attr {
-        Attribute::Parsed(AttributeKind::LintCheck(checks)) => {
-            checks.iter().any(|check| check.lint_span == span)
-        }
-        _ => false,
-    })
 }
 
 /// Whether the item is gated by `#[cfg(..)]`.

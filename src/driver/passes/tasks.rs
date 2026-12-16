@@ -1,8 +1,6 @@
 //! `detached-fallible-task` facts: spawned tasks and threads whose fallible output is lost
 //! because their handle is dropped.
 
-use std::path::Path;
-
 use rustc_attr_ir::LangItem;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
@@ -16,7 +14,7 @@ use korsai::models::schema::ActiveModels;
 use korsai::wire::RawDetachedTask;
 
 use crate::errors;
-use crate::files::{one_based, span_end, span_location};
+use crate::files::{FilePathCache, one_based, span_end};
 use crate::keys::KeyBuilder;
 use crate::types;
 
@@ -26,7 +24,7 @@ pub fn collect(
     tcx: TyCtxt<'_>,
     keys: &KeyBuilder<'_, '_>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
 ) -> Vec<RawDetachedTask> {
     let mut found = Vec::new();
     for owner in tcx.hir_body_owners() {
@@ -39,7 +37,7 @@ pub fn collect(
         };
         finder.visit_body(body);
         for site in finder.sites {
-            let (Some(file), line, column) = span_location(tcx, ws_root, site.span) else {
+            let (Some(file), line, column) = paths.span_location(tcx, site.span) else {
                 continue;
             };
             found.push(RawDetachedTask {

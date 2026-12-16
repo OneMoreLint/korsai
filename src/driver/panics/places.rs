@@ -470,8 +470,15 @@ impl<'tcx> Visitor<'tcx> for PlaceUses<'_, 'tcx> {
         self.tcx
     }
 
+    fn visit_stmt(&mut self, stmt: &'tcx rustc_hir::Stmt<'tcx>) {
+        if self.changed || self.outside(stmt.span) {
+            return;
+        }
+        intravisit::walk_stmt(self, stmt);
+    }
+
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        if self.changed {
+        if self.changed || self.outside(expr.span) {
             return;
         }
         if let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind
@@ -490,6 +497,13 @@ impl<'tcx> Visitor<'tcx> for PlaceUses<'_, 'tcx> {
 }
 
 impl PlaceUses<'_, '_> {
+    /// Whether `span` is non-macro source strictly before `self.from` or strictly after `self.to`.
+    fn outside(&self, span: Span) -> bool {
+        self.from <= self.to
+            && !span.from_expansion()
+            && !span.is_dummy()
+            && (span.hi() < self.from || span.lo() > self.to)
+    }
     /// `target` is assigned a value that the call is part of (`v = &v[1..]`): the assignment
     /// happens after the call.
     fn assigned_after(&self, target: &Expr<'_>) -> bool {

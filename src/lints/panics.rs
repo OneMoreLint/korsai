@@ -13,7 +13,7 @@ enum Subject<'p> {
     Macro(&'p str),
 }
 
-pub fn check(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
+pub fn check(program: &Program, generated: &dyn Fn(&str) -> bool) -> Vec<Diagnostic> {
     let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
     for site in &program.panic_sites {
         let Some(file) = program.file(site.file) else {
@@ -47,7 +47,7 @@ pub fn check(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnos
                 matches!(subject, Subject::Function(_))
                     || path
                         .last()
-                        .is_some_and(|&holder| !in_generated_file(program, holder, &generated))
+                        .is_some_and(|&holder| !in_generated_file(program, holder, generated))
             };
             let shortest = |hand_only: bool| {
                 paths
@@ -74,7 +74,7 @@ pub fn check(program: &Program, generated: impl Fn(&str) -> bool) -> Vec<Diagnos
         .collect()
 }
 
-fn in_generated_file(program: &Program, id: ItemId, generated: &impl Fn(&str) -> bool) -> bool {
+fn in_generated_file(program: &Program, id: ItemId, generated: &dyn Fn(&str) -> bool) -> bool {
     program
         .item(id)
         .and_then(|item| item.file)

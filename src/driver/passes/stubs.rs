@@ -2,8 +2,6 @@
 //! while they ignore parameters, the shape an agent leaves when it "implements" a function
 //! with a placeholder.
 
-use std::path::Path;
-
 use rustc_ast::LitKind;
 use rustc_ast::attr::data_structures::CfgEntry;
 use rustc_attr_ir::{Attribute, AttributeKind, LangItem};
@@ -17,7 +15,7 @@ use korsai::models::schema::ActiveModels;
 use korsai::wire::RawStubFn;
 
 use crate::errors;
-use crate::files::span_location;
+use crate::files::FilePathCache;
 use crate::keys::KeyBuilder;
 
 /// Comment phrases that say the body is a placeholder, as lowercase whole words.
@@ -66,11 +64,11 @@ pub fn collect(
     tcx: TyCtxt<'_>,
     keys: &KeyBuilder<'_, '_>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
 ) -> Vec<RawStubFn> {
     let mut found = Vec::new();
     for owner in tcx.hir_body_owners() {
-        if let Some(stub) = stub(tcx, keys, models, ws_root, owner) {
+        if let Some(stub) = stub(tcx, keys, models, paths, owner) {
             found.push(stub);
         }
     }
@@ -81,7 +79,7 @@ fn stub(
     tcx: TyCtxt<'_>,
     keys: &KeyBuilder<'_, '_>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
     owner: LocalDefId,
 ) -> Option<RawStubFn> {
     let did = owner.to_def_id();
@@ -107,7 +105,7 @@ fn stub(
         return None;
     }
     let item = keys.key_for_def(did)?;
-    let (Some(file), line, column) = span_location(tcx, ws_root, tcx.def_ident_span(did)?) else {
+    let (Some(file), line, column) = paths.span_location(tcx, tcx.def_ident_span(did)?) else {
         return None;
     };
 

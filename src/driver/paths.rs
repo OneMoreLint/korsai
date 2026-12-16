@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ops::Bound;
 
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
@@ -144,6 +145,38 @@ fn split_ends(path: &str) -> Option<(&str, Option<&str>, &str)> {
     Some((first, middle, last))
 }
 
+/// Calls `f` with the ascending slice of patterns in `patterns` that start with `"{krate}::"`,
+/// found in O(log n) via `BTreeSet::range` without heap allocation for typical crate names.
+fn with_krate_patterns<'a>(
+    patterns: &'a BTreeSet<String>,
+    krate: &str,
+    f: impl FnOnce(std::collections::btree_set::Range<'a, String>) -> Option<&'a str>,
+) -> Option<&'a str> {
+    // In ASCII, `':'` is 58 and `';'` is 59, so `["{krate}::", "{krate}:;")` is the exact
+    // set of strings with prefix `"{krate}::"`.
+    const STACK_CAP: usize = 64;
+    let len = krate.len();
+    if len + 2 <= STACK_CAP {
+        let mut lo = [0u8; STACK_CAP];
+        let mut hi = [0u8; STACK_CAP];
+        lo[..len].copy_from_slice(krate.as_bytes());
+        lo[len] = b':';
+        lo[len + 1] = b':';
+        hi[..len].copy_from_slice(krate.as_bytes());
+        hi[len] = b':';
+        hi[len + 1] = b';';
+        if let (Ok(lo_str), Ok(hi_str)) = (
+            std::str::from_utf8(&lo[..len + 2]),
+            std::str::from_utf8(&hi[..len + 2]),
+        ) {
+            return f(patterns.range::<str, _>((Bound::Included(lo_str), Bound::Excluded(hi_str))));
+        }
+    }
+    let lo = format!("{krate}::");
+    let hi = format!("{krate}:;");
+    f(patterns.range::<str, _>((Bound::Included(lo.as_str()), Bound::Excluded(hi.as_str()))))
+}
+
 /// The first entry of `table` whose path names `def_id`.
 pub fn lookup<'t, T>(
     tcx: TyCtxt<'_>,
@@ -153,14 +186,18 @@ pub fn lookup<'t, T>(
 ) -> Option<&'t T> {
     let krate = tcx.crate_name(def_id.krate);
     let name = tcx.item_name(def_id);
-    if !table
-        .iter()
-        .any(|entry| quick_may_match(path(entry), krate.as_str(), name.as_str()))
-    {
-        return None;
+    let (krate_str, name_str) = (krate.as_str(), name.as_str());
+    let mut def_path = None;
+    for entry in table {
+        let candidate = path(entry);
+        if quick_may_match(candidate, krate_str, name_str) {
+            let dp = def_path.get_or_insert_with(|| DefPath::of(tcx, def_id, krate, name));
+            if dp.matches(candidate) {
+                return Some(entry);
+            }
+        }
     }
-    let def_path = DefPath::of(tcx, def_id, krate, name);
-    table.iter().find(|entry| def_path.matches(path(entry)))
+    None
 }
 
 /// Matches a `DefId` (function, method, ADT, or trait) against a model pattern set,
@@ -175,17 +212,19 @@ pub fn lookup_set<'a>(
     }
     let krate = tcx.crate_name(def_id.krate);
     let name = tcx.item_name(def_id);
-    if !patterns
-        .iter()
-        .any(|pat| quick_may_match(pat, krate.as_str(), name.as_str()))
-    {
-        return None;
-    }
-    let def_path = DefPath::of(tcx, def_id, krate, name);
-    patterns
-        .iter()
-        .find(|pat| def_path.matches(pat))
-        .map(String::as_str)
+    let (krate_str, name_str) = (krate.as_str(), name.as_str());
+    with_krate_patterns(patterns, krate_str, |range| {
+        let mut def_path = None;
+        for pat in range {
+            if quick_may_match(pat, krate_str, name_str) {
+                let dp = def_path.get_or_insert_with(|| DefPath::of(tcx, def_id, krate, name));
+                if dp.matches(pat) {
+                    return Some(pat.as_str());
+                }
+            }
+        }
+        None
+    })
 }
 
 /// Matches a resolved call expression against a model pattern set, handling:
@@ -224,22 +263,28 @@ fn lookup_self_ty_method<'a, 'tcx>(
     };
     let method_name = tcx.item_name(def_id);
     let self_krate = tcx.crate_name(self_adt.did().krate);
-    let synthetic = DefPath::on_self_adt(tcx, self_adt.did(), method_name);
+    let (krate_str, method_str) = (self_krate.as_str(), method_name.as_str());
 
-    for pat in patterns {
-        if !pat.contains('<') {
-            if quick_may_match(pat, self_krate.as_str(), method_name.as_str())
-                && synthetic.matches(pat)
-            {
+    with_krate_patterns(patterns, krate_str, |range| {
+        let mut synthetic = None;
+        for pat in range {
+            if !pat.contains('<') {
+                if quick_may_match(pat, krate_str, method_str) {
+                    let dp = synthetic.get_or_insert_with(|| {
+                        DefPath::on_self_adt(tcx, self_adt.did(), method_name)
+                    });
+                    if dp.matches(pat) {
+                        return Some(pat.as_str());
+                    }
+                }
+                continue;
+            }
+            if matches_parameterized_self(tcx, self_adt.did(), self_args, method_str, pat) {
                 return Some(pat.as_str());
             }
-            continue;
         }
-        if matches_parameterized_self(tcx, self_adt.did(), self_args, method_name.as_str(), pat) {
-            return Some(pat.as_str());
-        }
-    }
-    None
+        None
+    })
 }
 
 /// Formats a matched call for diagnostics: exact patterns keep their clean user-facing path;
@@ -321,14 +366,18 @@ fn matches_parameterized_self<'tcx>(
 }
 
 fn quick_may_match(pattern: &str, krate: &str, name: &str) -> bool {
-    if let Some(prefix) = pattern.strip_suffix("::*") {
-        prefix
-            .split("::")
-            .next()
-            .is_some_and(|first| first == krate)
-    } else {
-        split_ends(pattern).is_some_and(|(first, _, last)| first == krate && last == name)
-    }
+    let Some(rest) = pattern
+        .strip_prefix(krate)
+        .and_then(|rest| rest.strip_prefix("::"))
+    else {
+        return false;
+    };
+    rest == "*"
+        || rest.ends_with("::*")
+        || rest == name
+        || rest
+            .strip_suffix(name)
+            .is_some_and(|before| before.ends_with("::"))
 }
 
 fn is_subsequence<'a>(mut wanted: impl Iterator<Item = &'a str>, path: &[Symbol]) -> bool {

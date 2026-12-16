@@ -240,19 +240,6 @@ pub fn starts_paused_attr(attrs: &[Attribute]) -> bool {
     })
 }
 
-/// A system wall-clock read that a paused Tokio clock does not advance.
-pub fn wall_clock_call<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typeck: Option<&TypeckResults<'tcx>>,
-    def_id: DefId,
-    call: &Expr<'_>,
-    models: &ActiveModels,
-) -> Option<String> {
-    keeping_time(tcx, typeck, def_id, call, models)
-        .filter(|(path, clock)| *clock == Clock::Now && !path.starts_with("tokio::"))
-        .map(|(path, _)| path)
-}
-
 /// Real external/concurrent I/O where `#[tokio::test(start_paused = true)]` auto-advances
 /// past in-flight work and fires timeouts prematurely.
 pub fn real_io_call<'tcx>(

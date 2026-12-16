@@ -7,7 +7,6 @@
 //! bodies itself.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
 
 use rustc_attr_ir::LangItem;
 use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
@@ -28,7 +27,7 @@ use korsai::wire::{
 
 use crate::access::{peel_try_or_await, single_name};
 use crate::errors;
-use crate::files::span_location;
+use crate::files::FilePathCache;
 use crate::keys::KeyBuilder;
 use crate::paths;
 
@@ -44,7 +43,7 @@ pub fn extract<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
     facts: &mut CrateFacts,
 ) {
     let derefs = deref_types(tcx);
@@ -66,9 +65,9 @@ pub fn extract<'tcx>(
         if let (WireLayer::Type(key), Some(adt)) = (&layer, adt)
             && !types.contains_key(key)
         {
-            types.insert(key.clone(), layer_type(tcx, ws_root, key, adt, &derefs));
+            types.insert(key.clone(), layer_type(tcx, paths, key, adt, &derefs));
         }
-        let (file, line, column) = span_location(tcx, ws_root, span);
+        let (file, line, column) = paths.span_location(tcx, span);
         let target = forwards_to(tcx, keys, models, owner)
             .filter(|&callee| callee != owner.to_def_id())
             .and_then(|callee| Some((keys.key_for_def(callee)?, target_layer(tcx, keys, callee)?)))
@@ -305,13 +304,13 @@ fn is_fallible(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
 
 fn layer_type(
     tcx: TyCtxt<'_>,
-    ws_root: &Path,
+    paths: &FilePathCache,
     key: &CanonicalKey,
     adt: DefId,
     derefs: &HashSet<DefId>,
 ) -> RawLayerType {
     let at = tcx.def_ident_span(adt).unwrap_or_else(|| tcx.def_span(adt));
-    let (file, line, column) = span_location(tcx, ws_root, at);
+    let (file, line, column) = paths.span_location(tcx, at);
     let def = tcx.adt_def(adt);
     RawLayerType {
         key: key.clone(),

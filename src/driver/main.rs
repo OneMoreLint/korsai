@@ -30,6 +30,7 @@ mod types;
 mod walk;
 
 use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -132,10 +133,12 @@ fn main() -> ExitCode {
     if !probe && std::env::var_os("KORSAI_PLAN").is_some() && !has_flag(&rustc_args, "--cap-lints")
     {
         // `#![deny(warnings)]`, `-D warnings` or a lint new in korsai's nightly
-        // must not stop the analysis of code that compiles with the user's rustc.
+        // must not stop the analysis of code that compiles with the user's rustc,
+        // and capping at `allow` lets rustc skip running its own lint passes
+        // (`dead_code_suppression` reads raw HIR lint attributes directly).
         // Cargo already caps the lints of registry dependencies; this covers
         // workspace members, also excluded ones, and other path dependencies.
-        rustc_args.push("--cap-lints=warn".to_owned());
+        rustc_args.push("--cap-lints=allow".to_owned());
     }
 
     rustc_driver::install_ice_hook(BUG_REPORT_URL, |_| ());
@@ -289,8 +292,14 @@ fn write_facts(
 ) -> Result<(), String> {
     let path = Path::new(facts_dir).join(facts_file);
     let tmp = Path::new(facts_dir).join(format!(".{facts_file}-{}.tmp", std::process::id()));
-    let bytes = serde_json::to_vec(facts).map_err(|e| format!("failed to serialize facts: {e}"))?;
-    fs::write(&tmp, bytes).map_err(|e| format!("failed to write `{}`: {e}", tmp.display()))?;
+    let file =
+        fs::File::create(&tmp).map_err(|e| format!("failed to create `{}`: {e}", tmp.display()))?;
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer(&mut writer, facts)
+        .map_err(|e| format!("failed to serialize facts: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("failed to write `{}`: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| {
         format!(
             "failed to rename `{}` to `{}`: {e}",

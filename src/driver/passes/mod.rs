@@ -9,30 +9,32 @@ mod stubs;
 mod swallow;
 mod tasks;
 
-use std::path::Path;
-
 use rustc_middle::ty::TyCtxt;
 
 use korsai::models::schema::ActiveModels;
-use korsai::wire::CrateFacts;
+use korsai::wire::{CrateFacts, TargetKind};
 
+use crate::files::FilePathCache;
 use crate::keys::KeyBuilder;
 
 pub fn run<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
     production: bool,
+    target_kind: TargetKind,
     facts: &mut CrateFacts,
 ) {
     if production {
-        swallow::extract(tcx, keys, models, ws_root, facts);
-        facts.detached_tasks = tasks::collect(tcx, keys, models, ws_root);
-        facts.held_across_await = awaits::collect(tcx, keys, models, ws_root);
-        facts.stub_fns = stubs::collect(tcx, keys, models, ws_root);
-        passthrough::extract(tcx, keys, models, ws_root, facts);
+        swallow::extract(tcx, keys, models, paths, facts);
+        if target_kind != TargetKind::Example {
+            facts.detached_tasks = tasks::collect(tcx, keys, models, paths);
+            facts.held_across_await = awaits::collect(tcx, keys, models, paths);
+            facts.stub_fns = stubs::collect(tcx, keys, models, paths);
+        }
+        passthrough::extract(tcx, keys, models, paths, facts);
         facts.body_hashes = bodies::collect(tcx, keys);
     }
-    config_fields::extract(tcx, keys, models, ws_root, production, facts);
+    config_fields::extract(tcx, keys, models, paths, production, facts);
 }

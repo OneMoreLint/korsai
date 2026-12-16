@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::facts::{BoolArg, BoolArgVia, ItemId, Program, TupleIndex};
 use crate::lints::report::{
@@ -8,9 +8,14 @@ use crate::lints::{Diagnostic, Lint};
 
 /// `bool` parameters of workspace functions that production calls fill with a value written in
 /// the code, where the function's name does not say what the value means.
-pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut diagnostics = bool_literal_arguments(program);
-    diagnostics.extend(tuple_returns_indexed(program));
+pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    if selected.contains(&Lint::BoolLiteralArgument) {
+        diagnostics.extend(bool_literal_arguments(program));
+    }
+    if selected.contains(&Lint::TupleReturnIndexed) {
+        diagnostics.extend(tuple_returns_indexed(program));
+    }
     diagnostics
 }
 

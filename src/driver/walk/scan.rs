@@ -14,14 +14,18 @@ use rustc_span::{ExpnKind, MacroKind, Symbol, sym};
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo};
 
-use crate::files::{file_stats, relative_path, span_file_path, span_line_count};
+use crate::files::{FilePathCache, file_stats, relative_path, span_line_count};
 use crate::keys::KeyBuilder;
-use crate::{paths, types};
+use crate::{panics, paths, types};
 
 /// The features named by `#[cfg(...)]` on one HIR node that a build without `cfg(test)` needs on.
 pub fn hir_cfg_features(tcx: TyCtxt<'_>, hir_id: hir::HirId) -> Vec<String> {
+    let attrs = tcx.hir_attrs(hir_id);
+    if attrs.is_empty() {
+        return Vec::new();
+    }
     let mut features = BTreeSet::new();
-    for attr in tcx.hir_attrs(hir_id) {
+    for attr in attrs {
         if let Attribute::Parsed(AttributeKind::CfgTrace(entries)) = attr {
             for (entry, _) in entries {
                 features.extend(required_features(entry).unwrap_or_default());
@@ -29,6 +33,28 @@ pub fn hir_cfg_features(tcx: TyCtxt<'_>, hir_id: hir::HirId) -> Vec<String> {
         }
     }
     features.into_iter().collect()
+}
+
+/// Combined `#[cfg(debug_assertions)]` check and required `#[cfg(feature = "...")]` extraction
+/// from a single `tcx.hir_attrs(hir_id)` lookup.
+pub fn hir_cfg_gate(tcx: TyCtxt<'_>, hir_id: hir::HirId) -> (bool, Vec<String>) {
+    let attrs = tcx.hir_attrs(hir_id);
+    if attrs.is_empty() {
+        return (false, Vec::new());
+    }
+    let mut debug_only = false;
+    let mut features: BTreeSet<String> = BTreeSet::new();
+    for attr in attrs {
+        if let Attribute::Parsed(AttributeKind::CfgTrace(entries)) = attr {
+            for (entry, _) in entries {
+                if !debug_only && panics::needs_debug(entry) {
+                    debug_only = true;
+                }
+                features.extend(required_features(entry).unwrap_or_default());
+            }
+        }
+    }
+    (debug_only, features.into_iter().collect())
 }
 
 /// The features that make `entry` true in a build without `cfg(test)`; `None` when nothing does.
@@ -91,6 +117,7 @@ impl CrateScan {
         keys: &KeyBuilder<'_, 'tcx>,
         models: &ActiveModels,
         ws_root: &Path,
+        paths: &FilePathCache,
         target: &TargetInfo,
     ) -> CrateScan {
         let test_only = target.role != Role::Normal;
@@ -153,7 +180,7 @@ impl CrateScan {
                 scan.synthetic.insert(local_did);
                 continue;
             }
-            scan.item(tcx, keys, models, ws_root, item, test_only);
+            scan.item(tcx, keys, models, ws_root, paths, item, test_only);
         }
         for (parent, name, ignored) in markers {
             if let Some(&def_id) = fns.get(&(parent, name)) {
@@ -166,12 +193,14 @@ impl CrateScan {
         scan
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn item<'tcx>(
         &mut self,
         tcx: TyCtxt<'tcx>,
         keys: &KeyBuilder<'_, 'tcx>,
         models: &ActiveModels,
         ws_root: &Path,
+        paths: &FilePathCache,
         item: &hir::Item<'tcx>,
         test_only: bool,
     ) {
@@ -196,24 +225,26 @@ impl CrateScan {
                 if !is_external_bang_macro_item(keys, item)
                     && keys.is_top_level_def(local_did.to_def_id()) =>
             {
-                self.module(tcx, keys, ws_root, item, module, test_only);
+                self.module(tcx, keys, ws_root, paths, item, module, test_only);
             }
             _ => {}
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn module(
         &mut self,
         tcx: TyCtxt<'_>,
         keys: &KeyBuilder<'_, '_>,
         ws_root: &Path,
+        paths: &FilePathCache,
         item: &hir::Item<'_>,
         module: &hir::Mod<'_>,
         test_only: bool,
     ) {
         let source_map = tcx.sess.source_map();
-        let decl_file = span_file_path(source_map, item.span);
-        let inner_file = span_file_path(source_map, module.spans.inner_span);
+        let decl_file = paths.span_file_path(source_map, item.span);
+        let inner_file = paths.span_file_path(source_map, module.spans.inner_span);
         // A module in a file of its own (`mod util;`); an inline one shares its parent's file.
         let own_file = inner_file
             .as_ref()

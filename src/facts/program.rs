@@ -89,6 +89,12 @@ pub struct Program {
     /// Places in production code that name a workspace trait as a bound, one per trait, kind
     /// and holder.
     pub bound_sites: Vec<BoundSite>,
+    /// Precomputed set of trait item IDs for O(1) trait membership checks.
+    pub trait_ids: HashSet<ItemId>,
+    /// Precomputed direct child items for each item, indexed by `ItemId::index()`.
+    pub(super) children_of: Vec<Vec<ItemId>>,
+    /// Precomputed types that own at least one field or variant.
+    pub with_members: HashSet<ItemId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -557,10 +563,18 @@ impl Program {
     /// method, an impl of a trait or one of its methods. Korsai records the trait's
     /// arguments at such a call, not the implementation's.
     pub fn filled_by_dispatch(&self, owner: ItemId) -> bool {
-        let is_trait = |id: ItemId| self.traits.iter().any(|info| info.item == id);
         self.item(owner).is_some_and(|item| {
-            item.trait_impl || is_trait(owner) || item.parent.is_some_and(is_trait)
+            item.trait_impl
+                || self.trait_ids.contains(&owner)
+                || item
+                    .parent
+                    .is_some_and(|parent| self.trait_ids.contains(&parent))
         })
+    }
+
+    /// Direct child items whose `parent` is `id`, in ascending `ItemId` order.
+    pub fn children(&self, id: ItemId) -> &[ItemId] {
+        self.children_of.get(id.index()).map_or(&[], Vec::as_slice)
     }
 
     /// An item that code outside the workspace can name: exported by a package a registry

@@ -50,13 +50,15 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     }
 
     let callees_of = build_sync_call_graph(program);
+    let can_reach_blocking = reverse_reach(&callees_of, &sync_blocking);
     for (index, item) in program.items.iter().enumerate() {
         if item.is_test() || item.kind != ItemKind::Function || !(item.is_async || item.async_like)
         {
             continue;
         }
         let id = ItemId::new(index);
-        if direct_holders.contains(&id)
+        if !can_reach_blocking.contains(&id)
+            || direct_holders.contains(&id)
             || program.dev_only_gate(id).is_some()
             || program
                 .tree
@@ -113,6 +115,33 @@ fn build_sync_call_graph(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
         list.dedup();
     }
     callees
+}
+
+/// Reverse multi-source BFS from `sync_blocking` up to `MAX_TRANSITIVE_DEPTH` to prefilter
+/// callers that can possibly reach a sync blocking call.
+fn reverse_reach(
+    callees_of: &HashMap<ItemId, Vec<ItemId>>,
+    sync_blocking: &HashMap<ItemId, Vec<&BlockingCall>>,
+) -> HashSet<ItemId> {
+    let mut reverse: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+    for (&caller, callees) in callees_of {
+        for &callee in callees {
+            reverse.entry(callee).or_default().push(caller);
+        }
+    }
+    let mut visited: HashSet<ItemId> = sync_blocking.keys().copied().collect();
+    let mut queue: VecDeque<(ItemId, usize)> = sync_blocking.keys().map(|&id| (id, 0)).collect();
+    while let Some((current, depth)) = queue.pop_front() {
+        if depth >= MAX_TRANSITIVE_DEPTH {
+            continue;
+        }
+        for &caller in reverse.get(&current).into_iter().flatten() {
+            if visited.insert(caller) {
+                queue.push_back((caller, depth + 1));
+            }
+        }
+    }
+    visited
 }
 
 fn find_transitive_blocking<'a>(

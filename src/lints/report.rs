@@ -1,5 +1,5 @@
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use super::{Lint, Location};
 use crate::diagnostic::{Change, Edit};
@@ -361,15 +361,22 @@ pub fn narrow_pub(program: &Program, id: ItemId, to: &str) -> Vec<Edit> {
 /// another one of `ids` goes with it. None when a macro wrote one of them.
 pub fn delete_items(program: &Program, ids: &[ItemId]) -> Vec<Edit> {
     // A type goes with its `impl` blocks, which name it.
-    let mut ids = ids.to_vec();
-    for (index, item) in program.items.iter().enumerate() {
-        if item.kind == ItemKind::Impl && item.parent.is_some_and(|parent| ids.contains(&parent)) {
-            ids.push(ItemId::new(index));
+    let mut id_set: HashSet<ItemId> = ids.iter().copied().collect();
+    let mut extra_impls = Vec::new();
+    for &id in ids {
+        for &child in program.children(id) {
+            if program
+                .item(child)
+                .is_some_and(|item| item.kind == ItemKind::Impl)
+                && id_set.insert(child)
+            {
+                extra_impls.push(child);
+            }
         }
     }
-    let ids = ids.as_slice();
+    extra_impls.sort_unstable();
     let mut edits = Vec::new();
-    for &id in ids {
+    for &id in ids.iter().chain(&extra_impls) {
         let Some(item) = program.item(id) else {
             return Vec::new();
         };
@@ -377,7 +384,7 @@ pub fn delete_items(program: &Program, ids: &[ItemId]) -> Vec<Edit> {
         // type that goes, inside one of its blocks.
         let inside = item.kind != ItemKind::Impl
             && std::iter::successors(item.parent, |&up| program.item(up).and_then(|up| up.parent))
-                .any(|up| ids.contains(&up));
+                .any(|up| id_set.contains(&up));
         if inside {
             continue;
         }

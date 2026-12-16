@@ -186,6 +186,7 @@ pub struct Walker<'a, 'tcx> {
     /// Scopes entered inside the crate scope, innermost last.
     scopes: Vec<Scope<'tcx>>,
     sites: Sites<'tcx>,
+    queries: access::TypeQueries<'tcx>,
     collectors: Vec<Box<dyn Collector<'tcx> + 'a>>,
 }
 
@@ -221,6 +222,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             crate_scope,
             scopes: Vec::new(),
             sites,
+            queries: access::TypeQueries::default(),
             collectors: Vec::new(),
         }
     }
@@ -789,8 +791,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             let mut result = access::result(self.tcx, Some(typeck), expr.hir_id);
             let returned = types::peel_refs(typeck.expr_ty(expr));
             if matches!(result, WireAccess::SharedBorrow | WireAccess::MethodCall)
-                && access::reached_shared(self.tcx, typeck, receiver)
-                && !access::has_interior_mutability(
+                && self.queries.reached_shared(self.tcx, typeck, receiver)
+                && !self.queries.has_interior_mutability(
                     self.tcx,
                     typeck.hir_owner.def_id.to_def_id(),
                     returned,
@@ -912,37 +914,43 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
     }
 
     fn visit_stmt(&mut self, stmt: &'tcx hir::Stmt<'tcx>) {
-        let (gated, mut cfg_features) = match stmt.kind {
-            hir::StmtKind::Let(local) => (
-                panics::gated_on_debug(self.tcx, local.hir_id),
-                scan::hir_cfg_features(self.tcx, local.hir_id),
-            ),
-            hir::StmtKind::Expr(expr) | hir::StmtKind::Semi(expr) => {
-                let mut features = scan::hir_cfg_features(self.tcx, stmt.hir_id);
-                features.extend(scan::hir_cfg_features(self.tcx, expr.hir_id));
-                (
-                    panics::gated_on_debug(self.tcx, stmt.hir_id)
-                        || panics::gated_on_debug(self.tcx, expr.hir_id),
-                    features,
-                )
+        match stmt.kind {
+            hir::StmtKind::Let(local) => {
+                let (gated, cfg_features) = scan::hir_cfg_gate(self.tcx, local.hir_id);
+                self.gated_scope(gated, cfg_features, |walker| {
+                    walker.each(|collector, cx| collector.stmt(cx, stmt));
+                    intravisit::walk_stmt(walker, stmt);
+                });
             }
-            hir::StmtKind::Item(_) => (
-                panics::gated_on_debug(self.tcx, stmt.hir_id),
-                scan::hir_cfg_features(self.tcx, stmt.hir_id),
-            ),
-        };
-        cfg_features.sort();
-        cfg_features.dedup();
-        let walk = |walker: &mut Self| {
-            walker.each(|collector, cx| collector.stmt(cx, stmt));
-            intravisit::walk_stmt(walker, stmt);
-        };
-        self.gated_scope(gated, cfg_features, walk);
+            hir::StmtKind::Expr(expr) | hir::StmtKind::Semi(expr) => {
+                let (stmt_gated, mut features) = scan::hir_cfg_gate(self.tcx, stmt.hir_id);
+                let (expr_gated, expr_features) = scan::hir_cfg_gate(self.tcx, expr.hir_id);
+                if !expr_features.is_empty() {
+                    features.extend(expr_features);
+                    features.sort();
+                    features.dedup();
+                }
+                self.gated_scope(stmt_gated || expr_gated, features, |walker| {
+                    walker.each(|collector, cx| collector.stmt(cx, stmt));
+                    if let Some(inner) = access::peel_try_or_await(expr) {
+                        walker.visit_expr(inner);
+                    } else {
+                        walker.visit_expr_inner(expr);
+                    }
+                });
+            }
+            hir::StmtKind::Item(_) => {
+                let (gated, cfg_features) = scan::hir_cfg_gate(self.tcx, stmt.hir_id);
+                self.gated_scope(gated, cfg_features, |walker| {
+                    walker.each(|collector, cx| collector.stmt(cx, stmt));
+                    intravisit::walk_stmt(walker, stmt);
+                });
+            }
+        }
     }
 
     fn visit_arm(&mut self, arm: &'tcx hir::Arm<'tcx>) {
-        let gated = panics::gated_on_debug(self.tcx, arm.hir_id);
-        let cfg_features = scan::hir_cfg_features(self.tcx, arm.hir_id);
+        let (gated, cfg_features) = scan::hir_cfg_gate(self.tcx, arm.hir_id);
         self.gated_scope(gated, cfg_features, |walker| {
             intravisit::walk_arm(walker, arm);
         });
@@ -954,8 +962,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             self.visit_expr(inner);
             return;
         }
-        let gated = panics::gated_on_debug(self.tcx, expr.hir_id);
-        let cfg_features = scan::hir_cfg_features(self.tcx, expr.hir_id);
+        let (gated, cfg_features) = scan::hir_cfg_gate(self.tcx, expr.hir_id);
         self.gated_scope(gated, cfg_features, |walker| walker.visit_expr_inner(expr));
     }
 }
@@ -1042,7 +1049,7 @@ impl<'tcx> Walker<'_, 'tcx> {
                         .unwrap_or(WireAccess::CopyOrRead);
                     let owner = typeck.hir_owner.def_id.to_def_id();
                     let field_ty = typeck.expr_ty(expr);
-                    let reached_shared = access::reached_shared(self.tcx, typeck, base);
+                    let reached_shared = self.queries.reached_shared(self.tcx, typeck, base);
                     let read_only = match access {
                         WireAccess::SharedBorrow => true,
                         WireAccess::MethodCall => {
@@ -1057,10 +1064,14 @@ impl<'tcx> Walker<'_, 'tcx> {
                     };
                     let via_shared_or_copy = reached_shared
                         || matches!(base.kind, ExprKind::Field(..))
-                        || access::is_copy_or_shared_ref(self.tcx, owner, field_ty);
+                        || self
+                            .queries
+                            .is_copy_or_shared_ref(self.tcx, owner, field_ty);
                     if read_only
                         && via_shared_or_copy
-                        && !access::has_interior_mutability(self.tcx, owner, field_ty)
+                        && !self
+                            .queries
+                            .has_interior_mutability(self.tcx, owner, field_ty)
                     {
                         access = WireAccess::CopyOrRead;
                     }

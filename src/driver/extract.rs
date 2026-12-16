@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::rc::Rc;
 
 use rustc_middle::ty::TyCtxt;
 
@@ -15,7 +16,7 @@ use crate::collect::panics::Panics;
 use crate::collect::refs::{MacroUses, References};
 use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
-use crate::files::relative_path;
+use crate::files::{FilePathCache, relative_path};
 use crate::keys::KeyBuilder;
 use crate::walk::Walker;
 use crate::walk::scan::CrateScan;
@@ -30,14 +31,16 @@ pub fn extract(
 ) -> CrateFacts {
     let keys = KeyBuilder::new(tcx, plan, target);
     let ws_root = Path::new(&plan.workspace_root);
+    let paths = Rc::new(FilePathCache::new(ws_root));
     let manifest_dir = plan
         .packages
         .iter()
         .find(|p| p.package == target.package)
         .map_or(plan.workspace_root.as_str(), |p| p.manifest_dir.as_str());
     let test_target = target.role != Role::Normal;
+    let production = target.role == Role::Normal && !is_test_harness;
 
-    let mut scan = CrateScan::new(tcx, &keys, models, ws_root, target);
+    let mut scan = CrateScan::new(tcx, &keys, models, ws_root, &paths, target);
     let module_files = std::mem::take(&mut scan.module_files);
     let mut facts = CrateFacts {
         package: target.package.clone(),
@@ -50,26 +53,40 @@ pub fn extract(
         ..CrateFacts::default()
     };
 
-    let sites = Sites::new(tcx, ws_root, Path::new(manifest_dir), module_files);
+    let sites = Sites::new(
+        tcx,
+        Rc::clone(&paths),
+        Path::new(manifest_dir),
+        module_files,
+    );
     let mut walker = Walker::new(tcx, &keys, &scan, models, test_target, sites);
     // Collectors finish in this order; `Clocks` reads the items and references.
-    walker.add(Definitions::new(&scan, test_target));
-    walker.add(SwallowedErrors::default());
-    walker.add(ErrorTextMatches::default());
-    walker.add(BlockingCalls::default());
-    walker.add(Panics::default());
+    walker.add(Definitions::new(&scan, test_target, production));
+    if production {
+        walker.add(SwallowedErrors::default());
+        walker.add(ErrorTextMatches::default());
+        walker.add(BlockingCalls::default());
+        walker.add(Panics::default());
+    }
     walker.add(References::default());
     walker.add(WrapperFns::default());
     walker.add(CallSites::default());
-    let production = target.role == Role::Normal && !is_test_harness;
     if production {
         walker.add(MacroUses::default());
     }
-    walker.add(Instances::default());
+    walker.add(Instances::new(production));
     let test_unit = target.role == Role::Test || (target.role == Role::Normal && is_test_harness);
     walker.add(Clocks::new(&scan, test_unit));
     walker.walk_crate();
     walker.finish(&mut facts);
-    crate::passes::run(tcx, &keys, models, ws_root, production, &mut facts);
+    crate::passes::run(
+        tcx,
+        &keys,
+        models,
+        &paths,
+        production,
+        target.target_kind,
+        &mut facts,
+    );
     facts
 }

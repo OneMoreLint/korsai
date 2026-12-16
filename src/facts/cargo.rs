@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
 
@@ -75,14 +77,18 @@ impl CargoCheck<'_> {
             cmd.arg("--config")
                 .arg(format!("{key}={}", toml_string(&value.to_string_lossy())));
         }
-        // A workspace may select another codegen backend (Cranelift) in
-        // `.cargo/config.toml`, `$CARGO_HOME`, a parent directory or Cargo.toml.
-        // korsai's sysroot ships only LLVM, which build scripts and proc-macros
-        // need, so override the backend for every profile `cargo check` uses.
+        // A workspace may select another codegen backend (Cranelift) or heavy
+        // dev-profile settings (`debug = 2`, `[profile.dev.package."*"] opt-level = 3`)
+        // in `.cargo/config.toml`, `$CARGO_HOME`, a parent directory or Cargo.toml.
+        // korsai's sysroot ships only LLVM and only runs `cargo check` (plus
+        // build scripts and proc-macros), so pin every profile `cargo check`
+        // uses to LLVM with no debuginfo and no optimization.
         for profile in ["dev", "test"] {
             for scope in ["", ".build-override", ".package.\"*\""] {
-                cmd.arg("--config")
-                    .arg(format!("profile.{profile}{scope}.codegen-backend=\"llvm\""));
+                for setting in ["codegen-backend=\"llvm\"", "debug=0", "opt-level=0"] {
+                    cmd.arg("--config")
+                        .arg(format!("profile.{profile}{scope}.{setting}"));
+                }
             }
         }
 
@@ -128,6 +134,9 @@ impl CargoCheck<'_> {
             // rustc writes crash reports to the current directory by default,
             // which is the user's workspace.
             cmd.env("RUSTC_ICE", &self.target_dir);
+        }
+        if std::env::var_os("CARGO_INCREMENTAL").is_none() && std::env::var_os("CI").is_some() {
+            cmd.env("CARGO_INCREMENTAL", "0");
         }
         cmd
     }
@@ -374,6 +383,13 @@ impl Build {
         requested_target: Option<&str>,
     ) -> Result<Vec<Unit>, String> {
         let ws_root = Path::new(&plan.workspace_root);
+        let mut targets_by_src: HashMap<(&str, &Path), Vec<&TargetInfo>> = HashMap::new();
+        for target in &plan.targets {
+            targets_by_src
+                .entry((target.package.as_str(), Path::new(&target.src_path)))
+                .or_default()
+                .push(target);
+        }
         let mut chosen: BTreeMap<(String, String, bool), Unit> = BTreeMap::new();
         for artifact in &self.artifacts {
             let Some(package) = members.get(&artifact.package_id) else {
@@ -383,14 +399,13 @@ impl Build {
                 continue;
             };
             let crate_name = artifact.target.name.replace('-', "_");
-            let in_package =
-                |t: &&TargetInfo| t.package == *package && Path::new(&t.src_path) == src;
-            let Some(target) = plan
-                .targets
+            let Some(candidates) = targets_by_src.get(&(package.as_str(), src.as_path())) else {
+                continue;
+            };
+            let Some(&target) = candidates
                 .iter()
-                .filter(in_package)
                 .find(|t| t.crate_name == crate_name)
-                .or_else(|| plan.targets.iter().find(in_package))
+                .or_else(|| candidates.first())
             else {
                 continue;
             };
@@ -534,18 +549,56 @@ impl Facts {
 }
 
 fn read_facts(units: Vec<Unit>, facts_dir: &Path) -> Facts {
-    let mut facts = Facts {
-        crates: Vec::new(),
-        stale: Vec::new(),
-        files: units.iter().map(|unit| unit.facts_file.clone()).collect(),
+    let files = units.iter().map(|unit| unit.facts_file.clone()).collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, NonZeroUsize::get)
+        .min(units.len());
+    let loaded: Vec<Option<CrateFacts>> = if workers <= 1 {
+        units
+            .iter()
+            .map(|unit| read_unit_facts(unit, facts_dir))
+            .collect()
+    } else {
+        let next = AtomicUsize::new(0);
+        let mut buckets: Vec<Vec<(usize, Option<CrateFacts>)>> =
+            std::iter::repeat_with(Vec::new).take(workers).collect();
+        std::thread::scope(|scope| {
+            let units_ref = &units;
+            let next_ref = &next;
+            for bucket in &mut buckets {
+                scope.spawn(move || {
+                    loop {
+                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(unit) = units_ref.get(idx) else {
+                            break;
+                        };
+                        bucket.push((idx, read_unit_facts(unit, facts_dir)));
+                    }
+                });
+            }
+        });
+        let mut ordered: Vec<Option<CrateFacts>> =
+            std::iter::repeat_with(|| None).take(units.len()).collect();
+        for (idx, maybe_facts) in buckets.into_iter().flatten() {
+            if let Some(slot) = ordered.get_mut(idx) {
+                *slot = maybe_facts;
+            }
+        }
+        ordered
     };
-    for unit in units {
-        match read_unit_facts(&unit, facts_dir) {
-            Some(crate_facts) => facts.crates.push(crate_facts),
-            None => facts.stale.push(unit),
+    let mut crates = Vec::new();
+    let mut stale = Vec::new();
+    for (unit, maybe_facts) in units.into_iter().zip(loaded) {
+        match maybe_facts {
+            Some(crate_facts) => crates.push(crate_facts),
+            None => stale.push(unit),
         }
     }
-    facts
+    Facts {
+        crates,
+        stale,
+        files,
+    }
 }
 
 /// Reads a unit's facts, or `None` when they are missing, unreadable, from

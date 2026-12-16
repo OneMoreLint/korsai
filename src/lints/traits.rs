@@ -173,6 +173,8 @@ struct Uses<'p> {
     fieldless: HashSet<ItemId>,
     /// The parameters each workspace type is the argument of, impl parameters left out.
     arguments_of: HashMap<ItemId, HashSet<GenericParam>>,
+    /// Production trait impl self-types indexed by `trait_item`, in `program.trait_impls` order.
+    prod_impls: HashMap<ItemId, Vec<Option<ItemId>>>,
 }
 
 /// The types that the bound sites of one trait take, when every site is known.
@@ -188,7 +190,6 @@ struct Filled {
 
 impl<'p> Uses<'p> {
     fn new(program: &'p Program) -> Uses<'p> {
-        let traits: HashSet<ItemId> = program.traits.iter().map(|info| info.item).collect();
         let mut sites: HashMap<ItemId, Vec<&BoundSite>> = HashMap::new();
         for site in &program.bound_sites {
             sites.entry(site.trait_item).or_default().push(site);
@@ -213,7 +214,7 @@ impl<'p> Uses<'p> {
                 }
                 TyArg::Type { key: Some(key), .. }
                     if instantiation.param.index == 0
-                        && traits.contains(&instantiation.param.owner)
+                        && program.trait_ids.contains(&instantiation.param.owner)
                         && instantiation
                             .holder
                             .and_then(|holder| program.item(holder))
@@ -227,17 +228,27 @@ impl<'p> Uses<'p> {
                 TyArg::Type { .. } | TyArg::Opaque => {}
             }
         }
-        let impls: HashMap<ItemId, (ItemId, Option<ItemId>)> = program
-            .trait_impls
-            .iter()
-            .filter_map(|imp| {
-                let self_type = imp
-                    .self_key
-                    .as_ref()
-                    .and_then(|key| program.item_ids.get(key).copied());
-                Some((imp.impl_item?, (imp.trait_item, self_type)))
-            })
-            .collect();
+        for targets in passes.values_mut() {
+            targets.sort_unstable();
+            targets.dedup();
+        }
+        let mut impls: HashMap<ItemId, (ItemId, Option<ItemId>)> = HashMap::new();
+        let mut prod_impls: HashMap<ItemId, Vec<Option<ItemId>>> = HashMap::new();
+        for imp in &program.trait_impls {
+            let self_type = imp
+                .self_key
+                .as_ref()
+                .and_then(|key| program.item_ids.get(key).copied());
+            if let Some(impl_item) = imp.impl_item {
+                impls.insert(impl_item, (imp.trait_item, self_type));
+            }
+            if !imp.test {
+                prod_impls
+                    .entry(imp.trait_item)
+                    .or_default()
+                    .push(self_type);
+            }
+        }
         for &(_, callee) in &program.dispatches {
             if let Some(impl_item) = program.item(callee).and_then(|item| item.parent)
                 && let Some(&(trait_item, Some(self_type))) = impls.get(&impl_item)
@@ -250,20 +261,14 @@ impl<'p> Uses<'p> {
             .iter()
             .filter(|item| item.kind != ItemKind::Function)
             .filter_map(|item| item.parent)
-            .filter(|parent| traits.contains(parent))
-            .collect();
-        let with_members: HashSet<ItemId> = program
-            .items
-            .iter()
-            .filter(|item| matches!(item.kind, ItemKind::Field | ItemKind::Variant))
-            .filter_map(|item| item.parent)
+            .filter(|parent| program.trait_ids.contains(parent))
             .collect();
         let fieldless = program
             .item_ids
             .values()
             .copied()
             .filter(|id| {
-                !with_members.contains(id)
+                !program.with_members.contains(id)
                     && program
                         .item(*id)
                         .is_some_and(|item| item.kind == ItemKind::Type)
@@ -276,6 +281,7 @@ impl<'p> Uses<'p> {
             not_only_methods,
             fieldless,
             arguments_of,
+            prod_impls,
         }
     }
 
@@ -427,15 +433,7 @@ impl<'p> Uses<'p> {
             .extend(self.called.get(&trait_item).into_iter().flatten());
         let mut live = Vec::new();
         let mut unreached = Vec::new();
-        for imp in program
-            .trait_impls
-            .iter()
-            .filter(|imp| imp.trait_item == trait_item && !imp.test)
-        {
-            let self_type = imp
-                .self_key
-                .as_ref()
-                .and_then(|key| program.item_ids.get(key).copied());
+        for &self_type in self.prod_impls.get(&trait_item).into_iter().flatten() {
             let display = self_type.and_then(|id| item_display(program, id));
             match (self_type, display) {
                 (Some(id), Some(display))

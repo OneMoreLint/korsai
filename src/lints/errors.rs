@@ -7,10 +7,17 @@ use super::report::{
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{ErrorTextMatch, FileId, Item, ItemId, Program, SwallowedError, Visibility};
 
-pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut diagnostics = check_silent_errors(program);
-    diagnostics.extend(check_stringly_errors(program));
-    diagnostics.extend(check_matched_texts(program));
+pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    if selected.contains(&Lint::SilentError) {
+        diagnostics.extend(check_silent_errors(program));
+    }
+    if selected.contains(&Lint::StringlyError) {
+        diagnostics.extend(check_stringly_errors(program));
+    }
+    if selected.contains(&Lint::StringlyMatchedError) {
+        diagnostics.extend(check_matched_texts(program));
+    }
     diagnostics
 }
 

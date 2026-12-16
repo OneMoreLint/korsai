@@ -2,8 +2,6 @@
 //! function bodies (closures included) that records errors handled only by logging and
 //! continuing, and errors converted in a way that drops their `source()` chain.
 
-use std::path::Path;
-
 use rustc_attr_ir::LangItem;
 use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
@@ -24,7 +22,7 @@ use korsai::models::schema::ActiveModels;
 use korsai::wire::{CrateFacts, RawLogSwallow, RawSourceErasure};
 
 use crate::errors;
-use crate::files::{span_end, span_location};
+use crate::files::{FilePathCache, span_end};
 use crate::keys::KeyBuilder;
 use crate::{paths, types};
 
@@ -33,7 +31,7 @@ pub fn extract<'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &KeyBuilder<'_, 'tcx>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
     facts: &mut CrateFacts,
 ) {
     facts.log_swallows.clear();
@@ -53,7 +51,7 @@ pub fn extract<'tcx>(
             tcx,
             keys,
             models,
-            ws_root,
+            paths,
             typeck: tcx.typeck(owner),
             facts,
         };
@@ -65,7 +63,7 @@ struct Finder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     models: &'a ActiveModels,
-    ws_root: &'a Path,
+    paths: &'a FilePathCache,
     typeck: &'tcx TypeckResults<'tcx>,
     facts: &'a mut CrateFacts,
 }
@@ -755,7 +753,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         {
             return;
         }
-        let (Some(file), line, column) = span_location(self.tcx, self.ws_root, swallow.site.span)
+        let (Some(file), line, column) = self.paths.span_location(self.tcx, swallow.site.span)
         else {
             return;
         };
@@ -996,7 +994,7 @@ impl<'tcx> Finder<'_, 'tcx> {
         {
             return;
         }
-        let (Some(file), line, column) = span_location(tcx, self.ws_root, conversion.site) else {
+        let (Some(file), line, column) = self.paths.span_location(tcx, conversion.site) else {
             return;
         };
         let owner = owner.to_def_id();

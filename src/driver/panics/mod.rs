@@ -561,7 +561,7 @@ pub fn item_gated_on_debug(tcx: TyCtxt<'_>, def_id: LocalDefId) -> bool {
 }
 
 /// A `cfg` predicate that holds only with debug assertions on.
-fn needs_debug(entry: &CfgEntry) -> bool {
+pub(crate) fn needs_debug(entry: &CfgEntry) -> bool {
     match entry {
         CfgEntry::All(entries, _) => entries.iter().any(needs_debug),
         CfgEntry::Any(entries, _) => !entries.is_empty() && entries.iter().all(needs_debug),

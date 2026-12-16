@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Role {
@@ -127,7 +128,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 44;
+pub const WIRE_VERSION: u32 = 45;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -216,10 +217,9 @@ impl Default for StableHash {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct CrateFacts {
     /// [`WIRE_VERSION`] of the driver that wrote the file; 0 when missing.
-    #[serde(default)]
     pub wire_version: u32,
     pub package: String,
     pub target_src: String,
@@ -233,61 +233,34 @@ pub struct CrateFacts {
     pub forwarders: Vec<RawForwarder>,
     pub accessors: Vec<RawAccessor>,
     pub clocks: Vec<RawClock>,
-    #[serde(default)]
     pub clock_contexts: Vec<RawClockContext>,
-    #[serde(default)]
     pub env_gate_calls: Vec<RawEnvGateCall>,
-    #[serde(default)]
     pub swallowed_errors: Vec<RawSwallowedError>,
-    #[serde(default)]
     pub blocking_calls: Vec<RawBlockingCall>,
-    #[serde(default)]
     pub error_text_matches: Vec<RawErrorTextMatch>,
-    #[serde(default)]
     pub traits: Vec<RawTraitInfo>,
-    #[serde(default)]
     pub trait_impls: Vec<RawTraitImpl>,
-    #[serde(default)]
     pub derive_used: Vec<CanonicalKey>,
-    #[serde(default)]
     pub log_swallows: Vec<RawLogSwallow>,
-    #[serde(default)]
     pub source_erasures: Vec<RawSourceErasure>,
     pub detached_tasks: Vec<RawDetachedTask>,
-    #[serde(default)]
     pub held_across_await: Vec<RawHeldAcrossAwait>,
-    #[serde(default)]
     pub stub_fns: Vec<RawStubFn>,
     pub config_fields: Vec<RawConfigField>,
-    #[serde(default)]
     pub field_reads: Vec<RawFieldRead>,
-    #[serde(default)]
     pub config_uses: Vec<RawConfigUse>,
-    #[serde(default)]
     pub layer_fns: Vec<RawLayerFn>,
-    #[serde(default)]
     pub layer_types: Vec<RawLayerType>,
-    #[serde(default)]
     pub conversions: Vec<RawConversion>,
-    #[serde(default)]
     pub reexports: Vec<RawReexport>,
-    #[serde(default)]
     pub import_paths: Vec<RawImportPath>,
-    #[serde(default)]
     pub bool_args: Vec<RawBoolArg>,
-    #[serde(default)]
     pub body_hashes: Vec<RawBodyHash>,
-    #[serde(default)]
     pub tuple_indexes: Vec<RawTupleIndex>,
-    #[serde(default)]
     pub panic_sites: Vec<RawPanicSite>,
-    #[serde(default)]
     pub dispatches: Vec<RawDispatch>,
-    #[serde(default)]
     pub generic_params: Vec<RawGenericParam>,
-    #[serde(default)]
     pub instantiations: Vec<RawInstantiation>,
-    #[serde(default)]
     pub bound_sites: Vec<RawBoundSite>,
 }
 
@@ -1097,6 +1070,772 @@ pub struct RawHeldAcrossAwait {
     pub await_sites: Vec<RawAwaitSite>,
 }
 
+#[derive(Serialize)]
+struct CompactKeyRef<'a>(u32, u32, u8, &'a str);
+
+#[derive(Deserialize)]
+struct CompactKey(u32, u32, u8, String);
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct CompactRef(u32, u32, u32, u32, Option<u32>, u32, u16);
+
+#[derive(Serialize)]
+struct CompactItemRef<'a> {
+    k: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    n: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    o: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kd: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    p: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    f: Option<u32>,
+    l: u32,
+    c: u32,
+    #[serde(skip_serializing_if = "is_zero_u16")]
+    fl: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fd: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ca: Option<&'a RawCrateAllow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vs: Option<u32>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    cf: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pa: Option<(u32, u32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ex: Option<(u32, u32, u32, u32)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    st: Vec<u32>,
+}
+
+#[derive(Deserialize)]
+struct CompactItem {
+    k: u32,
+    #[serde(default)]
+    n: Option<String>,
+    #[serde(default)]
+    o: Option<u32>,
+    #[serde(default)]
+    kd: Option<u8>,
+    #[serde(default)]
+    p: Option<u32>,
+    #[serde(default)]
+    f: Option<u32>,
+    l: u32,
+    c: u32,
+    #[serde(default)]
+    fl: u16,
+    #[serde(default)]
+    fd: Option<u8>,
+    #[serde(default)]
+    ca: Option<RawCrateAllow>,
+    #[serde(default)]
+    vs: Option<u32>,
+    #[serde(default)]
+    cf: Vec<String>,
+    #[serde(default)]
+    pa: Option<(u32, u32)>,
+    #[serde(default)]
+    ex: Option<(u32, u32, u32, u32)>,
+    #[serde(default)]
+    st: Vec<u32>,
+}
+
+#[derive(Serialize)]
+struct CompactCrateFactsRef<'a> {
+    wire_version: u32,
+    package: &'a str,
+    target_src: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<Role>,
+    target_kind: TargetKind,
+    #[serde(skip_serializing_if = "is_false")]
+    is_test_harness: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    str_tbl: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mod_tbl: Vec<&'a [String]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    key_tbl: Vec<CompactKeyRef<'a>>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    modules: &'a [RawModule],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    files: &'a [RawFile],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    items: Vec<CompactItemRef<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    references: Vec<CompactRef>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    forwarders: &'a [RawForwarder],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    accessors: &'a [RawAccessor],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    clocks: &'a [RawClock],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    clock_contexts: &'a [RawClockContext],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    env_gate_calls: &'a [RawEnvGateCall],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    swallowed_errors: &'a [RawSwallowedError],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    blocking_calls: &'a [RawBlockingCall],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    error_text_matches: &'a [RawErrorTextMatch],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    traits: &'a [RawTraitInfo],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    trait_impls: &'a [RawTraitImpl],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    derive_used: Vec<u32>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    log_swallows: &'a [RawLogSwallow],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    source_erasures: &'a [RawSourceErasure],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    detached_tasks: &'a [RawDetachedTask],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    held_across_await: &'a [RawHeldAcrossAwait],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    stub_fns: &'a [RawStubFn],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    config_fields: &'a [RawConfigField],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    field_reads: &'a [RawFieldRead],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    config_uses: &'a [RawConfigUse],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    layer_fns: &'a [RawLayerFn],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    layer_types: &'a [RawLayerType],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    conversions: &'a [RawConversion],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    reexports: &'a [RawReexport],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    import_paths: &'a [RawImportPath],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    bool_args: &'a [RawBoolArg],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    body_hashes: &'a [RawBodyHash],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    tuple_indexes: &'a [RawTupleIndex],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    panic_sites: &'a [RawPanicSite],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    dispatches: &'a [RawDispatch],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    generic_params: &'a [RawGenericParam],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    instantiations: &'a [RawInstantiation],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    bound_sites: &'a [RawBoundSite],
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CompactCrateFacts {
+    wire_version: u32,
+    package: String,
+    target_src: String,
+    role: Option<Role>,
+    target_kind: TargetKind,
+    is_test_harness: bool,
+    str_tbl: Vec<String>,
+    mod_tbl: Vec<Vec<String>>,
+    key_tbl: Vec<CompactKey>,
+    modules: Vec<RawModule>,
+    files: Vec<RawFile>,
+    items: Vec<CompactItem>,
+    references: Vec<CompactRef>,
+    forwarders: Vec<RawForwarder>,
+    accessors: Vec<RawAccessor>,
+    clocks: Vec<RawClock>,
+    clock_contexts: Vec<RawClockContext>,
+    env_gate_calls: Vec<RawEnvGateCall>,
+    swallowed_errors: Vec<RawSwallowedError>,
+    blocking_calls: Vec<RawBlockingCall>,
+    error_text_matches: Vec<RawErrorTextMatch>,
+    traits: Vec<RawTraitInfo>,
+    trait_impls: Vec<RawTraitImpl>,
+    derive_used: Vec<u32>,
+    log_swallows: Vec<RawLogSwallow>,
+    source_erasures: Vec<RawSourceErasure>,
+    detached_tasks: Vec<RawDetachedTask>,
+    held_across_await: Vec<RawHeldAcrossAwait>,
+    stub_fns: Vec<RawStubFn>,
+    config_fields: Vec<RawConfigField>,
+    field_reads: Vec<RawFieldRead>,
+    config_uses: Vec<RawConfigUse>,
+    layer_fns: Vec<RawLayerFn>,
+    layer_types: Vec<RawLayerType>,
+    conversions: Vec<RawConversion>,
+    reexports: Vec<RawReexport>,
+    import_paths: Vec<RawImportPath>,
+    bool_args: Vec<RawBoolArg>,
+    body_hashes: Vec<RawBodyHash>,
+    tuple_indexes: Vec<RawTupleIndex>,
+    panic_sites: Vec<RawPanicSite>,
+    dispatches: Vec<RawDispatch>,
+    generic_params: Vec<RawGenericParam>,
+    instantiations: Vec<RawInstantiation>,
+    bound_sites: Vec<RawBoundSite>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
+fn slice_is_empty<T>(slice: &[T]) -> bool {
+    slice.is_empty()
+}
+
+fn item_kind_to_u8(kind: WireItemKind) -> u8 {
+    match kind {
+        WireItemKind::Type => 0,
+        WireItemKind::Impl => 1,
+        WireItemKind::Function => 2,
+        WireItemKind::Field => 3,
+        WireItemKind::Variant => 4,
+        WireItemKind::Constant => 5,
+    }
+}
+
+fn item_kind_from_u8(code: u8) -> Result<WireItemKind, &'static str> {
+    match code {
+        0 => Ok(WireItemKind::Type),
+        1 => Ok(WireItemKind::Impl),
+        2 => Ok(WireItemKind::Function),
+        3 => Ok(WireItemKind::Field),
+        4 => Ok(WireItemKind::Variant),
+        5 => Ok(WireItemKind::Constant),
+        _ => Err("invalid WireItemKind code"),
+    }
+}
+
+fn access_to_u8(access: WireAccess) -> u8 {
+    match access {
+        WireAccess::CopyOrRead => 0,
+        WireAccess::SharedBorrow => 1,
+        WireAccess::MethodCall => 2,
+        WireAccess::Work => 3,
+    }
+}
+
+fn access_from_u8(code: u8) -> Result<WireAccess, &'static str> {
+    match code {
+        0 => Ok(WireAccess::CopyOrRead),
+        1 => Ok(WireAccess::SharedBorrow),
+        2 => Ok(WireAccess::MethodCall),
+        3 => Ok(WireAccess::Work),
+        _ => Err("invalid WireAccess code"),
+    }
+}
+
+fn vis_to_u16(vis: WireVis) -> u16 {
+    match vis {
+        WireVis::Private => 0,
+        WireVis::Public => 1,
+        WireVis::Crate => 2,
+        WireVis::Restricted => 3,
+    }
+}
+
+fn vis_from_u16(code: u16) -> Result<WireVis, &'static str> {
+    match code {
+        0 => Ok(WireVis::Private),
+        1 => Ok(WireVis::Public),
+        2 => Ok(WireVis::Crate),
+        3 => Ok(WireVis::Restricted),
+        _ => Err("invalid WireVis code"),
+    }
+}
+
+fn field_facts_to_u8(facts: WireFieldFacts) -> u8 {
+    let shape = match facts.shape {
+        WireShape::Nothing => 0,
+        WireShape::Scalar => 1,
+        WireShape::Plain => 2,
+        WireShape::Other => 3,
+    };
+    shape | (u8::from(facts.may_escape) << 2)
+}
+
+fn field_facts_from_u8(code: u8) -> Result<WireFieldFacts, &'static str> {
+    if code >= 8 {
+        return Err("invalid WireFieldFacts code");
+    }
+    let shape = match code & 0b11 {
+        0 => WireShape::Nothing,
+        1 => WireShape::Scalar,
+        2 => WireShape::Plain,
+        _ => WireShape::Other,
+    };
+    Ok(WireFieldFacts {
+        shape,
+        may_escape: (code & 0b100) != 0,
+    })
+}
+
+fn pack_item_flags(item: &RawItem) -> u16 {
+    u16::from(item.trait_impl)
+        | (u16::from(item.takes_self) << 1)
+        | (u16::from(item.own_test) << 2)
+        | (u16::from(item.exported) << 3)
+        | (u16::from(item.allow_dead_code) << 4)
+        | (u16::from(item.dead_code_justified) << 5)
+        | (u16::from(item.is_entry_or_ffi) << 6)
+        | (u16::from(item.is_async) << 7)
+        | (u16::from(item.async_like) << 8)
+        | (u16::from(item.stringly_error) << 9)
+        | (u16::from(item.from_macro) << 10)
+        | (u16::from(item.is_cli_dto) << 11)
+        | (vis_to_u16(item.visibility) << 12)
+}
+
+fn pack_ref_meta(reference: &RawRef) -> u16 {
+    let access = u16::from(access_to_u8(reference.access));
+    let result = match reference.result {
+        None => 0,
+        Some(res) => u16::from(access_to_u8(res)) + 1,
+    };
+    access
+        | (result << 2)
+        | (u16::from(reference.test) << 5)
+        | (u16::from(reference.offloaded) << 6)
+        | (u16::from(reference.foreign_macro) << 7)
+        | (u16::from(reference.debug_only) << 8)
+}
+
+/// Deterministic append-only interner used when serializing [`CrateFacts`].
+/// Indices are assigned strictly in order of first appearance, never by map iteration.
+#[derive(Default)]
+struct WireInterner<'a> {
+    str_map: HashMap<&'a str, u32>,
+    strings: Vec<&'a str>,
+    mod_map: HashMap<&'a [String], u32>,
+    modules: Vec<&'a [String]>,
+    key_map: HashMap<&'a CanonicalKey, u32>,
+    keys: Vec<CompactKeyRef<'a>>,
+}
+
+impl<'a> WireInterner<'a> {
+    fn string(&mut self, value: &'a str) -> Result<u32, &'static str> {
+        if let Some(&id) = self.str_map.get(value) {
+            return Ok(id);
+        }
+        let id = u32::try_from(self.strings.len()).map_err(|_| "string table overflow")?;
+        self.strings.push(value);
+        self.str_map.insert(value, id);
+        Ok(id)
+    }
+
+    fn module(&mut self, path: &'a [String]) -> Result<u32, &'static str> {
+        if let Some(&id) = self.mod_map.get(path) {
+            return Ok(id);
+        }
+        let id = u32::try_from(self.modules.len()).map_err(|_| "module table overflow")?;
+        self.modules.push(path);
+        self.mod_map.insert(path, id);
+        Ok(id)
+    }
+
+    fn key(&mut self, key: &'a CanonicalKey) -> Result<u32, &'static str> {
+        if let Some(&id) = self.key_map.get(key) {
+            return Ok(id);
+        }
+        let package = self.string(&key.package)?;
+        let module = self.module(&key.module)?;
+        let kind = item_kind_to_u8(key.kind);
+        let id = u32::try_from(self.keys.len()).map_err(|_| "key table overflow")?;
+        self.keys
+            .push(CompactKeyRef(package, module, kind, &key.name));
+        self.key_map.insert(key, id);
+        Ok(id)
+    }
+}
+
+fn pack_item<'a>(
+    interner: &mut WireInterner<'a>,
+    item: &'a RawItem,
+) -> Result<CompactItemRef<'a>, &'static str> {
+    let key_id = interner.key(&item.key)?;
+    let name_override = (item.name != item.key.name).then_some(item.name.as_str());
+    let owner_override = if item.owner == item.key.module {
+        None
+    } else {
+        Some(interner.module(&item.owner)?)
+    };
+    let kind_override = (item.kind != item.key.kind).then_some(item_kind_to_u8(item.kind));
+    let parent_id = item
+        .parent
+        .as_ref()
+        .map(|key| interner.key(key))
+        .transpose()?;
+    let file_id = item
+        .file
+        .as_deref()
+        .map(|file| interner.string(file))
+        .transpose()?;
+    let vis_scope = item
+        .vis_scope
+        .as_deref()
+        .map(|scope| interner.module(scope))
+        .transpose()?;
+    let sig_types = item
+        .sig_types
+        .iter()
+        .map(|key| interner.key(key))
+        .collect::<Result<Vec<u32>, _>>()?;
+    Ok(CompactItemRef {
+        k: key_id,
+        n: name_override,
+        o: owner_override,
+        kd: kind_override,
+        p: parent_id,
+        f: file_id,
+        l: item.line,
+        c: item.column,
+        fl: pack_item_flags(item),
+        fd: item.field.map(field_facts_to_u8),
+        ca: item.crate_allow.as_ref(),
+        vs: vis_scope,
+        cf: &item.cfg_features,
+        pa: item.pub_at.map(|pt| (pt.line, pt.column)),
+        ex: item
+            .extent
+            .map(|(start, end)| (start.line, start.column, end.line, end.column)),
+        st: sig_types,
+    })
+}
+
+fn pack_ref<'a>(
+    interner: &mut WireInterner<'a>,
+    reference: &'a RawRef,
+) -> Result<CompactRef, &'static str> {
+    let file = interner.string(&reference.file)?;
+    let from = interner.module(&reference.from)?;
+    let holder = reference
+        .holder
+        .as_ref()
+        .map(|key| interner.key(key))
+        .transpose()?;
+    let item = interner.key(&reference.item)?;
+    Ok(CompactRef(
+        file,
+        reference.line,
+        reference.column,
+        from,
+        holder,
+        item,
+        pack_ref_meta(reference),
+    ))
+}
+
+fn lookup<'a, T>(table: &'a [T], id: u32, label: &'static str) -> Result<&'a T, String> {
+    usize::try_from(id)
+        .ok()
+        .and_then(|idx| table.get(idx))
+        .ok_or_else(|| format!("invalid {label} index {id}"))
+}
+
+fn resolve_keys(
+    strings: &[String],
+    modules: &[Vec<String>],
+    raw_keys: Vec<CompactKey>,
+) -> Result<Vec<CanonicalKey>, String> {
+    let mut keys = Vec::with_capacity(raw_keys.len());
+    for CompactKey(pkg_id, mod_id, kind_code, name) in raw_keys {
+        let package = lookup(strings, pkg_id, "string")?.clone();
+        let module = lookup(modules, mod_id, "module")?.clone();
+        let kind = item_kind_from_u8(kind_code).map_err(str::to_owned)?;
+        keys.push(CanonicalKey {
+            package,
+            module,
+            kind,
+            name,
+        });
+    }
+    Ok(keys)
+}
+
+fn unpack_item(
+    item: CompactItem,
+    strings: &[String],
+    modules: &[Vec<String>],
+    keys: &[CanonicalKey],
+) -> Result<RawItem, String> {
+    if (item.fl >> 14) != 0 {
+        return Err(format!("invalid item flags {}", item.fl));
+    }
+    let key = lookup(keys, item.k, "key")?.clone();
+    let name = item.n.unwrap_or_else(|| key.name.clone());
+    let owner = match item.o {
+        Some(id) => lookup(modules, id, "module")?.clone(),
+        None => key.module.clone(),
+    };
+    let kind = match item.kd {
+        Some(code) => item_kind_from_u8(code).map_err(str::to_owned)?,
+        None => key.kind,
+    };
+    let parent = item
+        .p
+        .map(|id| lookup(keys, id, "key").cloned())
+        .transpose()?;
+    let file = item
+        .f
+        .map(|id| lookup(strings, id, "string").cloned())
+        .transpose()?;
+    let field = item
+        .fd
+        .map(|code| field_facts_from_u8(code).map_err(str::to_owned))
+        .transpose()?;
+    let visibility = vis_from_u16((item.fl >> 12) & 0b11).map_err(str::to_owned)?;
+    let vis_scope = item
+        .vs
+        .map(|id| lookup(modules, id, "module").cloned())
+        .transpose()?;
+    let sig_types = item
+        .st
+        .into_iter()
+        .map(|id| lookup(keys, id, "key").cloned())
+        .collect::<Result<Vec<_>, _>>()?;
+    let fl = item.fl;
+    Ok(RawItem {
+        key,
+        name,
+        owner,
+        kind,
+        parent,
+        file,
+        line: item.l,
+        column: item.c,
+        trait_impl: (fl & 1) != 0,
+        takes_self: (fl & (1 << 1)) != 0,
+        own_test: (fl & (1 << 2)) != 0,
+        exported: (fl & (1 << 3)) != 0,
+        allow_dead_code: (fl & (1 << 4)) != 0,
+        dead_code_justified: (fl & (1 << 5)) != 0,
+        is_entry_or_ffi: (fl & (1 << 6)) != 0,
+        is_async: (fl & (1 << 7)) != 0,
+        async_like: (fl & (1 << 8)) != 0,
+        stringly_error: (fl & (1 << 9)) != 0,
+        from_macro: (fl & (1 << 10)) != 0,
+        is_cli_dto: (fl & (1 << 11)) != 0,
+        field,
+        crate_allow: item.ca,
+        visibility,
+        vis_scope,
+        cfg_features: item.cf,
+        pub_at: item.pa.map(|(line, column)| WirePoint { line, column }),
+        extent: item.ex.map(|(sl, sc, el, ec)| {
+            (
+                WirePoint {
+                    line: sl,
+                    column: sc,
+                },
+                WirePoint {
+                    line: el,
+                    column: ec,
+                },
+            )
+        }),
+        sig_types,
+    })
+}
+
+fn unpack_ref(
+    reference: CompactRef,
+    strings: &[String],
+    modules: &[Vec<String>],
+    keys: &[CanonicalKey],
+) -> Result<RawRef, String> {
+    let CompactRef(file_id, line, column, from_id, holder_id, item_id, meta) = reference;
+    if (meta >> 9) != 0 {
+        return Err(format!("invalid reference flags {meta}"));
+    }
+    let access_code = u8::try_from(meta & 0b11).map_err(|_| "invalid access code".to_owned())?;
+    let access = access_from_u8(access_code).map_err(str::to_owned)?;
+    let result_code =
+        u8::try_from((meta >> 2) & 0b111).map_err(|_| "invalid result code".to_owned())?;
+    let result = match result_code {
+        0 => None,
+        1..=4 => Some(access_from_u8(result_code - 1).map_err(str::to_owned)?),
+        _ => return Err(format!("invalid reference result code {result_code}")),
+    };
+    let file = lookup(strings, file_id, "string")?.clone();
+    let from = lookup(modules, from_id, "module")?.clone();
+    let holder = holder_id
+        .map(|id| lookup(keys, id, "key").cloned())
+        .transpose()?;
+    let item = lookup(keys, item_id, "key")?.clone();
+    Ok(RawRef {
+        file,
+        line,
+        column,
+        from,
+        holder,
+        item,
+        access,
+        result,
+        test: (meta & (1 << 5)) != 0,
+        offloaded: (meta & (1 << 6)) != 0,
+        foreign_macro: (meta & (1 << 7)) != 0,
+        debug_only: (meta & (1 << 8)) != 0,
+    })
+}
+
+impl Serialize for CrateFacts {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut interner = WireInterner::default();
+        let items = self
+            .items
+            .iter()
+            .map(|item| pack_item(&mut interner, item))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(serde::ser::Error::custom)?;
+        let references = self
+            .references
+            .iter()
+            .map(|reference| pack_ref(&mut interner, reference))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(serde::ser::Error::custom)?;
+        let derive_used = self
+            .derive_used
+            .iter()
+            .map(|key| interner.key(key))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(serde::ser::Error::custom)?;
+        let compact = CompactCrateFactsRef {
+            wire_version: self.wire_version,
+            package: &self.package,
+            target_src: &self.target_src,
+            role: self.role,
+            target_kind: self.target_kind,
+            is_test_harness: self.is_test_harness,
+            str_tbl: interner.strings,
+            mod_tbl: interner.modules,
+            key_tbl: interner.keys,
+            modules: &self.modules,
+            files: &self.files,
+            items,
+            references,
+            forwarders: &self.forwarders,
+            accessors: &self.accessors,
+            clocks: &self.clocks,
+            clock_contexts: &self.clock_contexts,
+            env_gate_calls: &self.env_gate_calls,
+            swallowed_errors: &self.swallowed_errors,
+            blocking_calls: &self.blocking_calls,
+            error_text_matches: &self.error_text_matches,
+            traits: &self.traits,
+            trait_impls: &self.trait_impls,
+            derive_used,
+            log_swallows: &self.log_swallows,
+            source_erasures: &self.source_erasures,
+            detached_tasks: &self.detached_tasks,
+            held_across_await: &self.held_across_await,
+            stub_fns: &self.stub_fns,
+            config_fields: &self.config_fields,
+            field_reads: &self.field_reads,
+            config_uses: &self.config_uses,
+            layer_fns: &self.layer_fns,
+            layer_types: &self.layer_types,
+            conversions: &self.conversions,
+            reexports: &self.reexports,
+            import_paths: &self.import_paths,
+            bool_args: &self.bool_args,
+            body_hashes: &self.body_hashes,
+            tuple_indexes: &self.tuple_indexes,
+            panic_sites: &self.panic_sites,
+            dispatches: &self.dispatches,
+            generic_params: &self.generic_params,
+            instantiations: &self.instantiations,
+            bound_sites: &self.bound_sites,
+        };
+        compact.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CrateFacts {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let compact = CompactCrateFacts::deserialize(deserializer)?;
+        let keys = resolve_keys(&compact.str_tbl, &compact.mod_tbl, compact.key_tbl)
+            .map_err(serde::de::Error::custom)?;
+        let items = compact
+            .items
+            .into_iter()
+            .map(|item| unpack_item(item, &compact.str_tbl, &compact.mod_tbl, &keys))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(serde::de::Error::custom)?;
+        let references = compact
+            .references
+            .into_iter()
+            .map(|reference| unpack_ref(reference, &compact.str_tbl, &compact.mod_tbl, &keys))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(serde::de::Error::custom)?;
+        let derive_used = compact
+            .derive_used
+            .into_iter()
+            .map(|id| lookup(&keys, id, "key").cloned())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(serde::de::Error::custom)?;
+        Ok(CrateFacts {
+            wire_version: compact.wire_version,
+            package: compact.package,
+            target_src: compact.target_src,
+            role: compact.role,
+            target_kind: compact.target_kind,
+            is_test_harness: compact.is_test_harness,
+            modules: compact.modules,
+            files: compact.files,
+            items,
+            references,
+            forwarders: compact.forwarders,
+            accessors: compact.accessors,
+            clocks: compact.clocks,
+            clock_contexts: compact.clock_contexts,
+            env_gate_calls: compact.env_gate_calls,
+            swallowed_errors: compact.swallowed_errors,
+            blocking_calls: compact.blocking_calls,
+            error_text_matches: compact.error_text_matches,
+            traits: compact.traits,
+            trait_impls: compact.trait_impls,
+            derive_used,
+            log_swallows: compact.log_swallows,
+            source_erasures: compact.source_erasures,
+            detached_tasks: compact.detached_tasks,
+            held_across_await: compact.held_across_await,
+            stub_fns: compact.stub_fns,
+            config_fields: compact.config_fields,
+            field_reads: compact.field_reads,
+            config_uses: compact.config_uses,
+            layer_fns: compact.layer_fns,
+            layer_types: compact.layer_types,
+            conversions: compact.conversions,
+            reexports: compact.reexports,
+            import_paths: compact.import_paths,
+            bool_args: compact.bool_args,
+            body_hashes: compact.body_hashes,
+            tuple_indexes: compact.tuple_indexes,
+            panic_sites: compact.panic_sites,
+            dispatches: compact.dispatches,
+            generic_params: compact.generic_params,
+            instantiations: compact.instantiations,
+            bound_sites: compact.bound_sites,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1114,5 +1853,342 @@ mod tests {
         assert_eq!(without_verbatim_prefix(r"\\?\Volume{1234}\src"), None);
         assert_eq!(without_verbatim_prefix(r"C:\work"), None);
         assert_eq!(without_verbatim_prefix("/home/work"), None);
+    }
+
+    fn key(pkg: &str, module: &[&str], kind: WireItemKind, name: &str) -> CanonicalKey {
+        CanonicalKey {
+            package: pkg.to_owned(),
+            module: module.iter().map(|s| (*s).to_owned()).collect(),
+            kind,
+            name: name.to_owned(),
+        }
+    }
+
+    fn base_item(item_key: CanonicalKey, line: u32, column: u32) -> RawItem {
+        RawItem {
+            name: item_key.name.clone(),
+            owner: item_key.module.clone(),
+            kind: item_key.kind,
+            key: item_key,
+            parent: None,
+            file: None,
+            line,
+            column,
+            trait_impl: false,
+            takes_self: false,
+            own_test: false,
+            exported: false,
+            allow_dead_code: false,
+            dead_code_justified: false,
+            is_entry_or_ffi: false,
+            is_async: false,
+            async_like: false,
+            stringly_error: false,
+            from_macro: false,
+            is_cli_dto: false,
+            field: None,
+            crate_allow: None,
+            visibility: WireVis::Private,
+            vis_scope: None,
+            cfg_features: Vec::new(),
+            pub_at: None,
+            extent: None,
+            sig_types: Vec::new(),
+        }
+    }
+
+    fn sample_items(keys: &[CanonicalKey; 6]) -> Vec<RawItem> {
+        let [k_type, k_fn, k_field, k_const, k_impl, k_var] = keys;
+        let default_item = base_item(k_type.clone(), 10, 5);
+        let all_flags_item = RawItem {
+            parent: Some(k_type.clone()),
+            file: Some("src/net/http.rs".to_owned()),
+            trait_impl: true,
+            takes_self: true,
+            own_test: true,
+            exported: true,
+            allow_dead_code: true,
+            dead_code_justified: true,
+            is_entry_or_ffi: true,
+            is_async: true,
+            async_like: true,
+            stringly_error: true,
+            from_macro: true,
+            is_cli_dto: true,
+            field: Some(WireFieldFacts {
+                shape: WireShape::Scalar,
+                may_escape: true,
+            }),
+            crate_allow: Some(RawCrateAllow {
+                file: Some("src/lib.rs".to_owned()),
+                line: 1,
+                column: 1,
+                lint: "dead_code".to_owned(),
+            }),
+            visibility: WireVis::Restricted,
+            vis_scope: Some(vec!["net".to_owned()]),
+            cfg_features: vec!["tls".to_owned()],
+            pub_at: Some(WirePoint {
+                line: 42,
+                column: 5,
+            }),
+            extent: Some((
+                WirePoint {
+                    line: 42,
+                    column: 5,
+                },
+                WirePoint {
+                    line: 60,
+                    column: 6,
+                },
+            )),
+            sig_types: vec![k_type.clone(), k_const.clone()],
+            ..base_item(k_fn.clone(), 42, 9)
+        };
+        let override_item = RawItem {
+            name: "custom_name".to_owned(),
+            owner: vec!["other".to_owned()],
+            kind: WireItemKind::Constant,
+            parent: Some(k_type.clone()),
+            file: Some("src/net/http.rs".to_owned()),
+            exported: true,
+            field: Some(WireFieldFacts {
+                shape: WireShape::Nothing,
+                may_escape: false,
+            }),
+            visibility: WireVis::Public,
+            ..base_item(k_field.clone(), 12, 5)
+        };
+        let crate_vis_item = RawItem {
+            file: Some("src/net/mod.rs".to_owned()),
+            field: Some(WireFieldFacts {
+                shape: WireShape::Plain,
+                may_escape: true,
+            }),
+            visibility: WireVis::Crate,
+            ..base_item(k_impl.clone(), 3, 1)
+        };
+        let other_shape_item = RawItem {
+            field: Some(WireFieldFacts {
+                shape: WireShape::Other,
+                may_escape: false,
+            }),
+            ..base_item(k_var.clone(), 7, 5)
+        };
+        vec![
+            default_item,
+            all_flags_item,
+            override_item,
+            crate_vis_item,
+            other_shape_item,
+        ]
+    }
+
+    fn sample_refs(keys: &[CanonicalKey; 6]) -> Vec<RawRef> {
+        let [k_type, k_fn, k_field, k_const, k_impl, k_var] = keys;
+        vec![
+            RawRef {
+                file: "src/net/http.rs".to_owned(),
+                line: 45,
+                column: 12,
+                from: vec!["net".to_owned(), "http".to_owned()],
+                holder: Some(k_fn.clone()),
+                item: k_field.clone(),
+                access: WireAccess::CopyOrRead,
+                result: None,
+                test: false,
+                offloaded: false,
+                foreign_macro: false,
+                debug_only: false,
+            },
+            RawRef {
+                file: "src/net/http.rs".to_owned(),
+                line: 46,
+                column: 12,
+                from: vec!["net".to_owned(), "http".to_owned()],
+                holder: None,
+                item: k_const.clone(),
+                access: WireAccess::SharedBorrow,
+                result: Some(WireAccess::CopyOrRead),
+                test: true,
+                offloaded: false,
+                foreign_macro: false,
+                debug_only: false,
+            },
+            RawRef {
+                file: "src/net/http.rs".to_owned(),
+                line: 47,
+                column: 12,
+                from: vec!["net".to_owned(), "http".to_owned()],
+                holder: Some(k_fn.clone()),
+                item: k_fn.clone(),
+                access: WireAccess::MethodCall,
+                result: Some(WireAccess::SharedBorrow),
+                test: false,
+                offloaded: true,
+                foreign_macro: true,
+                debug_only: false,
+            },
+            RawRef {
+                file: "src/net/http.rs".to_owned(),
+                line: 48,
+                column: 12,
+                from: vec!["net".to_owned(), "http".to_owned()],
+                holder: Some(k_fn.clone()),
+                item: k_type.clone(),
+                access: WireAccess::Work,
+                result: Some(WireAccess::MethodCall),
+                test: true,
+                offloaded: true,
+                foreign_macro: true,
+                debug_only: true,
+            },
+            RawRef {
+                file: "src/net/mod.rs".to_owned(),
+                line: 9,
+                column: 4,
+                from: vec!["net".to_owned()],
+                holder: Some(k_impl.clone()),
+                item: k_var.clone(),
+                access: WireAccess::Work,
+                result: Some(WireAccess::Work),
+                test: false,
+                offloaded: false,
+                foreign_macro: false,
+                debug_only: true,
+            },
+        ]
+    }
+
+    fn assert_item_eq(got: &RawItem, want: &RawItem) {
+        assert_eq!(got.key, want.key);
+        assert_eq!(got.name, want.name);
+        assert_eq!(got.owner, want.owner);
+        assert_eq!(got.kind, want.kind);
+        assert_eq!(got.parent, want.parent);
+        assert_eq!(got.file, want.file);
+        assert_eq!(got.line, want.line);
+        assert_eq!(got.column, want.column);
+        assert_eq!(got.trait_impl, want.trait_impl);
+        assert_eq!(got.takes_self, want.takes_self);
+        assert_eq!(got.own_test, want.own_test);
+        assert_eq!(got.exported, want.exported);
+        assert_eq!(got.allow_dead_code, want.allow_dead_code);
+        assert_eq!(got.dead_code_justified, want.dead_code_justified);
+        assert_eq!(got.is_entry_or_ffi, want.is_entry_or_ffi);
+        assert_eq!(got.is_async, want.is_async);
+        assert_eq!(got.async_like, want.async_like);
+        assert_eq!(got.stringly_error, want.stringly_error);
+        assert_eq!(got.from_macro, want.from_macro);
+        assert_eq!(got.is_cli_dto, want.is_cli_dto);
+        assert_eq!(got.field, want.field);
+        assert_eq!(got.crate_allow, want.crate_allow);
+        assert_eq!(got.visibility, want.visibility);
+        assert_eq!(got.vis_scope, want.vis_scope);
+        assert_eq!(got.cfg_features, want.cfg_features);
+        assert_eq!(got.pub_at, want.pub_at);
+        assert_eq!(got.extent, want.extent);
+        assert_eq!(got.sig_types, want.sig_types);
+    }
+
+    fn assert_ref_eq(got: &RawRef, want: &RawRef) {
+        assert_eq!(got.file, want.file);
+        assert_eq!(got.line, want.line);
+        assert_eq!(got.column, want.column);
+        assert_eq!(got.from, want.from);
+        assert_eq!(got.holder, want.holder);
+        assert_eq!(got.item, want.item);
+        assert_eq!(got.access, want.access);
+        assert_eq!(got.result, want.result);
+        assert_eq!(got.test, want.test);
+        assert_eq!(got.offloaded, want.offloaded);
+        assert_eq!(got.foreign_macro, want.foreign_macro);
+        assert_eq!(got.debug_only, want.debug_only);
+    }
+
+    #[test]
+    fn compact_crate_facts_round_trip_and_determinism() {
+        let keys = [
+            key("app", &["net", "http"], WireItemKind::Type, "Client"),
+            key(
+                "app",
+                &["net", "http"],
+                WireItemKind::Function,
+                "Client::get",
+            ),
+            key("app", &["net", "http"], WireItemKind::Field, "Client::url"),
+            key("dep", &[], WireItemKind::Constant, "LIMIT"),
+            key("app", &["net"], WireItemKind::Impl, "impl Client"),
+            key("app", &["net"], WireItemKind::Variant, "State::Ready"),
+        ];
+        let original = CrateFacts {
+            wire_version: WIRE_VERSION,
+            package: "app".to_owned(),
+            target_src: "src/lib.rs".to_owned(),
+            role: Some(Role::Test),
+            target_kind: TargetKind::Bin,
+            is_test_harness: true,
+            items: sample_items(&keys),
+            references: sample_refs(&keys),
+            derive_used: vec![keys[0].clone(), keys[3].clone()],
+            dispatches: vec![RawDispatch {
+                holder: keys[1].clone(),
+                callee: keys[0].clone(),
+            }],
+            ..CrateFacts::default()
+        };
+
+        let bytes1 = serde_json::to_vec(&original).unwrap();
+        let bytes2 = serde_json::to_vec(&original).unwrap();
+        assert_eq!(bytes1, bytes2, "wire serialization must be deterministic");
+
+        let json = std::str::from_utf8(&bytes1).unwrap();
+        assert!(json.contains("\"wire_version\":45"));
+        assert!(
+            !json.contains("\"forwarders\""),
+            "empty vecs must be omitted"
+        );
+
+        let decoded: CrateFacts = serde_json::from_slice(&bytes1).unwrap();
+        assert_eq!(decoded.wire_version, original.wire_version);
+        assert_eq!(decoded.package, original.package);
+        assert_eq!(decoded.target_src, original.target_src);
+        assert_eq!(decoded.role, original.role);
+        assert_eq!(decoded.target_kind, original.target_kind);
+        assert_eq!(decoded.is_test_harness, original.is_test_harness);
+        assert_eq!(decoded.derive_used, original.derive_used);
+        assert_eq!(decoded.dispatches.len(), original.dispatches.len());
+        assert_eq!(decoded.dispatches[0].holder, original.dispatches[0].holder);
+        assert_eq!(decoded.dispatches[0].callee, original.dispatches[0].callee);
+
+        assert_eq!(decoded.items.len(), original.items.len());
+        for (got, want) in decoded.items.iter().zip(&original.items) {
+            assert_item_eq(got, want);
+        }
+        assert_eq!(decoded.references.len(), original.references.len());
+        for (got, want) in decoded.references.iter().zip(&original.references) {
+            assert_ref_eq(got, want);
+        }
+    }
+
+    #[test]
+    fn compact_crate_facts_stale_and_invalid_inputs() {
+        let stale = CrateFacts {
+            wire_version: 0,
+            package: "app".to_owned(),
+            target_src: "src/lib.rs".to_owned(),
+            ..CrateFacts::default()
+        };
+        let bytes = serde_json::to_vec(&stale).unwrap();
+        let decoded: CrateFacts = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.wire_version, 0);
+        assert!(decoded.items.is_empty());
+        assert!(decoded.references.is_empty());
+
+        let bad_index = r#"{"wire_version":45,"references":[[99,1,1,0,null,0,0]]}"#;
+        assert!(serde_json::from_str::<CrateFacts>(bad_index).is_err());
+
+        let bad_flags = r#"{"wire_version":45,"str_tbl":["a"],"mod_tbl":[[]],"key_tbl":[[0,0,0,"T"]],"items":[{"k":0,"l":1,"c":1,"fl":65535}]}"#;
+        assert!(serde_json::from_str::<CrateFacts>(bad_flags).is_err());
     }
 }

@@ -3,17 +3,18 @@
 //! across `.await` suspension points in production async code, extracted from rustc's MIR
 //! `CoroutineLayout`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use rustc_hir::def_id::DefId;
+use rustc_hir::def::DefKind;
+use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{CoroutineDesugaring, CoroutineKind};
 use rustc_middle::ty::{self, Ty, TyCtxt};
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{RawAwaitSite, RawHeldAcrossAwait};
 
-use crate::files::{span_end, span_location};
+use crate::files::{FilePathCache, span_end};
 use crate::keys::KeyBuilder;
 use crate::paths;
 
@@ -45,16 +46,18 @@ const RESERVED_COROUTINE_VARIANTS: usize = 3;
 
 const MAX_TYPE_DEPTH: usize = 8;
 
-pub fn collect(
-    tcx: TyCtxt<'_>,
-    keys: &KeyBuilder<'_, '_>,
+pub fn collect<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    keys: &KeyBuilder<'_, 'tcx>,
     models: &ActiveModels,
-    ws_root: &Path,
+    paths: &FilePathCache,
 ) -> Vec<RawHeldAcrossAwait> {
     if tcx.dcx().has_errors().is_some() {
         return Vec::new();
     }
     let mut grouped: BTreeMap<GroupKey, GroupValue> = BTreeMap::new();
+    let finder = GuardFinder::new(tcx, models);
+    let mut root_may_hold_guard: HashMap<LocalDefId, bool> = HashMap::new();
 
     for &local_def_id in tcx.mir_keys(()) {
         if !matches!(
@@ -70,6 +73,9 @@ pub fn collect(
         if !tcx.is_mir_available(def_id) {
             continue;
         }
+        if !coroutine_may_hold_guard(tcx, local_def_id, &finder, &mut root_may_hold_guard) {
+            continue;
+        }
         let body = tcx.optimized_mir(def_id);
         let Some(layout) = body.coroutine_layout_raw() else {
             continue;
@@ -78,8 +84,7 @@ pub fn collect(
         // Pre-classify each saved local in this coroutine once.
         let mut forbidden: BTreeMap<usize, String> = BTreeMap::new();
         for (saved_local, saved_ty) in layout.field_tys.iter_enumerated() {
-            let mut visited = HashSet::new();
-            if let Some(hit) = find_guard(tcx, saved_ty.ty, models, 0, &mut visited) {
+            if let Some(hit) = finder.find(saved_ty.ty) {
                 forbidden.insert(saved_local.as_usize(), hit);
             }
         }
@@ -97,7 +102,7 @@ pub fn collect(
             .skip(RESERVED_COROUTINE_VARIANTS)
         {
             let await_span = layout.variant_source_info[variant_idx].span;
-            let await_loc = match span_location(tcx, ws_root, await_span) {
+            let await_loc = match paths.span_location(tcx, await_span) {
                 (Some(file), line, column) => Some(RawAwaitSite { file, line, column }),
                 _ => None,
             };
@@ -107,7 +112,7 @@ pub fn collect(
                     continue;
                 };
                 let guard_span = layout.field_tys[saved_local].source_info.span;
-                let (loc_span, file, line, column) = match span_location(tcx, ws_root, guard_span) {
+                let (loc_span, file, line, column) = match paths.span_location(tcx, guard_span) {
                     (Some(file), line, column) => (guard_span, file, line, column),
                     _ => match &await_loc {
                         Some(site) => (await_span, site.file.clone(), site.line, site.column),
@@ -148,6 +153,59 @@ pub fn collect(
         .collect()
 }
 
+/// Conservative pre-filter using already-computed HIR type-checking results to skip
+/// `tcx.optimized_mir` on async bodies that never touch any guard type.
+fn coroutine_may_hold_guard<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    local_def_id: LocalDefId,
+    finder: &GuardFinder<'_, 'tcx>,
+    root_cache: &mut HashMap<LocalDefId, bool>,
+) -> bool {
+    let root = tcx.typeck_root_def_id_local(local_def_id);
+    if !tcx.has_typeck_results(root) {
+        return true;
+    }
+    let root_has_guard = *root_cache.entry(root).or_insert_with(|| {
+        let typeck = tcx.typeck(root);
+        let in_nodes = typeck
+            .node_types()
+            .items()
+            .any(|(_, &ty)| finder.find(ty).is_some());
+        if in_nodes {
+            return true;
+        }
+        let in_adjustments = typeck
+            .adjustments()
+            .items()
+            .any(|(_, adjs)| adjs.iter().any(|adj| finder.find(adj.target).is_some()));
+        if in_adjustments {
+            return true;
+        }
+        if matches!(tcx.def_kind(root), DefKind::Fn | DefKind::AssocFn) {
+            let sig = tcx
+                .fn_sig(root)
+                .instantiate_identity()
+                .skip_normalization()
+                .skip_binder();
+            if sig
+                .inputs_and_output
+                .iter()
+                .any(|ty| finder.find(ty).is_some())
+            {
+                return true;
+            }
+        }
+        false
+    });
+    if root_has_guard {
+        return true;
+    }
+    let typeck = tcx.typeck(root);
+    typeck
+        .closure_min_captures_flattened(local_def_id)
+        .any(|capture| finder.find(capture.place.ty()).is_some())
+}
+
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct GroupKey {
     file: String,
@@ -163,53 +221,101 @@ struct GroupValue {
     await_sites: BTreeSet<RawAwaitSite>,
 }
 
-/// Checks whether `ty` is (or owns by value) a non-suspendable guard type.
-fn find_guard<'tcx>(
+struct GuardFinder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
-    ty: Ty<'tcx>,
-    models: &ActiveModels,
-    depth: usize,
-    visited: &mut HashSet<DefId>,
-) -> Option<String> {
-    if depth > MAX_TYPE_DEPTH {
-        return None;
-    }
-    match ty.kind() {
-        ty::Adt(adt, args) => {
-            let did = adt.did();
-            if let Some(&path) = paths::lookup(tcx, did, &STD_GUARDS, |&entry| entry) {
-                return Some(path.to_owned());
-            }
-            if let Some(matched) = paths::lookup_set(tcx, did, &models.held_across_await.types) {
-                return Some(paths::display_matched_call(tcx, did, matched));
-            }
-            if adt.is_phantom_data() {
-                return None;
-            }
-            if adt.is_box() || paths::lookup(tcx, did, &OWNING_COLLECTIONS, |&p| p).is_some() {
-                return args
-                    .types()
-                    .find_map(|inner| find_guard(tcx, inner, models, depth + 1, visited));
-            }
-            if (adt.is_struct() || adt.is_enum()) && visited.insert(did) {
-                let found = adt.all_fields().find_map(|field| {
-                    let field_ty = field.ty(tcx, args).skip_normalization();
-                    find_guard(tcx, field_ty, models, depth + 1, visited)
-                });
-                visited.remove(&did);
-                return found;
-            }
-            None
+    models: &'a ActiveModels,
+    /// Exact top-level results for `find_guard`: a cached `None` is proven guard-free without
+    /// hitting a depth cutoff or cycle, so it is valid at any recursion depth.
+    cache: RefCell<HashMap<Ty<'tcx>, Option<String>>>,
+}
+
+impl<'a, 'tcx> GuardFinder<'a, 'tcx> {
+    fn new(tcx: TyCtxt<'tcx>, models: &'a ActiveModels) -> Self {
+        Self {
+            tcx,
+            models,
+            cache: RefCell::new(HashMap::new()),
         }
-        ty::Tuple(elems) => elems
-            .iter()
-            .find_map(|elem| find_guard(tcx, elem, models, depth + 1, visited)),
-        ty::Array(elem, _) => find_guard(tcx, elem, models, depth + 1, visited),
-        ty::Closure(_, args) => args
-            .as_closure()
-            .upvar_tys()
-            .iter()
-            .find_map(|upvar| find_guard(tcx, upvar, models, depth + 1, visited)),
-        _ => None,
+    }
+
+    fn find(&self, ty: Ty<'tcx>) -> Option<String> {
+        if let Some(cached) = self.cache.borrow().get(&ty) {
+            return cached.clone();
+        }
+        let mut visited = HashSet::new();
+        let mut hit_limit = false;
+        let result = self.find_inner(ty, 0, &mut visited, &mut hit_limit);
+        self.cache.borrow_mut().insert(ty, result.clone());
+        result
+    }
+
+    /// Checks whether `ty` is (or owns by value) a non-suspendable guard type.
+    fn find_inner(
+        &self,
+        ty: Ty<'tcx>,
+        depth: usize,
+        visited: &mut HashSet<DefId>,
+        hit_limit: &mut bool,
+    ) -> Option<String> {
+        if depth > MAX_TYPE_DEPTH {
+            *hit_limit = true;
+            return None;
+        }
+        if let Some(cached) = self.cache.borrow().get(&ty)
+            && (cached.is_none() || depth == 0)
+        {
+            return cached.clone();
+        }
+        let mut sub_limit = false;
+        let result = match ty.kind() {
+            ty::Adt(adt, args) => {
+                let did = adt.did();
+                if let Some(&path) = paths::lookup(self.tcx, did, &STD_GUARDS, |&entry| entry) {
+                    Some(path.to_owned())
+                } else if let Some(matched) =
+                    paths::lookup_set(self.tcx, did, &self.models.held_across_await.types)
+                {
+                    Some(paths::display_matched_call(self.tcx, did, matched))
+                } else if adt.is_phantom_data() {
+                    None
+                } else if adt.is_box()
+                    || paths::lookup(self.tcx, did, &OWNING_COLLECTIONS, |&p| p).is_some()
+                {
+                    args.types().find_map(|inner| {
+                        self.find_inner(inner, depth + 1, visited, &mut sub_limit)
+                    })
+                } else if adt.is_struct() || adt.is_enum() {
+                    if visited.insert(did) {
+                        let found = adt.all_fields().find_map(|field| {
+                            let field_ty = field.ty(self.tcx, args).skip_normalization();
+                            self.find_inner(field_ty, depth + 1, visited, &mut sub_limit)
+                        });
+                        visited.remove(&did);
+                        found
+                    } else {
+                        sub_limit = true;
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            ty::Tuple(elems) => elems
+                .iter()
+                .find_map(|elem| self.find_inner(elem, depth + 1, visited, &mut sub_limit)),
+            ty::Array(elem, _) => self.find_inner(elem, depth + 1, visited, &mut sub_limit),
+            ty::Closure(_, args) => args
+                .as_closure()
+                .upvar_tys()
+                .iter()
+                .find_map(|upvar| self.find_inner(upvar, depth + 1, visited, &mut sub_limit)),
+            _ => None,
+        };
+        if sub_limit {
+            *hit_limit = true;
+        } else if result.is_none() {
+            self.cache.borrow_mut().insert(ty, None);
+        }
+        result
     }
 }

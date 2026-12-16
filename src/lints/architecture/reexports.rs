@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::diagnostic::{Change, Edit, Location};
-use crate::facts::{Item, ItemId, NodeId, Program, Reexport, ReexportKind, TargetKind};
+use crate::facts::{ImportPath, Item, ItemId, NodeId, Program, Reexport, ReexportKind, TargetKind};
 use crate::lints::report::{clickable, item_display, item_location, key_path, legit};
 use crate::lints::{Diagnostic, Lint};
 use crate::settings::ShimReexportOptions;
@@ -15,6 +15,13 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
         .map(|name| name.replace('-', "_"))
         .collect();
     let named = named_by_signatures(program);
+    let mut imports_by_target: HashMap<ItemId, Vec<&ImportPath>> = HashMap::new();
+    for import in &program.import_paths {
+        imports_by_target
+            .entry(import.target)
+            .or_default()
+            .push(import);
+    }
     let mut diagnostics = Vec::new();
     for reexport in &program.reexports {
         let (Some(alias), Some(target)) = (&reexport.alias, reexport.target) else {
@@ -32,8 +39,11 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
         {
             continue;
         }
+        let target_imports = imports_by_target
+            .get(&target)
+            .map_or(&[][..], Vec::as_slice);
         let unused = !named.contains(&(package, target));
-        let paths = import_paths(program, target, package);
+        let paths = import_paths(program, target_imports, package);
         let two_paths = paths.contains_key(&package) && paths.len() > 1;
         if unused || two_paths {
             let shim = Shim {
@@ -42,7 +52,12 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
                 target,
                 package,
             };
-            diagnostics.extend(shim.diagnostic(program, unused, two_paths.then_some(&paths)));
+            diagnostics.extend(shim.diagnostic(
+                program,
+                target_imports,
+                unused,
+                two_paths.then_some(&paths),
+            ));
         }
     }
     diagnostics
@@ -59,6 +74,7 @@ impl Shim<'_> {
     fn diagnostic(
         &self,
         program: &Program,
+        target_imports: &[&ImportPath],
         unused: bool,
         paths: Option<&BTreeMap<NodeId, Site>>,
     ) -> Option<Diagnostic> {
@@ -88,7 +104,7 @@ impl Shim<'_> {
             reasons.push("callers import it through more than one path".to_owned());
         }
         Some(Diagnostic {
-            edits: self.edits(program),
+            edits: self.edits(program, target_imports),
             lint: Lint::ShimReexport,
             key: self.alias.clone(),
             message: format!(
@@ -118,7 +134,7 @@ impl Shim<'_> {
     /// Deletes the `pub use` and points the imports that go through it at the item's own
     /// crate, by the path other imports of it already use or by where it is defined. None for
     /// a `pub type`, a renaming `use`, or an import korsai cannot place.
-    fn edits(&self, program: &Program) -> Vec<Edit> {
+    fn edits(&self, program: &Program, target_imports: &[&ImportPath]) -> Vec<Edit> {
         let (Some(target), Some(alias)) = (program.item(self.target), &self.reexport.alias) else {
             return Vec::new();
         };
@@ -137,12 +153,10 @@ impl Shim<'_> {
             end: (line, column.saturating_add(width(name))),
             change: Change::DeleteUse,
         }];
-        let direct = program
-            .import_paths
+        let direct = target_imports
             .iter()
-            .filter(|import| {
-                import.target == self.target && import.via == self.reexport.target_package
-            })
+            .copied()
+            .filter(|import| import.via == self.reexport.target_package)
             .min_by_key(|import| (import.test, import.written.len()))
             .map(|import| import.written.join("::"))
             .or_else(|| item_display(program, self.target));
@@ -151,11 +165,8 @@ impl Shim<'_> {
         };
         // The path through the re-export, after the crate name.
         let shim: Vec<String> = alias.module.iter().chain([name]).cloned().collect();
-        for import in &program.import_paths {
-            if import.target != self.target
-                || import.via != self.package
-                || import.written.get(1..) != Some(shim.as_slice())
-            {
+        for &import in target_imports {
+            if import.via != self.package || import.written.get(1..) != Some(shim.as_slice()) {
                 continue;
             }
             let Some(file) = import.file.and_then(|file| program.file(file)) else {
@@ -263,13 +274,14 @@ struct Site {
 }
 
 /// The first production import of `target` through each package, outside `package` itself.
-fn import_paths(program: &Program, target: ItemId, package: NodeId) -> BTreeMap<NodeId, Site> {
+fn import_paths(
+    program: &Program,
+    target_imports: &[&ImportPath],
+    package: NodeId,
+) -> BTreeMap<NodeId, Site> {
     let mut paths: BTreeMap<NodeId, Site> = BTreeMap::new();
-    for import in &program.import_paths {
-        if import.target != target
-            || import.test
-            || program.tree.package_of(import.from) == Some(package)
-        {
+    for &import in target_imports {
+        if import.test || program.tree.package_of(import.from) == Some(package) {
             continue;
         }
         let Some(file) = import.file.and_then(|file| program.file(file)) else {

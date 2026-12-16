@@ -133,16 +133,23 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
 
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
         let typeck = cx.scope.typeck_of(call.expr.hir_id);
-        if let Some(io) = clock::real_io_call(cx.tcx, typeck, call.def_id, call.expr, cx.models) {
+        let checked_time = if let Some(io) =
+            clock::real_io_call(cx.tcx, typeck, call.def_id, call.expr, cx.models)
+        {
             if let Some(holder) = cx.scope.holder() {
                 self.record_context(holder, ClockContextKind::RealIo, io);
             }
-        } else if let Some(wall) =
-            clock::wall_clock_call(cx.tcx, typeck, call.def_id, call.expr, cx.models)
-            && let Some(holder) = cx.scope.holder()
-        {
-            self.record_context(holder, ClockContextKind::WallClock, wall);
-        }
+            None
+        } else {
+            let found = clock::keeping_time(cx.tcx, typeck, call.def_id, call.expr, cx.models);
+            if let Some((ref name, Clock::Now)) = found
+                && !name.starts_with("tokio::")
+                && let Some(holder) = cx.scope.holder()
+            {
+                self.record_context(holder, ClockContextKind::WallClock, name.clone());
+            }
+            Some(found)
+        };
         if !self.test_unit {
             return;
         }
@@ -168,9 +175,9 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             }
             return;
         }
-        let Some((name, clock)) =
+        let Some((name, clock)) = checked_time.unwrap_or_else(|| {
             clock::keeping_time(cx.tcx, typeck, call.def_id, call.expr, cx.models)
-        else {
+        }) else {
             return;
         };
         if clock == Clock::Fake {

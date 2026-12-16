@@ -3,26 +3,17 @@ use std::collections::{BTreeSet, HashMap};
 use crate::diagnostic::Edit;
 use crate::facts::{Item, ItemId, ItemKind, NodeId, Program, Visibility, Wrapper};
 use crate::graph::Graph;
-use crate::lints::architecture::cycles::move_closes_circle;
+use crate::lints::architecture::cycles::MoveCycleIndex;
 use crate::lints::report::{
     clickable, handwritten, item_display, item_location, legit, listed, narrow_pub,
 };
 use crate::lints::{Diagnostic, Lint};
 
-pub fn check(
+#[allow(clippy::too_many_lines)]
+pub fn impls_away(
     program: &Program,
     graph: &Graph,
-    generated: impl Fn(&str) -> bool,
-) -> Vec<Diagnostic> {
-    let mut diagnostics = impls_away(program, graph, generated);
-    diagnostics.extend(accessors_beside_pub_fields(program));
-    diagnostics
-}
-
-fn impls_away(
-    program: &Program,
-    graph: &Graph,
-    generated: impl Fn(&str) -> bool,
+    generated: &dyn Fn(&str) -> bool,
 ) -> Vec<Diagnostic> {
     let local_traits: HashMap<ItemId, ItemId> = program
         .trait_impls
@@ -30,6 +21,7 @@ fn impls_away(
         .filter(|imp| !imp.test)
         .filter_map(|imp| Some((imp.impl_item?, imp.trait_item)))
         .collect();
+    let mut move_index: Option<MoveCycleIndex> = None;
     let mut diagnostics = Vec::new();
     for (index, item) in program.items.iter().enumerate() {
         let id = ItemId::new(index);
@@ -68,26 +60,31 @@ fn impls_away(
         } else {
             None
         };
-        let in_block = |holder: ItemId| {
-            program.item(holder).is_some_and(|member| {
-                member.parent == Some(self_type)
-                    && member.owner == item.owner
-                    && member.kind != ItemKind::Impl
-                    && member.trait_impl == item.trait_impl
-                    && member
-                        .name
-                        .strip_prefix(item.name.as_str())
-                        .is_some_and(|rest| rest.starts_with("::"))
-                        == item.trait_impl
+        let move_index = move_index.get_or_insert_with(|| MoveCycleIndex::new(program));
+        let block_holders: Vec<ItemId> = program
+            .children(self_type)
+            .iter()
+            .copied()
+            .filter(|&holder| {
+                program.item(holder).is_some_and(|member| {
+                    member.parent == Some(self_type)
+                        && member.owner == item.owner
+                        && member.kind != ItemKind::Impl
+                        && member.trait_impl == item.trait_impl
+                        && member
+                            .name
+                            .strip_prefix(item.name.as_str())
+                            .is_some_and(|rest| rest.starts_with("::"))
+                            == item.trait_impl
+                })
             })
-        };
-        let tangled = tangled_with_type(program, graph, self_type, in_block);
+            .collect();
+        let tangled = tangled_with_type(program, graph, move_index, self_type, &block_holders);
+        let block_refs = (!tangled).then(|| move_index.block_refs(program, &block_holders));
         let closes = |destination| {
-            if tangled {
-                None
-            } else {
-                move_closes_circle(program, destination, in_block)
-            }
+            block_refs
+                .as_ref()
+                .and_then(|block| move_index.move_closes_circle(&program.tree, destination, block))
         };
         let type_circle = closes(type_home);
         let trait_item = match trait_item {
@@ -134,8 +131,9 @@ fn impls_away(
 fn tangled_with_type(
     program: &Program,
     graph: &Graph,
+    move_index: &MoveCycleIndex,
     self_type: ItemId,
-    in_block: impl Fn(ItemId) -> bool,
+    block_holders: &[ItemId],
 ) -> bool {
     let Some(own) = graph.thing_of(self_type) else {
         return false;
@@ -143,12 +141,15 @@ fn tangled_with_type(
     let Some(tangle) = graph.tangle_of(own) else {
         return false;
     };
-    program
-        .references
-        .iter()
-        .filter(|reference| !reference.test && reference.holder.is_some_and(&in_block))
-        .filter_map(|reference| graph.thing_of(reference.item))
-        .any(|thing| thing != own && graph.tangle_of(thing) == Some(tangle))
+    block_holders.iter().any(|&holder| {
+        move_index.refs_of(holder).iter().any(|&ref_index| {
+            program
+                .references
+                .get(ref_index)
+                .and_then(|reference| graph.thing_of(reference.item))
+                .is_some_and(|thing| thing != own && graph.tangle_of(thing) == Some(tangle))
+        })
+    })
 }
 
 /// The modules a trait `impl` can move into without closing a circle of modules.
@@ -277,7 +278,7 @@ fn visibility_scope(program: &Program, item: &Item) -> Option<NodeId> {
 }
 
 /// Pure getters that hand out a field which reaches at least as far as the getter itself.
-fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
+pub fn accessors_beside_pub_fields(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (&accessor_id, wrapper) in &program.wrappers {
         let Wrapper::Accessor {

@@ -68,9 +68,10 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         None => BTreeSet::new(),
     };
     let program = facts::analyze(located, configuration, settings.models())?;
-    let mut diagnostics = lints::check(&program, settings.options(), |file| {
-        settings.generated(file)
-    });
+    let mut diagnostics =
+        lints::check(&program, settings.selected(), settings.options(), &|file| {
+            settings.generated(file)
+        });
     diagnostics.retain(|diagnostic| {
         settings.selected().contains(&diagnostic.lint)
             && !diagnostic
@@ -116,6 +117,16 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
 /// or the target's standard library cannot be installed.
 pub fn setup(configuration: &Configuration) -> Result<(), Error> {
     facts::setup(configuration.target.as_deref())
+}
+
+/// Number of worker threads to use for `tasks` independent work items.
+pub(crate) fn worker_count(tasks: usize) -> usize {
+    if tasks <= 1 {
+        return tasks;
+    }
+    // Fall back to serial execution when the OS cannot report available parallelism.
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    cpus.min(tasks)
 }
 
 #[must_use]

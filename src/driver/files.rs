@@ -1,10 +1,79 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::SourceMap;
-use rustc_span::{FileName, Span};
+use rustc_span::{BytePos, FileName, SourceFile, Span};
 
-pub fn file_name_to_path(name: &FileName) -> Option<PathBuf> {
+struct CachedFile {
+    abs: Option<PathBuf>,
+    rel: Option<String>,
+}
+
+/// Per-crate cache of canonicalized file paths and workspace-relative paths, keyed by
+/// `SourceFile::start_pos`, so `fs::canonicalize` runs at most once per `SourceFile` across
+/// all passes.
+pub struct FilePathCache {
+    ws_root: PathBuf,
+    files: RefCell<HashMap<BytePos, CachedFile>>,
+}
+
+impl FilePathCache {
+    pub fn new(ws_root: &Path) -> Self {
+        Self {
+            ws_root: ws_root.to_path_buf(),
+            files: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn with_cached<R>(&self, file: &SourceFile, f: impl FnOnce(&CachedFile) -> R) -> R {
+        let mut map = self.files.borrow_mut();
+        let entry = map.entry(file.start_pos).or_insert_with(|| {
+            let abs = file_name_to_path(&file.name);
+            let rel = abs.as_deref().and_then(|p| relative_path(&self.ws_root, p));
+            CachedFile { abs, rel }
+        });
+        f(entry)
+    }
+
+    pub fn abs_path(&self, file: &SourceFile) -> Option<PathBuf> {
+        self.with_cached(file, |entry| entry.abs.clone())
+    }
+
+    pub fn rel_path(&self, file: &SourceFile) -> Option<String> {
+        self.with_cached(file, |entry| entry.rel.clone())
+    }
+
+    pub fn is_in_ws_root(&self, file: &SourceFile) -> bool {
+        self.with_cached(file, |entry| entry.rel.is_some())
+    }
+
+    pub fn is_in_dir(&self, file: &SourceFile, dir: &Path) -> bool {
+        self.with_cached(file, |entry| {
+            entry.abs.as_deref().is_some_and(|p| p.starts_with(dir))
+        })
+    }
+
+    /// The real file `span` starts in, if it has one.
+    pub fn span_file_path(&self, source_map: &SourceMap, span: Span) -> Option<PathBuf> {
+        let file = source_map.lookup_source_file(span.lo());
+        self.abs_path(&file)
+    }
+
+    /// File (relative to `ws_root`, `None` outside it), line and 1-based column of `span`, at the
+    /// macro call site for code a macro expanded.
+    pub fn span_location(&self, tcx: TyCtxt<'_>, span: Span) -> (Option<String>, u32, u32) {
+        let loc = tcx
+            .sess
+            .source_map()
+            .lookup_char_pos(span.source_callsite().lo());
+        let file = self.rel_path(&loc.file);
+        (file, one_based(loc.line), one_based(loc.col_display + 1))
+    }
+}
+
+fn file_name_to_path(name: &FileName) -> Option<PathBuf> {
     let FileName::Real(real) = name else {
         return None;
     };
@@ -74,23 +143,6 @@ pub fn file_stats(path: &Path) -> (usize, bool) {
             || lower.contains("this is a generated file")
     });
     (lines, generated)
-}
-
-/// The real file `span` starts in, if it has one.
-pub fn span_file_path(source_map: &SourceMap, span: Span) -> Option<PathBuf> {
-    let file = source_map.lookup_source_file(span.lo());
-    file_name_to_path(&file.name)
-}
-
-/// File (relative to `ws_root`, `None` outside it), line and 1-based column of `span`, at the
-/// macro call site for code a macro expanded.
-pub fn span_location(tcx: TyCtxt<'_>, ws_root: &Path, span: Span) -> (Option<String>, u32, u32) {
-    let loc = tcx
-        .sess
-        .source_map()
-        .lookup_char_pos(span.source_callsite().lo());
-    let file = file_name_to_path(&loc.file.name).and_then(|abs| relative_path(ws_root, &abs));
-    (file, one_based(loc.line), one_based(loc.col_display + 1))
 }
 
 /// The code of `span` (its macro call site for an expansion) on one line: comments go,

@@ -10,7 +10,6 @@ use crate::lints::{Diagnostic, Lint};
 /// `pub` items that an unpublished library exports and that only the library itself uses.
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let uses = Uses::collect(program);
-    let traits: HashSet<ItemId> = program.traits.iter().map(|info| info.item).collect();
     let candidate = |id: ItemId| {
         let Some(item) = program.item(id) else {
             return false;
@@ -26,7 +25,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             )
             && handwritten(program, item)
             && item.parent.is_none_or(|parent| {
-                !traits.contains(&parent)
+                !program.trait_ids.contains(&parent)
                     && program
                         .item(parent)
                         .is_some_and(|parent| parent.visibility == Visibility::Public)
@@ -74,15 +73,19 @@ impl Uses {
                 && program.item(holder).is_some_and(|holder| !holder.is_test())
                 && let Some(file) = program.file(reference.file)
             {
-                let location = Location {
-                    file: file.path.clone(),
-                    line: reference.line,
-                    column: reference.column,
-                    end: None,
-                };
-                let holders: Vec<ItemId> = lineage(program, holder).collect();
-                for id in lineage(program, reference.item).filter(|id| !holders.contains(id)) {
-                    uses.inside.entry(id).or_insert_with(|| location.clone());
+                for id in lineage(program, reference.item) {
+                    if uses.inside.contains_key(&id) || lineage(program, holder).any(|h| h == id) {
+                        continue;
+                    }
+                    uses.inside.insert(
+                        id,
+                        Location {
+                            file: file.path.clone(),
+                            line: reference.line,
+                            column: reference.column,
+                            end: None,
+                        },
+                    );
                 }
             }
         }
