@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-16
+
 ### Added
 
 - New `slop` rule `held-across-await` (`Async safety`): inspects rustc's MIR `CoroutineLayout` to catch non-suspendable guards held alive across `.await` points in production async code (`async fn`, `async {}`, `async || {}`, `if let`/`match` temporary lifetime extension, and owning wrappers). Covers `std::sync::{MutexGuard, MappedMutexGuard, RwLockReadGuard, RwLockWriteGuard, MappedRwLockReadGuard, MappedRwLockWriteGuard}` and `core::cell::{Ref, RefMut}` out of the box, `tracing::span::{Entered, EnteredSpan}`, `tracing::dispatcher::DefaultGuard`, and `lock_api` / `parking_lot` guards via built-in Crate Models (`models/tracing.toml`, `models/parking-lot.toml`), plus custom types via `[workspace.metadata.korsai.models.held_across_await]`. The facts format changed (`WIRE_VERSION` 44).
@@ -322,7 +324,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.2...HEAD
+[unreleased]: https://github.com/OneMoreLint/korsai/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/OneMoreLint/korsai/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/OneMoreLint/korsai/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/OneMoreLint/korsai/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/OneMoreLint/korsai/compare/v0.8.3...v0.9.0
