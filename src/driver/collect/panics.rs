@@ -1,9 +1,9 @@
 use rustc_hir::def_id::DefId;
-use rustc_hir::{Expr, ExprKind};
+use rustc_hir::{Expr, ExprKind, HirId, Node};
 use rustc_middle::ty;
 use rustc_span::Span;
 
-use korsai::wire::{CrateFacts, RawDispatch, RawMacroBody, RawPanicSite, WirePanicKind};
+use korsai::wire::{CrateFacts, RawDispatch, RawMacroBody, RawPanicSite, WirePanicKind, WireSpan};
 
 use crate::panics::bounds::Bounds;
 use crate::panics::{self, Bound};
@@ -19,7 +19,7 @@ pub struct Panics {
 }
 
 impl Panics {
-    fn site(&mut self, cx: &mut Cx<'_, '_>, span: Span, hit: panics::PanickingCall) {
+    fn site(&mut self, cx: &mut Cx<'_, '_>, at: HirId, span: Span, hit: panics::PanickingCall) {
         let Some(site) = cx.position(span) else {
             return;
         };
@@ -48,6 +48,7 @@ impl Panics {
             error_type: hit.error_type,
             expect_with_reason: hit.expect_with_reason,
             written_in,
+            closure: enclosing_closure(cx, at),
             cfg_features: cx.scope.cfg_features.clone(),
         });
     }
@@ -121,6 +122,27 @@ pub fn resolve_workspace_dispatch<'tcx>(cx: &Cx<'_, 'tcx>, call: &Call<'tcx>) ->
     cx.keys.is_workspace_def(callee).then_some(callee)
 }
 
+fn enclosing_closure(cx: &mut Cx<'_, '_>, at: HirId) -> Option<WireSpan> {
+    let span = cx
+        .tcx
+        .hir_parent_iter(at)
+        .find_map(|(_, node)| match node {
+            Node::Expr(Expr {
+                kind: ExprKind::Closure(_),
+                span,
+                ..
+            }) => Some(Some(*span)),
+            Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => Some(None),
+            _ => None,
+        })??;
+    let site = cx.position(span)?;
+    Some(WireSpan {
+        line: site.line,
+        column: site.column,
+        end: site.end,
+    })
+}
+
 fn skipped(cx: &Cx<'_, '_>, span: Span) -> bool {
     cx.scope.test
         || cx.scope.debug_only
@@ -140,7 +162,7 @@ impl<'tcx> Collector<'tcx> for Panics {
             cx.models,
         ) {
             if !panics::in_const_context(cx.tcx, call.expr.hir_id) {
-                self.site(cx, call.span.to(call.expr.span), hit);
+                self.site(cx, call.expr.hir_id, call.span.to(call.expr.span), hit);
             }
             return;
         }
@@ -194,6 +216,7 @@ impl<'tcx> Collector<'tcx> for Panics {
         }
         self.site(
             cx,
+            expr.hir_id,
             expr.span,
             panics::PanickingCall {
                 kind: WirePanicKind::Indexing,

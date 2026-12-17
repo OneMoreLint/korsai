@@ -8,5 +8,6 @@ pub mod instances;
 pub mod items;
 pub mod panics;
 pub mod refs;
+pub mod sections;
 pub mod swallowed;
 pub mod wrappers;

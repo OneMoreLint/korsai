@@ -14,6 +14,7 @@ use crate::collect::instances::Instances;
 use crate::collect::items::Definitions;
 use crate::collect::panics::Panics;
 use crate::collect::refs::{MacroUses, References};
+use crate::collect::sections::LockSections;
 use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
 use crate::files::{FilePathCache, relative_path};
@@ -67,6 +68,7 @@ pub fn extract(
         walker.add(ErrorTextMatches::default());
         walker.add(BlockingCalls::default());
         walker.add(Panics::default());
+        walker.add(LockSections::default());
     }
     walker.add(References::default());
     walker.add(WrapperFns::default());

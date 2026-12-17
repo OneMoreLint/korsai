@@ -1,9 +1,9 @@
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::{Lint, Location};
 use crate::diagnostic::{Change, Edit};
-use crate::facts::{FileId, Item, ItemId, ItemKind, NodeId, Program, Reference};
+use crate::facts::{FileId, Item, ItemId, ItemKind, NodeId, PanicKind, Program, Reference};
 use crate::graph::{Graph, ThingId};
 use crate::wire::CanonicalKey;
 
@@ -401,4 +401,45 @@ pub fn delete_items(program: &Program, ids: &[ItemId]) -> Vec<Edit> {
         });
     }
     edits
+}
+
+pub fn is_production_fn(program: &Program, id: ItemId) -> bool {
+    program.item(id).is_some_and(|item| {
+        item.kind == ItemKind::Function && !item.is_test() && program.dev_only_gate(id).is_none()
+    })
+}
+
+/// The production functions each production function calls, sorted and without repeats.
+pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
+    let mut callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+    let edges = program
+        .references
+        .iter()
+        .filter(|reference| !reference.test && !reference.debug_only)
+        .filter_map(|reference| Some((reference.holder?, reference.item)))
+        .chain(program.dispatches.iter().copied());
+    for (caller, callee) in edges {
+        if caller != callee
+            && is_production_fn(program, caller)
+            && is_production_fn(program, callee)
+        {
+            callees.entry(caller).or_default().push(callee);
+        }
+    }
+    for list in callees.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    callees
+}
+
+pub fn when_it_panics(kind: PanicKind) -> &'static str {
+    match kind {
+        PanicKind::Unwrap => "panics on `None` or `Err`",
+        PanicKind::Poisoned => "panics when an earlier holder of the lock panicked",
+        PanicKind::Indexing => "panics when the index is out of bounds or the key is missing",
+        PanicKind::Macro => "panics whenever this code runs",
+        PanicKind::Assert => "panics when the condition does not hold",
+        PanicKind::Call => "panics on some arguments",
+    }
 }

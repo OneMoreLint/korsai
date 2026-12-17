@@ -11,7 +11,7 @@ use super::program::{
 use super::tree::{NodeId, NodeKind, Tree};
 use crate::wire::{
     CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawForwarder, RawLayerFn, Role,
-    TargetKind, WireAccess, WireBoundKind, WireLayer, WireParam, WireTyArg,
+    TargetKind, WireAccess, WireBoundKind, WireLayer, WireLock, WireParam, WireSection, WireTyArg,
 };
 
 type RefDedupKey = (
@@ -204,6 +204,18 @@ fn unsegment_calls(krate: &mut CrateFacts, package: &str, segment: &str) {
     for raw in &mut krate.panic_sites {
         path(&mut raw.module);
         raw.holder.iter_mut().for_each(key);
+    }
+    for raw in &mut krate.lock_sections {
+        path(&mut raw.module);
+        raw.holder.iter_mut().for_each(key);
+        if let WireLock::Field { field, .. } = &mut raw.lock {
+            key(field);
+        }
+        match &mut raw.verdict {
+            WireSection::Clean { callees } | WireSection::Unknown { callees, .. } => {
+                callees.iter_mut().for_each(key);
+            }
+        }
     }
     let param = |param: &mut WireParam| key(&mut param.owner);
     for raw in &mut krate.generic_params {
@@ -872,6 +884,17 @@ fn merge_anti_slop_facts(
     merge_bool_args(crates, file_ids, key_to_id, program);
     merge_tuple_indexes(crates, file_ids, key_to_id, program);
     merge_panics(crates, file_ids, key_to_id, program);
+    super::locks::merge(crates, key_to_id, program, |program, package, raw| {
+        production_site(
+            program,
+            package,
+            file_ids,
+            key_to_id,
+            &raw.file,
+            &raw.module,
+            raw.holder.as_ref(),
+        )
+    });
 }
 
 /// Production reads of a returned tuple's field by position, one per place.
@@ -1040,6 +1063,7 @@ fn merge_panics(
                     error_type: raw.error_type.clone(),
                     expect_with_reason: raw.expect_with_reason,
                     macro_body,
+                    closure: raw.closure,
                 });
             }
         }

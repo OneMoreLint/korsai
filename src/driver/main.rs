@@ -26,6 +26,7 @@ mod keys;
 mod panics;
 mod passes;
 mod paths;
+mod sections;
 mod types;
 mod walk;
 

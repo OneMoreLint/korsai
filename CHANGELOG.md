@@ -15,6 +15,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 - `panic-reachable-from-pub`: the fix for a poisoned `Mutex`/`RwLock` no longer suggests `parking_lot` or `PoisonError::into_inner`. It now says to remove the panics from the code that runs under the lock, and the `legit_if` for a deliberate panic is reworded.
 - `silent-error`: a dropped `PoisonError` from `Mutex::lock`, `RwLock::read` or `RwLock::write` is now reported also for `if let Ok(..) = m.lock()` and `if let Some(..) = m.lock().ok()` without an `else`. The message says another holder panicked and the data under the lock may be half updated, and the fix says to make the code under the lock unable to panic and then propagate the error or stop. `try_lock`, `try_read` and `try_write` are unchanged.
+- `panic-reachable-from-pub`: the fix of a poisoned-lock finding now follows the analysis of the code under every guard of the lock, gathered from all crates: remove the panic that runs under the lock, pack scalar data of at most 64 bits into one atomic word, move other data into one owning task behind a channel, or the reason korsai cannot decide. The findings, keys, locations and messages do not change; the finding gains one `lock analysis` evidence line. The facts format changed (`WIRE_VERSION` 49).
 
 ### Fixed
 

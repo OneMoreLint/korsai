@@ -165,6 +165,8 @@ pub trait Collector<'tcx> {
 
     fn stmt(&mut self, _cx: &mut Cx<'_, 'tcx>, _stmt: &'tcx hir::Stmt<'tcx>) {}
 
+    fn pat(&mut self, _cx: &mut Cx<'_, 'tcx>, _pat: &'tcx Pat<'tcx>) {}
+
     /// Every expression, except the `match` that `?` and `.await` desugar to.
     fn expr(&mut self, _cx: &mut Cx<'_, 'tcx>, _expr: &'tcx Expr<'tcx>) {}
 
@@ -873,6 +875,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
     }
 
     fn visit_pat(&mut self, pat: &'tcx Pat<'tcx>) {
+        self.each(|collector, cx| collector.pat(cx, pat));
         match &pat.kind {
             PatKind::Expr(pat_expr) => {
                 if let PatExprKind::Path(qpath) = &pat_expr.kind {

@@ -54,6 +54,21 @@ Reshape invariants into types and iterators first so the compiler enforces themâ
 - For `Mutex::lock` / `RwLock::read`/`write` poisoning, remove the panics from the code that runs under the lock: check the input before you take the lock, return a `Result`, and send or notify after the guard drops. Keep `unwrap` only if a holder of the lock panics on purpose and stopping is safer than a read of the broken data.
 - Suppress only for contracts outside the workspace or runtime-parsed constants, not for checks elsewhere in the code.
 
+### Poisoned locks: the fix follows the code under the guard
+
+A poisoned lock means that an earlier holder panicked while it held the lock. For each `lock()`, `read()` and `write()` call, korsai reads the code that runs while the guard lives, and gathers the sections of one lock from all crates. The finding never disappears. The fix names one of four design changes:
+
+| What korsai finds in all sections of the lock | The fix |
+|---|---|
+| A section can panic: a panic site is inside it, or a workspace function that it calls reaches one | Remove the panic from the critical section: check the input before you take the lock, return a `Result`, and send or notify after the guard drops. The fix names the holder and the place. |
+| No section can panic, and the guarded data is only integers, `bool` and fieldless enums of at most 64 bits in total | The lock is not necessary: pack the fields into one atomic word and change it with `fetch_update`. |
+| No section can panic, and the guarded data is anything else | Move the data into one task or thread that owns it, and send requests to it through a channel. |
+| korsai cannot see all the code under the lock | The fix names the reason and the place, then gives the general advice for a poisoned lock. |
+
+The lock is the field of a workspace struct that is not generic and not `pub`, of type `Mutex<T>` or `RwLock<T>` by value. A lock behind a reference, an `Arc` or a `static`, a lock that the code passes on, and a lock that is taken in another way than `unwrap`, `expect` or `unwrap_or_else(PoisonError::into_inner)` give the last row.
+
+A section is clean only when every expression is of a kind that cannot panic: reads and writes of `Copy` data, comparisons and arithmetic on primitive types (overflow is not tracked), `if`, `match`, loops that are not `for`, enum constructors, a short list of integer methods, and calls of workspace functions that are clean in the same way. Any other call, a closure, `?`, `.await`, indexing, a value with drop glue, an overloaded operator or a guard that is moved, returned or stored gives the last row. The evidence of the finding has one `lock analysis` line with the number of sections and the outcome.
+
 ## Exemptions & limitations
 
 - **Out of scope:** Tests, `#[cfg(debug_assertions)]`, `debug_assert!`, `if cfg!(debug_assertions)`, branches of a literal `if false` (such as the compile-time type check that sqlx's `query!` emits for each bind argument; `if !true`, `const` conditions and `cfg!(..)` conditions other than `debug_assertions` are still analyzed), `const` contexts, disabled `#[cfg]` branches, `static` initializer closures (`LazyLock::new(|| ..)`), and bodies/macros of external crates (user arguments passed into external macros and `core`/`std`/`alloc` macros still count).

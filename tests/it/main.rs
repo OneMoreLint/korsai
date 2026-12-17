@@ -3083,6 +3083,144 @@ fn panic_reachable_from_pub_points_a_poisoned_lock_at_the_panics_under_it() {
     assert!(!other.fix.contains("parking_lot"), "{}", other.fix);
 }
 
+const LOCK_UNDECIDED: [(&str, &str); 22] = [
+    ("app::Deferred::run", "a closure"),
+    ("app::Latent::run", "`late` runs a closure"),
+    (
+        "app::Macroed::run",
+        "a call of `std::option::Option::<T>::unwrap` from outside the workspace",
+    ),
+    (
+        "app::opaque_panics",
+        "the lock is held through a pointer such as an `Arc`",
+    ),
+    ("app::Binding::peek", "the lock is bound by a pattern"),
+    ("app::Awaiting::wait", "an `.await`"),
+    ("app::Boxed::get", "the lock is a field of a generic type"),
+    ("app::Closing::next", "a closure"),
+    (
+        "app::Dropping::clear",
+        "an assignment that drops the old value",
+    ),
+    (
+        "app::Dynamic::apply",
+        "a call through a closure, a function pointer or `dyn`",
+    ),
+    (
+        "app::Lent::get",
+        "the lock is used other than by taking its guard",
+    ),
+    ("app::Looping::spin", "a `for` loop"),
+    ("app::Open::get", "the field is `pub`"),
+    ("app::Operating::double", "an overloaded operator"),
+    (
+        "app::Outside::pause",
+        "a call of `std::thread::yield_now` from outside the workspace",
+    ),
+    ("app::Questioning::take", "the `?` operator"),
+    (
+        "app::Returning::guard",
+        "the guard is moved, returned or stored",
+    ),
+    ("app::Storing::keep", "the guard is moved or stored"),
+    (
+        "app::Waiting::wait_ready",
+        "a condition variable waits or notifies",
+    ),
+    (
+        "app::Waiting::open",
+        "a condition variable waits or notifies",
+    ),
+    (
+        "app::by_arc",
+        "the lock is held through a pointer such as an `Arc`",
+    ),
+    ("app::by_reference", "the lock is behind a reference"),
+];
+
+#[test]
+fn poisoned_lock_fix_follows_the_code_under_the_guard() {
+    let found = reports(workspace("lock_rows", None), "panic-reachable-from-pub");
+    let fix = |key: &str| report(&found, key).fix.clone();
+    let atomic = "this lock is not necessary: every holder only reads and writes `credits`, `closed`; pack them into one atomic word and change it with `fetch_update`";
+    let owner = |data: &str| format!("move `{data}` into one task or thread that owns it");
+    let undecided = "korsai cannot see all code under this lock: ";
+
+    for key in [
+        "app::Credits::grant",
+        "app::Credits::acquire",
+        "app::Credits::is_closed",
+        "app::Helped::bump",
+    ] {
+        assert!(fix(key).starts_with(atomic), "{key}: {}", fix(key));
+    }
+    for (key, data) in [
+        ("app::Anchors::leader", "Anchor"),
+        ("app::Anchors::peer_count", "Anchor"),
+        ("app::Anchors::elect", "Anchor"),
+        ("app::Wires::sent", "Wide"),
+        ("app::Wires::ack", "Wide"),
+    ] {
+        assert!(fix(key).starts_with(&owner(data)), "{key}: {}", fix(key));
+    }
+    for key in ["app::Ledger::put", "app::Ledger::peek"] {
+        let text = fix(key);
+        assert!(
+            text.contains(
+                "`app::Ledger::put` can panic while it holds this lock (`app/src/lib.rs:"
+            ),
+            "{key}: {text}"
+        );
+    }
+    assert!(
+        fix("app::Via::set").contains("in `app::limited`, which it calls); remove the panic"),
+        "{}",
+        fix("app::Via::set")
+    );
+    assert!(
+        fix("app::Early::early").contains(atomic),
+        "{}",
+        fix("app::Early::early")
+    );
+
+    for (key, reason) in LOCK_UNDECIDED {
+        let text = fix(key);
+        assert!(
+            text.contains(&format!("{undecided}{reason}")),
+            "{key}: {text}"
+        );
+        assert!(!text.contains("can panic while it holds"), "{key}: {text}");
+    }
+
+    let designs = [
+        "Credits::grant",
+        "Anchors::elect",
+        "Ledger::put",
+        "Wires::ack",
+    ];
+    for key in designs {
+        let text = fix(&format!("app::{key}"));
+        for word in [
+            "parking_lot",
+            "tokio",
+            "crossbeam",
+            "Mutex",
+            "RwLock",
+            "Semaphore",
+        ] {
+            assert!(!text.contains(word), "{key} names {word}: {text}");
+        }
+    }
+    let evidence = &report(&found, "app::Credits::grant").evidence;
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.starts_with("lock analysis: lock `")
+                && line.contains("3 critical sections")),
+        "{evidence:?}"
+    );
+}
+
 #[test]
 fn single_instantiation_generic() {
     check(&[

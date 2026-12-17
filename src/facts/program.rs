@@ -8,7 +8,7 @@ pub use crate::wire::{
 };
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
-    TargetKind, WireLayer, WirePoint,
+    TargetKind, WireLayer, WireLock, WirePoint, WireSpan,
 };
 
 #[derive(Debug, Default)]
@@ -34,6 +34,9 @@ pub struct Program {
     pub error_text_matches: Vec<ErrorTextMatch>,
     /// Places in production code that panic on some input.
     pub panic_sites: Vec<PanicSite>,
+    /// Acquisitions of standard library locks in production code, with the analysis of the
+    /// code under each guard.
+    pub lock_sections: Vec<LockSection>,
     /// Calls of trait methods resolved to a workspace implementation: (caller, implementation).
     pub dispatches: Vec<(ItemId, ItemId)>,
     /// Resolved workspace trait dispatches from test units (`time-in-test` propagation).
@@ -253,6 +256,23 @@ pub struct BlockingCall {
     pub in_async: bool,
 }
 
+/// An acquisition of a lock and the code under its guard; fields as in `RawLockSection`.
+#[derive(Debug, Clone)]
+pub struct LockSection {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    pub holder: Option<ItemId>,
+    pub lock: WireLock,
+    pub unwrapped_at: Option<WireSpan>,
+    pub scope: Option<WireSpan>,
+    /// Why the analysis does not know all the code under the guard, and `file:line` of the
+    /// code behind the reason.
+    pub blocker: Option<(String, String)>,
+    /// The workspace functions the code under the guard calls.
+    pub callees: Vec<ItemId>,
+}
+
 /// A place that panics on some input; fields as in `RawPanicSite`.
 #[derive(Debug, Clone)]
 pub struct PanicSite {
@@ -270,6 +290,8 @@ pub struct PanicSite {
     pub expect_with_reason: bool,
     /// The workspace `macro_rules!` whose body the place is in, such as `dep::must!`.
     pub macro_body: Option<String>,
+    /// The innermost closure that holds the place, inside its function.
+    pub closure: Option<crate::wire::WireSpan>,
 }
 
 #[derive(Debug, Clone)]

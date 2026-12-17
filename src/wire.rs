@@ -128,7 +128,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 48;
+pub const WIRE_VERSION: u32 = 49;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/PfauLabs/korsai/issues/new";
@@ -258,6 +258,7 @@ pub struct CrateFacts {
     pub body_hashes: Vec<RawBodyHash>,
     pub tuple_indexes: Vec<RawTupleIndex>,
     pub panic_sites: Vec<RawPanicSite>,
+    pub lock_sections: Vec<RawLockSection>,
     pub dispatches: Vec<RawDispatch>,
     pub generic_params: Vec<RawGenericParam>,
     pub instantiations: Vec<RawInstantiation>,
@@ -479,9 +480,89 @@ pub struct RawPanicSite {
     /// it.
     #[serde(default)]
     pub written_in: Option<RawMacroBody>,
+    /// The innermost closure that holds the place, inside its function.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<WireSpan>,
     /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cfg_features: Vec<String>,
+}
+
+/// A place in a file, as `RawPanicSite` writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireSpan {
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end: (u32, u32),
+}
+
+/// An acquisition of a standard library lock, or another use of a lock field, with what the
+/// code does while the guard is live. Production units only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawLockSection {
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    pub lock: WireLock,
+    /// The `unwrap` or `expect` that takes the guard out of the result, where it is the
+    /// place of a `Poisoned` panic site.
+    #[serde(default)]
+    pub unwrapped_at: Option<WireSpan>,
+    /// From the first to the last statement or expression that runs while the guard is live,
+    /// in the file of the section.
+    #[serde(default)]
+    pub scope: Option<WireSpan>,
+    pub verdict: WireSection,
+}
+
+/// Which lock a section holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WireLock {
+    /// A field of a workspace struct, of type `Mutex<T>` or `RwLock<T>` by value.
+    Field {
+        field: CanonicalKey,
+        /// The path of the field, for words.
+        name: String,
+        data: WireLockData,
+    },
+    /// Any other receiver: the section has no identity that other sections can share.
+    Opaque { reason: String },
+}
+
+/// What the lock guards.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WireLockData {
+    /// The type `T` of `Mutex<T>`.
+    pub ty: String,
+    /// The scalar fields of `T` with their widths, when `T` has nothing else.
+    pub scalars: Option<Vec<WireScalar>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WireScalar {
+    pub name: String,
+    pub bits: u32,
+}
+
+/// What the analysis of the code under a guard found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WireSection {
+    /// Every expression is of a kind that cannot panic, and each workspace callee is as well.
+    Clean { callees: Vec<CanonicalKey> },
+    /// The analysis does not know all the code that runs under the guard.
+    Unknown {
+        reason: String,
+        /// `file:line` of the code behind the reason.
+        at: String,
+        callees: Vec<CanonicalKey>,
+    },
 }
 
 /// Where a workspace `macro_rules!` writes a panic in its body.
@@ -1315,6 +1396,7 @@ define_compact_crate_facts!(
     body_hashes: RawBodyHash,
     tuple_indexes: RawTupleIndex,
     panic_sites: RawPanicSite,
+    lock_sections: RawLockSection,
     dispatches: RawDispatch,
     generic_params: RawGenericParam,
     instantiations: RawInstantiation,
@@ -1991,7 +2073,7 @@ mod tests {
         assert_eq!(bytes1, bytes2, "wire serialization must be deterministic");
 
         let json = std::str::from_utf8(&bytes1).unwrap();
-        assert!(json.contains("\"wire_version\":48"));
+        assert!(json.contains(&format!("\"wire_version\":{WIRE_VERSION}")));
         assert!(
             !json.contains("\"forwarders\""),
             "empty vecs must be omitted"

@@ -1,11 +1,17 @@
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-use super::report::{Site, item_display, legit, summarize_sites};
+mod locks;
+
+use super::report::{
+    Site, is_production_fn, item_display, legit, production_callees, summarize_sites,
+    when_it_panics,
+};
 use super::{Diagnostic, Lint};
-use crate::facts::{FileId, ItemId, ItemKind, PanicKind, PanicSite, Program};
+use crate::facts::{FileId, ItemId, PanicKind, PanicSite, Program};
 use crate::models::normalize_crate_name;
 use crate::settings::PanicReachableOptions;
+use locks::{Locks, Row};
 
 /// What a finding is about: the panics of one function, or those that one workspace
 /// `macro_rules!` writes into every function that calls it.
@@ -45,6 +51,7 @@ pub fn check(
         return Vec::new();
     }
     let reached = reach_from_public_api(program);
+    let locks = Locks::build(program);
     sites
         .into_iter()
         .filter_map(|((subject, file), found)| {
@@ -78,7 +85,7 @@ pub fn check(
                     Some((name, callers.len()))
                 }
             };
-            report(program, file, &path, &found, written_in)
+            report(program, &locks, file, &path, &found, written_in)
         })
         .collect()
 }
@@ -91,35 +98,11 @@ fn in_generated_file(program: &Program, id: ItemId, generated: &dyn Fn(&str) -> 
         .is_some_and(|file| file.generated || generated(&file.path))
 }
 
-fn is_production_fn(program: &Program, id: ItemId) -> bool {
-    program.item(id).is_some_and(|item| {
-        item.kind == ItemKind::Function && !item.is_test() && program.dev_only_gate(id).is_none()
-    })
-}
-
 /// For every function reached from a function a library exports, the function it was reached
 /// from (`None` for an exported one): one breadth-first search from all of them at once, so
 /// each path is a shortest one.
 fn reach_from_public_api(program: &Program) -> HashMap<ItemId, Option<ItemId>> {
-    let mut callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
-    let edges = program
-        .references
-        .iter()
-        .filter(|reference| !reference.test && !reference.debug_only)
-        .filter_map(|reference| Some((reference.holder?, reference.item)))
-        .chain(program.dispatches.iter().copied());
-    for (caller, callee) in edges {
-        if caller != callee
-            && is_production_fn(program, caller)
-            && is_production_fn(program, callee)
-        {
-            callees.entry(caller).or_default().push(callee);
-        }
-    }
-    for list in callees.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
+    let callees = production_callees(program);
 
     let mut reached: HashMap<ItemId, Option<ItemId>> = HashMap::new();
     let mut queue: VecDeque<ItemId> = VecDeque::new();
@@ -159,6 +142,7 @@ fn path_to(reached: &HashMap<ItemId, Option<ItemId>>, target: ItemId) -> Option<
 
 fn report(
     program: &Program,
+    locks: &Locks,
     file: FileId,
     path: &[ItemId],
     found: &[&PanicSite],
@@ -210,14 +194,17 @@ fn report(
         let message = format!("the public `{root}` can panic: {}", summary.labels);
         (holder.clone(), holder.clone(), message)
     };
+    let analysed = lock_analysis(program, locks, found);
+    let mut evidence = summary.notes;
+    evidence.extend(analysed.evidence);
     Some(Diagnostic {
         edits: Vec::new(),
         lint: Lint::PanicReachableFromPub,
         key,
         message,
         location: summary.location,
-        evidence: summary.notes,
-        fix: fix(&subject, &root, found),
+        evidence,
+        fix: fix(&subject, &root, found, analysed.fix.as_deref()),
         legit_if: legit(Lint::PanicReachableFromPub, &legit_if(&root, found)),
     })
 }
@@ -231,7 +218,71 @@ const INDEX_FIX: &str = "make the index unnecessary: iterate or `zip` instead of
 /// How to make an `unwrap`, an assertion or an `unreachable!` impossible by a type.
 const TYPE_FIX: &str = "let a type carry what the code knows: `match` or `let else` on the value instead of unwrapping it, an enum whose variants hold only what each state has instead of an `Option` that one state always fills, a type with only the reachable cases instead of an `unreachable!` arm";
 
-fn fix(subject: &str, root: &str, found: &[&PanicSite]) -> String {
+/// What the analysis of the locks says about the poisoned-lock sites of a finding.
+struct LockAnalysis {
+    /// The advice for the locks, when a site is a poisoned lock.
+    fix: Option<String>,
+    /// One line about the locks the analysis looked at.
+    evidence: Option<String>,
+}
+
+fn lock_analysis(program: &Program, locks: &Locks, found: &[&PanicSite]) -> LockAnalysis {
+    let mut advice: BTreeMap<String, String> = BTreeMap::new();
+    let mut undecided = false;
+    let mut evidence: Vec<String> = Vec::new();
+    for site in found.iter().filter(|site| site.kind == PanicKind::Poisoned) {
+        let (label, row, line) = if let Some(selected) = locks.selected(site) {
+            (
+                selected.label.clone(),
+                selected.row.clone(),
+                selected.evidence(),
+            )
+        } else {
+            let at = program
+                .file(site.file)
+                .map_or_else(String::new, |file| format!("{}:{}", file.path, site.line));
+            let row = Row::Undecided {
+                reason: format!(
+                    "this site is `{}`, and korsai analyses the code under a guard only where `lock`, `read` or `write` returns it",
+                    site.call
+                ),
+                at: at.clone(),
+            };
+            (
+                format!("`{}` at `{at}`", site.call),
+                row,
+                format!("`{}` at `{at}`: no critical section analysed", site.call),
+            )
+        };
+        undecided |= row.is_undecided();
+        advice.insert(label, row.fix());
+        if !evidence.contains(&line) {
+            evidence.push(line);
+        }
+    }
+    let distinct: BTreeSet<&String> = advice.values().collect();
+    let mut fix = match (advice.len(), distinct.first()) {
+        (0, _) => None,
+        (_, Some(text)) if distinct.len() == 1 => Some((*text).clone()),
+        _ => Some(
+            advice
+                .iter()
+                .map(|(label, text)| format!("for {label}: {text}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+    };
+    if undecided && let Some(text) = fix.as_mut() {
+        text.push_str("; ");
+        text.push_str(LOCK_FIX);
+    }
+    LockAnalysis {
+        fix,
+        evidence: (!evidence.is_empty()).then(|| format!("lock analysis: {}", evidence.join("; "))),
+    }
+}
+
+fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) -> String {
     let has = |kinds: &[PanicKind]| found.iter().any(|site| kinds.contains(&site.kind));
     let shapes: Vec<&str> = [
         (has(&[PanicKind::Indexing, PanicKind::Call]), INDEX_FIX),
@@ -243,15 +294,20 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite]) -> String {
     .into_iter()
     .filter_map(|(found, text)| found.then_some(text))
     .collect();
+    let lock_fix = lock_fix.unwrap_or(LOCK_FIX);
     if shapes.is_empty() {
-        return format!("in `{subject}`, {LOCK_FIX}");
+        return if has(&[PanicKind::Poisoned]) {
+            lock_fix.to_owned()
+        } else {
+            format!("in `{subject}`, {LOCK_FIX}")
+        };
     }
     let general = format!(
         "in `{subject}`, {}; where real input can fail it, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`)",
         shapes.join("; ")
     );
     if has(&[PanicKind::Poisoned]) {
-        format!("{general}; for the locks, {LOCK_FIX}")
+        format!("{general}; for the locks, {lock_fix}")
     } else {
         general
     }
@@ -264,17 +320,6 @@ fn legit_if(root: &str, found: &[&PanicSite]) -> String {
         format!(
             "no input of `{root}` can make it panic and no type of this code can carry why: a contract of another crate, or a constant that the code parses at run time; a check elsewhere in the code is a reason to restructure, not to suppress"
         )
-    }
-}
-
-fn when_it_panics(kind: PanicKind) -> &'static str {
-    match kind {
-        PanicKind::Unwrap => "panics on `None` or `Err`",
-        PanicKind::Poisoned => "panics when an earlier holder of the lock panicked",
-        PanicKind::Indexing => "panics when the index is out of bounds or the key is missing",
-        PanicKind::Macro => "panics whenever this code runs",
-        PanicKind::Assert => "panics when the condition does not hold",
-        PanicKind::Call => "panics on some arguments",
     }
 }
 
