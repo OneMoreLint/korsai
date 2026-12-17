@@ -611,6 +611,25 @@ pub(crate) fn needs_debug(entry: &CfgEntry) -> bool {
     }
 }
 
+/// The condition `false`, so the branch it guards never runs. `if` conditions are wrapped in
+/// `DropTemps` and a block `{ false }` is the same literal; nothing else counts.
+pub fn is_literal_false(cond: &Expr<'_>) -> bool {
+    match cond.kind {
+        ExprKind::DropTemps(inner) => is_literal_false(inner),
+        ExprKind::Block(block, None) if block.stmts.is_empty() => {
+            block.expr.is_some_and(is_literal_false)
+        }
+        // `cfg!(windows)` expands to `false` on other targets, yet that branch runs on Windows.
+        ExprKind::Lit(lit) => {
+            matches!(lit.node, LitKind::Bool(false))
+                && !cond.span.macro_backtrace().any(|expn| {
+                    matches!(expn.kind, ExpnKind::Macro(MacroKind::Bang, name) if name == sym::cfg)
+                })
+        }
+        _ => false,
+    }
+}
+
 /// The condition of `if cfg!(debug_assertions)`, written by the user or by `debug_assert!`.
 pub fn is_debug_condition(tcx: TyCtxt<'_>, cond: &Expr<'_>) -> bool {
     cond.span.macro_backtrace().any(|expn| match expn.kind {

@@ -19,6 +19,7 @@ All notable changes to `korsai` are documented here. The format follows
 ### Fixed
 
 - Diagnostic locations and `^^^^` underlines on tab-indented lines: the driver now consistently records 1-based character columns (`col.0 + 1`) instead of rustc's pre-expanded `col_display + 1`, eliminating double tab expansion and shifted carets in text output, and snippet rendering expands tabs using 4-column tab stops.
+- `panic-reachable-from-pub` and the other panic rules: code inside the branch of a literal `if false` never runs, so its panic sites and calls are ignored. This removes the `unreachable!` reports on sqlx's `query!`, `query_as!` and `query_scalar!` bind arguments. `if !true`, `const` conditions, `cfg!(..)` conditions and `while` are unchanged.
 - `wide-directory`: no longer counts header-detected generated files (`file.generated`) as directory members, so directories holding only generated code are not reported and mixed directories are measured by their handwritten files.
 
 ## [0.9.6] - 2026-12-17

@@ -54,7 +54,9 @@ pub struct Scope<'tcx> {
     /// A `saturating_*` function, which clamps on purpose.
     pub in_saturating: bool,
     /// Runs only with debug assertions on (see [`crate::panics::gated_on_debug`] and
-    /// [`crate::panics::is_debug_condition`]).
+    /// [`crate::panics::is_debug_condition`]), or never: the branch of `if false`
+    /// ([`crate::panics::is_literal_false`]), such as sqlx's compile-time type check of a bind
+    /// argument. Neither kind makes a panic site or a call-graph edge.
     pub debug_only: bool,
     /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
     pub cfg_features: Vec<String>,
@@ -1011,7 +1013,9 @@ impl<'tcx> Walker<'_, 'tcx> {
     fn visit_expr_inner(&mut self, expr: &'tcx Expr<'tcx>) {
         self.each(|collector, cx| collector.expr(cx, expr));
         match &expr.kind {
-            ExprKind::If(cond, then, otherwise) if panics::is_debug_condition(self.tcx, cond) => {
+            ExprKind::If(cond, then, otherwise)
+                if panics::is_debug_condition(self.tcx, cond) || panics::is_literal_false(cond) =>
+            {
                 self.visit_expr(cond);
                 self.debug_scope(|walker| walker.visit_expr(then));
                 if let Some(otherwise) = otherwise {

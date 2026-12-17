@@ -56,7 +56,7 @@ Reshape invariants into types and iterators first so the compiler enforces themâ
 
 ## Exemptions & limitations
 
-- **Out of scope:** Tests, `#[cfg(debug_assertions)]`, `debug_assert!`, `if cfg!(debug_assertions)`, `const` contexts, disabled `#[cfg]` branches, `static` initializer closures (`LazyLock::new(|| ..)`), and bodies/macros of external crates (user arguments passed into external macros and `core`/`std`/`alloc` macros still count).
+- **Out of scope:** Tests, `#[cfg(debug_assertions)]`, `debug_assert!`, `if cfg!(debug_assertions)`, branches of a literal `if false` (such as the compile-time type check that sqlx's `query!` emits for each bind argument; `if !true`, `const` conditions and `cfg!(..)` conditions other than `debug_assertions` are still analyzed), `const` contexts, disabled `#[cfg]` branches, `static` initializer closures (`LazyLock::new(|| ..)`), and bodies/macros of external crates (user arguments passed into external macros and `core`/`std`/`alloc` macros still count).
 - **Proven-safe operations:** Many searches, non-empty/length guards, non-zero chunk/window sizes, fixed-size array/newtype indices, equal-length `copy_from_slice` calls, valid `String::truncate` / `str` slice boundaries, finite `Duration` literals, and guarded `unwrap`/`expect` calls are proven safe automatically.
 
 <details>

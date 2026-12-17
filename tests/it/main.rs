@@ -3037,6 +3037,17 @@ fn panic_reachable_from_pub() {
             ],
         ),
         case("panic_reach_neg", None, &[]),
+        case(
+            "panic_reach_never_runs",
+            None,
+            &[
+                "panic-reachable-from-pub app::else_branch",
+                "panic-reachable-from-pub app::negated",
+                "panic-reachable-from-pub app::platform",
+                "panic-reachable-from-pub app::runtime",
+                "panic-reachable-from-pub app::shared",
+            ],
+        ),
         case("panic_reach_evade", None, PANIC_REACH_EVADE),
     ]);
 }
