@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-17
+
 ### Added
 
 - New `architecture` rule `untyped-json` (`Architecture & state`): catches production functions that traverse `serde_json::Value` by nested literal string keys (depth >= 2 across `v["a"]["b"]`, `v.get("a")?.get("b")`, `v.get("a").and_then(|x| x.get("b"))`, intermediate immutable locals, or `v.pointer("/a/b")`) or extract 3+ distinct literal string keys from `serde_json::Value` in one function, while exempting shallow 1–2 key lookups, dynamic keys, `IndexMut` writes, tests, debug-only code, and generated files. The facts format changed (`WIRE_VERSION` 50).
@@ -383,7 +385,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.7...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.8...HEAD
+[0.9.8]: https://github.com/PfauLabs/korsai/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/PfauLabs/korsai/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/PfauLabs/korsai/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/PfauLabs/korsai/compare/v0.9.4...v0.9.5
