@@ -9,6 +9,12 @@ use crate::facts::Program;
 use crate::wire::{CanonicalKey, ConfigSource};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
+    let generated: BTreeSet<&str> = program
+        .files
+        .iter()
+        .filter(|file| file.generated)
+        .map(|file| file.path.as_str())
+        .collect();
     let loaded = reached(program, configs(program));
     let written = reached(program, outputs(program));
     let mut diagnostics = Vec::new();
@@ -30,6 +36,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let Some(file) = raw.file.clone() else {
             continue;
         };
+        if generated.contains(file.as_str()) {
+            continue;
+        }
         let (source, verb, derived, inputs) = match raw.source {
             ConfigSource::Deserialize => (
                 "`Deserialize`",

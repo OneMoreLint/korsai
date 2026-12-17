@@ -49,10 +49,24 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
                 .into_iter()
                 .filter_map(|at| children.get(at).copied())
                 .collect();
-            diagnostics.push(diagnostic(program, parent, &members, &ties));
+            if !is_all_generated(program, &members) {
+                diagnostics.push(diagnostic(program, parent, &members, &ties));
+            }
         }
     }
     diagnostics
+}
+
+fn is_all_generated(program: &Program, members: &[NodeId]) -> bool {
+    !members.is_empty()
+        && members.iter().all(|&member| {
+            let mut files = program
+                .files
+                .iter()
+                .filter(|file| !file.test && program.tree.is_within(file.module, member))
+                .peekable();
+            files.peek().is_some() && files.all(|file| file.generated)
+        })
 }
 
 fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) -> bool {

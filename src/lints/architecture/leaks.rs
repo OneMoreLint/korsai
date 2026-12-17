@@ -12,6 +12,10 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         if item.kind != ItemKind::Field
             || program.field(id).holds_nothing()
             || program.dev_only_gate(id).is_some()
+            || item
+                .file
+                .and_then(|file| program.file(file))
+                .is_some_and(|file| file.generated)
             || program
                 .tree
                 .package_of(item.owner)
