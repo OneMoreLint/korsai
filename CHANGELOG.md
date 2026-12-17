@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `panic-reachable-from-pub`: `RefCell::borrow` / `RefCell::borrow_mut` and `Duration::from_secs_f32` / `Duration::from_secs_f64` now emit targeted `evidence` and `fix` messages (`try_borrow`, dropping guards before reentrant calls, `Cell`; `Duration::try_from_secs_f32`/`f64`, integer constructors) instead of the generic slice-indexing advice.
+
 ## [0.9.8] - 2026-12-17
 
 ### Added

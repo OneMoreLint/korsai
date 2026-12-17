@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::{Lint, Location};
 use crate::diagnostic::{Change, Edit};
-use crate::facts::{FileId, Item, ItemId, ItemKind, NodeId, PanicKind, Program, Reference};
+use crate::facts::{
+    FileId, Item, ItemId, ItemKind, NodeId, PanicKind, PanicSite, Program, Reference,
+};
 use crate::graph::{Graph, ThingId};
 use crate::wire::CanonicalKey;
 
@@ -456,8 +458,19 @@ pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
     callees
 }
 
-pub fn when_it_panics(kind: PanicKind) -> &'static str {
-    match kind {
+pub fn when_it_panics(site: &PanicSite) -> &'static str {
+    if site.kind == PanicKind::Call {
+        if site.call.starts_with("RefCell::borrow_mut") {
+            return "panics if the `RefCell` is already borrowed";
+        }
+        if site.call.starts_with("RefCell::borrow") {
+            return "panics if the `RefCell` is already mutably borrowed";
+        }
+        if site.call.starts_with("Duration::from_secs_f") {
+            return "panics if the seconds are negative, NaN, infinite, or overflow `Duration`";
+        }
+    }
+    match site.kind {
         PanicKind::Unwrap => "panics on `None` or `Err`",
         PanicKind::Poisoned => "panics when an earlier holder of the lock panicked",
         PanicKind::Indexing => "panics when the index is out of bounds or the key is missing",
