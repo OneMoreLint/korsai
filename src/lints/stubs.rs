@@ -65,8 +65,9 @@ fn report(program: &Program, stub: &StubFn) -> Option<Diagnostic> {
             and_list(&unused)
         ),
         legit_if: format!(
-            "returning `{}` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder",
-            stub.returns
+            "returning `{}` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder, or add `{}`",
+            stub.returns,
+            Lint::FakeImplementation.rule().suppression(),
         ),
     })
 }

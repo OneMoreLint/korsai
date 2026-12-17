@@ -12,6 +12,7 @@ use crate::collect::clocks::Clocks;
 use crate::collect::error_text::ErrorTextMatches;
 use crate::collect::instances::Instances;
 use crate::collect::items::Definitions;
+use crate::collect::json::UntypedJson;
 use crate::collect::panics::Panics;
 use crate::collect::refs::{MacroUses, References};
 use crate::collect::sections::LockSections;
@@ -69,6 +70,13 @@ pub fn extract(
         walker.add(BlockingCalls::default());
         walker.add(Panics::default());
         walker.add(LockSections::default());
+        if tcx
+            .crates(())
+            .iter()
+            .any(|&cnum| tcx.crate_name(cnum).as_str() == "serde_json")
+        {
+            walker.add(UntypedJson::default());
+        }
     }
     walker.add(References::default());
     walker.add(WrapperFns::default());

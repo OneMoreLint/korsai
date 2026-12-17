@@ -4,6 +4,7 @@ mod calls;
 mod cycles;
 mod deps;
 mod generics;
+mod json;
 mod layout;
 mod leaks;
 mod passthrough;
@@ -69,5 +70,8 @@ pub(super) fn push_tasks(tasks: &mut Vec<Task>, selected: &BTreeSet<Lint>) {
     }
     if has(Lint::AccessorBesidePubField) {
         tasks.push(|ctx| placement::accessors_beside_pub_fields(ctx.program));
+    }
+    if has(Lint::UntypedJson) {
+        tasks.push(|ctx| json::untyped_json(ctx.program));
     }
 }

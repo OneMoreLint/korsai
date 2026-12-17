@@ -27,7 +27,7 @@ error[fake-implementation]: `stub_fake::send_email` ignores `to`, `subject`, `bo
    |        ^^^^^^^^^^
    = evidence: its comment calls it a placeholder: "In a real implementation, this would talk to the SMTP relay."
    = fix: implement `stub_fake::send_email` so that it uses `to`, `subject` and `body`; until then, make the placeholder fail loudly with `todo!()` or an error
-   = legit if: returning `Ok(())` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder
+   = legit if: returning `Ok(())` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder, or add `// korsai-ignore[fake-implementation]: <reason>`
 ```
 
 ## How to fix

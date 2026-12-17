@@ -104,15 +104,17 @@ pub struct Circle {
 pub fn circle_report(
     program: &Program,
     verb: &str,
-    mut ties: Vec<((String, String), &Tie)>,
+    mut ties: Vec<(u8, (String, String), &Tie)>,
 ) -> Circle {
-    ties.sort_by(|(a, tie_a), (b, tie_b)| (tie_a.cost(), a).cmp(&(tie_b.cost(), b)));
-    // The first tie is the thinnest and the finding's location.
+    ties.sort_by(|(rank_a, a, tie_a), (rank_b, b, tie_b)| {
+        (rank_a, tie_a.cost(), a).cmp(&(rank_b, tie_b.cost(), b))
+    });
+    // The first tie is the thinnest (among the highest-priority rank) and the finding's location.
     let mut notes: Vec<String> = ties
         .iter()
         .take(HELD_IN_MIND)
         .enumerate()
-        .map(|(index, (names, tie))| tie.note(program, verb, names, index == 0))
+        .map(|(index, (_, names, tie))| tie.note(program, verb, names, index == 0))
         .collect();
     if ties.len() > HELD_IN_MIND {
         notes.push(format!(
@@ -124,12 +126,12 @@ pub fn circle_report(
     let steps: Vec<String> = circle
         .iter()
         .filter_map(|&at| ties.get(at))
-        .map(|((from, to), _)| format!("{from} -> {to}"))
+        .map(|(_, (from, to), _)| format!("{from} -> {to}"))
         .collect();
     if !steps.is_empty() {
         notes.push(format!("circle: {}", steps.join(", ")));
     }
-    let thinnest = ties.first().map(|((from, to), tie)| {
+    let thinnest = ties.first().map(|(_, (from, to), tie)| {
         let items: Vec<String> = names(program, &tie.items)
             .into_iter()
             .map(|name| format!("`{name}`"))
@@ -137,20 +139,20 @@ pub fn circle_report(
         format!("`{from}` {verb} `{to}` only through {}", listed(&items))
     });
     Circle {
-        location: ties.first().and_then(|(_, tie)| tie.site()),
+        location: ties.first().and_then(|(_, _, tie)| tie.site()),
         evidence: notes,
         thinnest,
     }
 }
 
-fn shortest_circle(ties: &[((String, String), &Tie)]) -> Vec<usize> {
-    let Some(((start, end), _)) = ties.first() else {
+fn shortest_circle(ties: &[(u8, (String, String), &Tie)]) -> Vec<usize> {
+    let Some((_, (start, end), _)) = ties.first() else {
         return Vec::new();
     };
     let mut reached: BTreeMap<&str, Option<usize>> = BTreeMap::from([(end.as_str(), None)]);
     let mut queue = VecDeque::from([end.as_str()]);
     while let Some(at) = queue.pop_front().filter(|&at| at != start) {
-        for (index, ((from, to), _)) in ties.iter().enumerate() {
+        for (index, (_, (from, to), _)) in ties.iter().enumerate() {
             if from == at && !reached.contains_key(to.as_str()) {
                 reached.insert(to, Some(index));
                 queue.push_back(to);
@@ -161,7 +163,7 @@ fn shortest_circle(ties: &[((String, String), &Tie)]) -> Vec<usize> {
     let mut at = start.as_str();
     while let Some(&Some(index)) = reached.get(at) {
         circle.push(index);
-        let Some(((from, _), _)) = ties.get(index) else {
+        let Some((_, (from, _), _)) = ties.get(index) else {
             break;
         };
         at = from;
@@ -406,6 +408,27 @@ pub fn delete_items(program: &Program, ids: &[ItemId]) -> Vec<Edit> {
 pub fn is_production_fn(program: &Program, id: ItemId) -> bool {
     program.item(id).is_some_and(|item| {
         item.kind == ItemKind::Function && !item.is_test() && program.dev_only_gate(id).is_none()
+    })
+}
+
+/// Whether `(file, holder)` lies in handwritten production code (not generated, not test,
+/// not in a dev-only package, and not inside a test or dev-only-gated holder).
+pub fn is_production_site(program: &Program, file: FileId, holder: Option<ItemId>) -> bool {
+    let Some(file) = program.file(file) else {
+        return false;
+    };
+    if file.generated || file.test {
+        return false;
+    }
+    if program
+        .tree
+        .package_of(file.module)
+        .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
+    {
+        return false;
+    }
+    !holder.is_some_and(|holder| {
+        program.item(holder).is_some_and(Item::is_test) || program.dev_only_gate(holder).is_some()
     })
 }
 

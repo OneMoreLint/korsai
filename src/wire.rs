@@ -128,7 +128,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 49;
+pub const WIRE_VERSION: u32 = 50;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/PfauLabs/korsai/issues/new";
@@ -263,6 +263,7 @@ pub struct CrateFacts {
     pub generic_params: Vec<RawGenericParam>,
     pub instantiations: Vec<RawInstantiation>,
     pub bound_sites: Vec<RawBoundSite>,
+    pub json_accesses: Vec<RawJsonAccess>,
 }
 
 impl CrateFacts {
@@ -1159,6 +1160,27 @@ pub struct RawHeldAcrossAwait {
     pub await_sites: Vec<RawAwaitSite>,
 }
 
+/// A read of a `serde_json::Value` by literal string keys or a JSON pointer in production code.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
+pub struct RawJsonAccess {
+    pub file: String,
+    pub line: u32,
+    /// 1-based character column of `line`.
+    pub column: u32,
+    /// The last line of the construct and the 1-based column after it.
+    pub end: (u32, u32),
+    pub module: Vec<String>,
+    pub holder: Option<CanonicalKey>,
+    /// Literal string keys traversed along this lookup chain (length >= 1).
+    pub keys: Vec<String>,
+    /// The expression as written, on one line.
+    pub code: String,
+    /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cfg_features: Vec<String>,
+}
+
 #[derive(Serialize)]
 struct CompactKeyRef<'a>(u32, u32, u8, &'a str);
 
@@ -1401,6 +1423,7 @@ define_compact_crate_facts!(
     generic_params: RawGenericParam,
     instantiations: RawInstantiation,
     bound_sites: RawBoundSite,
+    json_accesses: RawJsonAccess,
 );
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -2065,6 +2088,17 @@ mod tests {
                 holder: keys[1].clone(),
                 callee: keys[0].clone(),
             }],
+            json_accesses: vec![RawJsonAccess {
+                file: "src/net/http.rs".to_owned(),
+                line: 50,
+                column: 9,
+                end: (50, 29),
+                module: vec!["net".to_owned(), "http".to_owned()],
+                holder: Some(keys[1].clone()),
+                keys: vec!["data".to_owned(), "user".to_owned()],
+                code: "v[\"data\"][\"user\"]".to_owned(),
+                cfg_features: Vec::new(),
+            }],
             ..CrateFacts::default()
         };
 
@@ -2093,6 +2127,7 @@ mod tests {
 
         assert_eq!(decoded.items, original.items);
         assert_eq!(decoded.references, original.references);
+        assert_eq!(decoded.json_accesses, original.json_accesses);
     }
 
     #[test]

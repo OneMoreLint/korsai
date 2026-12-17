@@ -6,6 +6,18 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- New `architecture` rule `untyped-json` (`Architecture & state`): catches production functions that traverse `serde_json::Value` by nested literal string keys (depth >= 2 across `v["a"]["b"]`, `v.get("a")?.get("b")`, `v.get("a").and_then(|x| x.get("b"))`, intermediate immutable locals, or `v.pointer("/a/b")`) or extract 3+ distinct literal string keys from `serde_json::Value` in one function, while exempting shallow 1–2 key lookups, dynamic keys, `IndexMut` writes, tests, debug-only code, and generated files. The facts format changed (`WIRE_VERSION` 50).
+
+### Changed
+
+- `fake-implementation`: `legit if` now also mentions `// korsai-ignore[fake-implementation]: <reason>` alongside rewording the placeholder comment.
+
+### Fixed
+
+- `tangle`: module-private free helper functions in a single-module tangle no longer count toward the 7-member threshold, and when reporting a tangle, cross-module and non-helper ties are preferred over same-module private helper ties for the reported cycle, location, and `fix`.
+
 ## [0.9.7] - 2026-12-17
 
 ### Added

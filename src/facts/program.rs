@@ -48,6 +48,8 @@ pub struct Program {
     pub source_erasures: Vec<SourceErasure>,
     pub detached_tasks: Vec<DetachedTask>,
     pub held_across_await: Vec<HeldAcrossAwait>,
+    /// Production reads of `serde_json::Value` by literal string keys or JSON pointers.
+    pub json_accesses: Vec<JsonAccess>,
     pub stub_fns: Vec<StubFn>,
     /// Production calls passing a `bool` written in the code to a workspace function.
     pub bool_args: Vec<BoolArg>,
@@ -567,6 +569,21 @@ pub struct HeldAcrossAwait {
     pub holder: Option<ItemId>,
     pub guard_type: String,
     pub await_sites: Vec<RawAwaitSite>,
+}
+
+/// A production read of a `serde_json::Value` by literal string keys or a JSON pointer.
+#[derive(Debug, Clone)]
+pub struct JsonAccess {
+    pub file: FileId,
+    pub line: u32,
+    pub column: u32,
+    /// The last line and the column after the code the fact is about.
+    pub end: (u32, u32),
+    pub holder: Option<ItemId>,
+    /// Literal string keys traversed along this lookup chain (length >= 1).
+    pub keys: Vec<String>,
+    /// The expression as written, on one line.
+    pub code: String,
 }
 
 /// A place that names a trait as a bound; fields as in `RawBoundSite`.

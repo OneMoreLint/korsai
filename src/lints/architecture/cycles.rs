@@ -265,7 +265,7 @@ fn diagnostic(
     let inside = ties
         .iter()
         .filter(|((user, used), _)| members.contains(user) && members.contains(used))
-        .filter_map(|(&(user, used), tie)| Some(((name(user)?, name(used)?), tie)))
+        .filter_map(|(&(user, used), tie)| Some((0, (name(user)?, name(used)?), tie)))
         .collect();
     let circle = circle_report(program, "uses", inside);
     let mut evidence = vec![format!("members: {}", listed(&names))];

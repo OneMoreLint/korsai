@@ -34,7 +34,7 @@ brew install PfauLabs/tap/korsai
 Then run it from any Cargo workspace root:
 
 ```bash
-korsai check                  # lint the whole workspace (all 32 rules)
+korsai check                  # lint the whole workspace (all 33 rules)
 korsai check --profile slop   # only the 14 high-precision anti-slop rules
 korsai fix --dry-run          # preview mechanical fixes
 korsai fix                    # apply fixes, verified with cargo check
@@ -116,7 +116,7 @@ Without the plugin, add one line to your `AGENTS.md` or `CLAUDE.md`:
 
 ## What it checks
 
-All **32 rules** run by default (`slop` as errors, `architecture` as warnings). Run `--profile slop` for the **14 high-precision anti-slop rules**:
+All **33 rules** run by default (`slop` as errors, `architecture` as warnings). Run `--profile slop` for the **14 high-precision anti-slop rules**:
 
 | Rule (`slop`) | Autofix | Catches |
 |---|:---:|---|
@@ -135,13 +135,13 @@ All **32 rules** run by default (`slop` as errors, `architecture` as warnings). 
 | [`fake-implementation`](docs/rules/fake-implementation.md) | — | Reachable placeholder bodies returning constant success under a `TODO` / stub comment |
 | [`duplicate-body`](docs/rules/duplicate-body.md) | — | Functions in different crates with identical normalized bodies after renaming locals |
 
-Plus **18 `architecture`** rules (design opinions; see every rule page under [`docs/rules/`](docs/rules/)):
+Plus **19 `architecture`** rules (design opinions; see every rule page under [`docs/rules/`](docs/rules/)):
 
 | Group | Rules |
 |---|---|
 | **Visibility & boundaries** | [`pub-without-workspace-user`](docs/rules/pub-without-workspace-user.md) *(autofix)* · [`shim-reexport`](docs/rules/shim-reexport.md) *(autofix)* · [`field-leak`](docs/rules/field-leak.md) · [`impl-away-from-type`](docs/rules/impl-away-from-type.md) · [`dependency-for-one-item`](docs/rules/dependency-for-one-item.md) |
 | **Hollow & redundant APIs** | [`accessor-beside-pub-field`](docs/rules/accessor-beside-pub-field.md) *(autofix)* · [`synonym-function`](docs/rules/synonym-function.md) *(autofix)* · [`pass-through-layer`](docs/rules/pass-through-layer.md) · [`forwarding-wrapper`](docs/rules/forwarding-wrapper.md) · [`single-instantiation-generic`](docs/rules/single-instantiation-generic.md) · [`bool-literal-argument`](docs/rules/bool-literal-argument.md) |
-| **Error & return safety** | [`panic-reachable-from-pub`](docs/rules/panic-reachable-from-pub.md) · [`log-and-swallow`](docs/rules/log-and-swallow.md) · [`tuple-return-indexed`](docs/rules/tuple-return-indexed.md) |
+| **Error & return safety** | [`panic-reachable-from-pub`](docs/rules/panic-reachable-from-pub.md) · [`log-and-swallow`](docs/rules/log-and-swallow.md) · [`tuple-return-indexed`](docs/rules/tuple-return-indexed.md) · [`untyped-json`](docs/rules/untyped-json.md) |
 | **Cycles & layout** | [`module-cycle`](docs/rules/module-cycle.md) · [`tangle`](docs/rules/tangle.md) · [`wide-directory`](docs/rules/wide-directory.md) · [`long-file`](docs/rules/long-file.md) |
 
 ## Measured on real repositories

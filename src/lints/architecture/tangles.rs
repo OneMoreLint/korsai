@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::facts::{ItemKind, NodeId, Program};
+use crate::facts::{ItemKind, NodeId, Program, Visibility};
 use crate::graph::{Graph, ThingId};
 use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, legit, listed};
 use crate::lints::{Diagnostic, Lint};
@@ -56,10 +56,14 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     }
     let mut diagnostics = Vec::new();
     for (members, written) in graph.tangles.iter().zip(written) {
+        let non_helper_members = members
+            .iter()
+            .filter(|&&member| !is_private_free_fn(program, graph, member))
+            .count();
         if !is_all_generated(program, &written.modules)
             && !is_single_module_recursion(program, graph, &written.modules, members)
             && !is_static_lookup_table(program, graph, members)
-            && (written.modules.len() > 1 || members.len() > HELD_IN_MIND)
+            && (written.modules.len() > 1 || non_helper_members > HELD_IN_MIND)
         {
             diagnostics.push(diagnostic(program, graph, members, &written));
         }
@@ -97,6 +101,32 @@ fn is_single_module_recursion(
         })
 }
 
+fn is_private_free_fn(program: &Program, graph: &Graph, member: ThingId) -> bool {
+    graph
+        .thing(member)
+        .and_then(|thing| program.item(thing.item))
+        .is_some_and(|item| {
+            item.kind == ItemKind::Function && item.visibility == Visibility::Private
+        })
+}
+
+/// Lower rank is preferred when choosing the thinnest edge to report and cut:
+/// cross-module edges first, then same-module non-helper edges, then ties
+/// involving a module-private free helper function.
+fn tie_rank(program: &Program, graph: &Graph, from: ThingId, to: ThingId) -> u8 {
+    let same_module = graph
+        .thing(from)
+        .zip(graph.thing(to))
+        .is_some_and(|(a, b)| a.home == b.home);
+    if !same_module {
+        0
+    } else if is_private_free_fn(program, graph, from) || is_private_free_fn(program, graph, to) {
+        2
+    } else {
+        1
+    }
+}
+
 fn is_static_lookup_table(program: &Program, graph: &Graph, members: &[ThingId]) -> bool {
     let mut types = 0usize;
     for &member in members {
@@ -132,7 +162,7 @@ fn diagnostic(
                 full_name(program, graph, from)?,
                 full_name(program, graph, to)?,
             );
-            Some((names, tie))
+            Some((tie_rank(program, graph, from, to), names, tie))
         })
         .collect();
     let circle = circle_report(program, "knows", ties);
