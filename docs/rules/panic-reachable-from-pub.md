@@ -51,7 +51,7 @@ Reshape invariants into types and iterators first so the compiler enforces themâ
 | a `match` arm is `unreachable!` | a type with only the reachable cases |
 
 - Where external input can fail, return `Option`/`Result` and propagate with `?` (`get`, `checked_*`).
-- For `Mutex::lock` / `RwLock::read`/`write` poisoning, remove the panics from the code that runs under the lock: check the input before you take the lock, return a `Result`, and send or notify after the guard drops. Keep `unwrap` only if a holder of the lock panics on purpose and stopping is safer than a read of the broken data.
+- For `Mutex::lock` / `RwLock::read`/`write` poisoning, make the code that runs under the lock unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops. `expect` on the lock result can stay. Keep `unwrap` only if a holder of the lock panics on purpose and stopping is safer than a read of the broken data.
 - Suppress only for contracts outside the workspace or runtime-parsed constants, not for checks elsewhere in the code.
 
 ### Poisoned locks: the fix follows the code under the guard
@@ -60,7 +60,7 @@ A poisoned lock means that an earlier holder panicked while it held the lock. Fo
 
 | What korsai finds in all sections of the lock | The fix |
 |---|---|
-| A section can panic: a panic site is inside it, or a workspace function that it calls reaches one | Remove the panic from the critical section: check the input before you take the lock, return a `Result`, and send or notify after the guard drops. The fix names the holder and the place. |
+| A section can panic: a panic site is inside it, or a workspace function that it calls reaches one | Make the critical section unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay. The fix names the holder and the place. |
 | No section can panic, and the guarded data is only integers, `bool` and fieldless enums of at most 64 bits in total | The lock is not necessary: pack the fields into one atomic word and change it with `fetch_update`. |
 | No section can panic, and the guarded data is anything else | Move the data into one task or thread that owns it, and send requests to it through a channel. |
 | korsai cannot see all the code under the lock | The fix names the reason and the place, then gives the general advice for a poisoned lock. |

@@ -3173,7 +3173,9 @@ fn poisoned_lock_fix_follows_the_code_under_the_guard() {
         );
     }
     assert!(
-        fix("app::Via::set").contains("in `app::limited`, which it calls); remove the panic"),
+        fix("app::Via::set").contains(
+            "in `app::limited`, which it calls); make the critical section unable to panic"
+        ),
         "{}",
         fix("app::Via::set")
     );

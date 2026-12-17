@@ -209,7 +209,7 @@ fn report(
     })
 }
 
-const LOCK_FIX: &str = "a poisoned lock means that another holder panicked while it held the lock; remove the panics from the code that runs under this lock: check the input before you take the lock, return a `Result`, and send or notify after the guard drops";
+const LOCK_FIX: &str = "a poisoned lock means that another holder panicked while it held the lock; make the code that runs under this lock unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay";
 
 /// How to make an index or a panicking call impossible by the shape of the code, so the
 /// compiler holds the bound.
