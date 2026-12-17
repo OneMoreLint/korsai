@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-17
+
 ### Added
 
 - `time-in-test`: built-in crate model for `madsim` and `madsim-tokio` (`models/madsim.toml`) and a new declarative `time_in_test.paused_test_macros` model field so `#[madsim::test]`, `madsim::runtime::Runtime` / `Builder` tests, and test helpers reachable only from them are recognized as running under a simulated clock (while real `std::thread::sleep` is still reported).
@@ -369,7 +371,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.6...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.7...HEAD
+[0.9.7]: https://github.com/PfauLabs/korsai/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/PfauLabs/korsai/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/PfauLabs/korsai/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/PfauLabs/korsai/compare/v0.9.3...v0.9.4
