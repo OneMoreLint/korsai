@@ -319,6 +319,148 @@ fn tangle_of_seven_in_one_module_passes() {
     );
 }
 
+#[test]
+fn tangle_ignores_same_module_private_free_helpers() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod big;\npub mod cap;\npub fn entry() -> usize {\n    cap::CapHandle::new(1).send() + big::T1 { n: 1 }.step_a(&mut big::T2 { n: 2 })\n}\n",
+    )
+    .unwrap();
+    // Positive (exempt): 4 mutually referencing types + 5 private free helper functions in one
+    // module (9 Graph members total, but only 4 non-helper members <= HELD_IN_MIND).
+    fs::write(
+        src.join("cap.rs"),
+        r"pub struct CapHandle { id: usize }
+pub struct Promised { id: usize }
+pub struct PromiseAnchor { id: usize }
+pub struct DynCancelGuard { id: usize }
+impl CapHandle {
+    pub fn new(id: usize) -> Self { Self { id } }
+    pub fn send(&mut self) -> usize {
+        dispatch_encoded(self) + start_request(self) + finish_remote_send(self)
+            + make_local_promised(self) + decode_local_outcome(self)
+    }
+    fn cancel(&mut self) -> usize { Promised { id: self.id }.resolve() }
+    fn bump(&mut self) -> usize { self.id += 1; self.id }
+}
+impl Promised { fn resolve(&mut self) -> usize { PromiseAnchor { id: self.id }.attach() } }
+impl PromiseAnchor { fn attach(&mut self) -> usize { DynCancelGuard { id: self.id }.arm() } }
+impl DynCancelGuard { fn arm(&mut self) -> usize { CapHandle::new(self.id).cancel() } }
+fn dispatch_encoded(h: &mut CapHandle) -> usize { h.bump() }
+fn start_request(h: &mut CapHandle) -> usize { Promised { id: h.bump() }.resolve() }
+fn finish_remote_send(h: &mut CapHandle) -> usize { PromiseAnchor { id: h.bump() }.attach() }
+fn make_local_promised(h: &mut CapHandle) -> usize { Promised { id: h.bump() }.resolve() }
+fn decode_local_outcome(h: &mut CapHandle) -> usize { DynCancelGuard { id: h.bump() }.arm() }
+",
+    )
+    .unwrap();
+    // Negative (still caught): 8 mutually referencing types in one module (cost-2 ring), plus a
+    // private free helper in a cost-1 2-cycle with T1.
+    let mut big = String::new();
+    let types = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"];
+    for name in types {
+        let _ = writeln!(big, "pub struct {name} {{ pub n: usize }}");
+    }
+    for (idx, &name) in types.iter().enumerate() {
+        let next = types[(idx + 1) % types.len()];
+        let extra = if idx == 0 { " + helper(self)" } else { "" };
+        let _ = writeln!(
+            big,
+            "impl {name} {{\n    pub fn step_a(&mut self, next: &mut {next}) -> usize {{ next.touch_a() + next.touch_b(){extra} }}\n    pub fn touch_a(&mut self) -> usize {{ self.n += 1; self.n }}\n    pub fn touch_b(&mut self) -> usize {{ self.n += 2; self.n }}\n}}"
+        );
+    }
+    big.push_str("fn helper(t: &mut T1) -> usize { t.touch_a() }\n");
+    fs::write(src.join("big.rs"), big).unwrap();
+
+    let found = run(&Configuration {
+        root,
+        only: vec![korsai::Lint::Tangle],
+        ..Configuration::default()
+    })
+    .unwrap();
+
+    assert!(
+        !found.iter().any(|d| d.key.contains("clean::cap::")),
+        "unexpected cap tangle: {found:?}"
+    );
+    assert_eq!(found.len(), 1, "expected only big tangle: {found:?}");
+    let big_diag = &found[0];
+    assert!(
+        !big_diag.fix.contains("helper"),
+        "big fix should prefer type-to-type edge over private helper: {}",
+        big_diag.fix
+    );
+    assert!(
+        big_diag
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("circle: ") && !line.contains("helper")),
+        "big circle should report type ring, not private helper 2-cycle: {:?}",
+        big_diag.evidence
+    );
+}
+
+#[test]
+fn tangle_prefers_cross_module_edge_over_private_helper() {
+    let root = workspace("clean", None);
+    let src = root.join("src");
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod alpha;\npub mod beta;\npub fn entry() -> usize {\n    alpha::Alpha { n: 1 }.talk(&mut beta::Beta { n: 2 })\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("alpha.rs"),
+        r"use crate::beta::Beta;
+pub struct Alpha { pub n: usize }
+impl Alpha {
+    pub fn talk(&mut self, beta: &mut Beta) -> usize {
+        alpha_helper(self) + beta.ping(self) + beta.pong(self)
+    }
+    pub fn a1(&mut self) -> usize { self.n += 1; self.n }
+    pub fn a2(&mut self) -> usize { self.n += 2; self.n }
+}
+fn alpha_helper(a: &mut Alpha) -> usize { a.a1() }
+",
+    )
+    .unwrap();
+    fs::write(
+        src.join("beta.rs"),
+        r"use crate::alpha::Alpha;
+pub struct Beta { pub n: usize }
+impl Beta {
+    pub fn ping(&mut self, alpha: &mut Alpha) -> usize { self.n += 1; alpha.a1() + alpha.a2() }
+    pub fn pong(&mut self, alpha: &mut Alpha) -> usize { self.n += 2; alpha.a1() }
+}
+",
+    )
+    .unwrap();
+
+    let found = run(&Configuration {
+        root,
+        only: vec![korsai::Lint::Tangle],
+        ..Configuration::default()
+    })
+    .unwrap();
+
+    assert_eq!(found.len(), 1, "expected alpha/beta tangle: {found:?}");
+    let cross_diag = &found[0];
+    assert!(
+        !cross_diag.fix.contains("alpha_helper"),
+        "cross-module fix should prefer cross-module edge over private helper: {}",
+        cross_diag.fix
+    );
+    assert!(
+        cross_diag.evidence.iter().any(|line| {
+            line == "circle: clean::alpha::Alpha -> clean::beta::Beta, clean::beta::Beta -> clean::alpha::Alpha"
+        }),
+        "cross-module circle should report Alpha <-> Beta, not Alpha <-> alpha_helper: {:?}",
+        cross_diag.evidence
+    );
+}
+
 fn only_found(fixture: &str, variant: Option<&str>, rule: korsai::Lint) -> Vec<korsai::Diagnostic> {
     run(&Configuration {
         root: workspace(fixture, variant),
@@ -2150,6 +2292,10 @@ fn fake_implementation_reports_reachable_constant_stubs_that_ignore_parameters()
         ]
     );
     assert_eq!(
+        send.legit_if,
+        "returning `Ok(())` is the intended behavior, such as a deliberate no-op; then reword the comment to say so instead of calling it a placeholder, or add `// korsai-ignore[fake-implementation]: <reason>`"
+    );
+    assert_eq!(
         report(&found, "stub_fake::billing::Gateway::charge").message,
         "`stub_fake::billing::Gateway::charge` ignores `amount_cents`, `card_token` and always returns `Ok(String::new())`"
     );
@@ -3018,6 +3164,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::widest_unchecked",
     "panic-reachable-from-pub app::window_past",
     "panic-reachable-from-pub dep::must!",
+    "untyped-json app::json_chain",
 ];
 
 #[test]
@@ -5559,5 +5706,322 @@ fn tab_indented_lines_align_diagnostic_columns_and_underlines() {
     assert_underlined(
         "self.0.lock().expect(\"not poisoned\")",
         "self.0.lock().expect(\"not poisoned\")",
+    );
+}
+
+const SERDE_JSON_STUB_SRC: &str = r"
+pub enum Value {
+    Null,
+    Bool(bool),
+    String(String),
+}
+
+pub trait Index {}
+impl Index for str {}
+impl Index for &str {}
+impl Index for String {}
+impl Index for usize {}
+
+impl Value {
+    pub fn get<I: Index>(&self, _index: I) -> Option<&Value> {
+        Some(self)
+    }
+
+    pub fn get_mut<I: Index>(&mut self, _index: I) -> Option<&mut Value> {
+        Some(self)
+    }
+
+    pub fn pointer(&self, _pointer: &str) -> Option<&Value> {
+        Some(self)
+    }
+
+    pub fn pointer_mut(&mut self, _pointer: &str) -> Option<&mut Value> {
+        Some(self)
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl<I: Index> core::ops::Index<I> for Value {
+    type Output = Value;
+    fn index(&self, _index: I) -> &Value {
+        self
+    }
+}
+
+impl<I: Index> core::ops::IndexMut<I> for Value {
+    fn index_mut(&mut self, _index: I) -> &mut Value {
+        self
+    }
+}
+";
+
+const UNTYPED_JSON_APP_SRC: &str = r#"
+mod gen_code;
+
+use std::collections::HashMap;
+use serde_json::Value;
+
+pub fn bad_chained_index(v: &Value) -> Option<&str> {
+    v["data"]["user"]["name"].as_str()
+}
+
+pub fn bad_index_through_array(v: &Value) -> Option<&str> {
+    v["items"][0]["name"].as_str()
+}
+
+pub fn bad_chained_get_try(v: &Value) -> Option<&str> {
+    v.get("a")?.get("b")?.as_str()
+}
+
+pub fn bad_chained_get_and_then(v: &Value) -> Option<&str> {
+    v.get("data")
+        .and_then(|d| d.get("user"))
+        .and_then(|u| u.get("name"))
+        .and_then(|n| n.as_str())
+}
+
+pub fn bad_chained_match_binding(v: &Value) -> Option<&str> {
+    match v.get("data") {
+        Some(data) => data.get("user").and_then(|u| u.as_str()),
+        None => None,
+    }
+}
+
+pub fn bad_mut_local_read(mut v: Value) -> Option<bool> {
+    let _ = v["data"]["user"].as_str();
+    v["flag"] = Value::Bool(true);
+    Some(true)
+}
+
+pub fn bad_chained_get_mut(v: &mut Value) -> Option<&mut Value> {
+    v.get_mut("a")?.get_mut("b")
+}
+
+pub fn bad_chained_local_let(v: &Value) -> Option<&str> {
+    let Some(data) = v.get("data") else {
+        return None;
+    };
+    data.get("user")?.as_str()
+}
+
+pub fn bad_chained_if_let(v: &Value) -> Option<&str> {
+    if let Some(data) = v.get("data") {
+        return data.get("user").and_then(|u| u.as_str());
+    }
+    None
+}
+
+pub fn bad_pointer_nested(v: &Value) -> Option<&str> {
+    v.pointer("/data/user")?.as_str()
+}
+
+pub fn bad_pointer_through_array(v: &Value) -> Option<&str> {
+    v.pointer("/items/0/name")?.as_str()
+}
+
+pub fn bad_flat_three_index(v: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
+    (v["id"].as_str(), v["name"].as_str(), v["email"].as_str())
+}
+
+pub fn bad_flat_three_get(v: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
+    (
+        v.get("id").and_then(|x| x.as_str()),
+        v.get("name").and_then(|x| x.as_str()),
+        v.get("email").and_then(|x| x.as_str()),
+    )
+}
+
+pub fn ok_single_flat(v: &Value) -> Option<&str> {
+    v["type"].as_str()
+}
+
+pub fn ok_two_flat(v: &Value) -> (Option<&str>, Option<&str>) {
+    (v["type"].as_str(), v["id"].as_str())
+}
+
+pub fn ok_same_key_repeated(v: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
+    (
+        v["type"].as_str(),
+        v["type"].as_str(),
+        v.get("type").and_then(|x| x.as_str()),
+    )
+}
+
+pub fn ok_single_pointer(v: &Value) -> Option<&str> {
+    v.pointer("/type").and_then(|x| x.as_str())
+}
+
+pub fn ok_pointer_numeric_only(v: &Value) -> Option<&str> {
+    v.pointer("/0/1").and_then(|x| x.as_str())
+}
+
+pub fn ok_dynamic_keys<'a>(
+    v: &'a Value,
+    k1: &str,
+    k2: &str,
+    k3: &str,
+) -> (Option<&'a str>, Option<&'a Value>, Option<&'a Value>, Option<&'a Value>) {
+    (
+        v[k1][k2].as_str(),
+        v.get(k1).and_then(|x| x.get(k2)),
+        v.get(k3),
+        v.pointer(k1),
+    )
+}
+
+pub fn ok_writes_index_mut(v: &mut Value) {
+    v["a"] = Value::Null;
+    v["b"] = Value::Null;
+    v["c"] = Value::Null;
+    v["nested"]["key"] = Value::Bool(true);
+}
+
+pub fn ok_non_json_map(m: &HashMap<String, u32>) -> (Option<&u32>, Option<&u32>, Option<&u32>) {
+    (m.get("a"), m.get("b"), m.get("c"))
+}
+
+pub fn ok_suppressed(v: &Value) -> Option<&str> {
+    SUPPRESS_UNTYPED_JSON
+    v["data"]["user"].as_str()
+}
+
+#[cfg(debug_assertions)]
+pub fn ok_debug_only(v: &Value) -> Option<&str> {
+    v["data"]["user"].as_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_code_is_exempt() {
+        let v = Value::Null;
+        let _ = v["data"]["user"]["name"].as_str();
+        let _ = (v["id"].as_str(), v["name"].as_str(), v["email"].as_str());
+    }
+}
+"#;
+
+fn assert_finding_quality(diagnostic: &korsai::Diagnostic) {
+    assert_eq!(diagnostic.lint, korsai::Lint::UntypedJson);
+    assert!(
+        !diagnostic.evidence.is_empty(),
+        "missing evidence for {}",
+        diagnostic.key
+    );
+    if let Some(at) = &diagnostic.location {
+        let here = format!("{}:{}:{}", at.file, at.line, at.column);
+        assert!(
+            !diagnostic
+                .evidence
+                .iter()
+                .any(|line| line.starts_with(&here)),
+            "evidence repeats location: {:?}",
+            diagnostic.evidence
+        );
+    }
+    assert!(diagnostic.fix.contains('`'), "fix: {}", diagnostic.fix);
+    assert!(
+        diagnostic.legit_if.contains("; then "),
+        "legit_if: {}",
+        diagnostic.legit_if
+    );
+}
+
+#[test]
+fn untyped_json_catches_chains_and_multi_key_extraction() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"serde_json\", \"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    for pkg in ["serde_json", "app"] {
+        fs::create_dir_all(root.join(pkg).join("src")).unwrap();
+    }
+    fs::write(
+        root.join("serde_json/Cargo.toml"),
+        "[package]\nname = \"serde_json\"\nversion = \"1.0.140\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("serde_json/src/lib.rs"), SERDE_JSON_STUB_SRC).unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nserde_json = { path = \"../serde_json\" }\n",
+    )
+    .unwrap();
+    let app_src = UNTYPED_JSON_APP_SRC.replace(
+        "SUPPRESS_UNTYPED_JSON",
+        concat!(
+            "// korsai",
+            "-ignore[untyped-json]: dynamic webhook payload"
+        ),
+    );
+    fs::write(root.join("app/src/lib.rs"), app_src).unwrap();
+    fs::write(
+        root.join("app/src/gen_code.rs"),
+        "// @generated\nuse serde_json::Value;\npub fn generated_traversal(v: &Value) -> Option<&str> {\n    v[\"data\"][\"user\"][\"name\"].as_str()\n}\n",
+    )
+    .unwrap();
+
+    let found = reports(root.clone(), "untyped-json");
+    for diagnostic in &found {
+        assert_finding_quality(diagnostic);
+    }
+
+    let by_key: std::collections::BTreeMap<String, korsai::Diagnostic> =
+        found.into_iter().map(|d| (d.key.clone(), d)).collect();
+    let keys: BTreeSet<String> = by_key.keys().cloned().collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "app::bad_chained_get_and_then".to_owned(),
+            "app::bad_chained_get_mut".to_owned(),
+            "app::bad_chained_get_try".to_owned(),
+            "app::bad_chained_if_let".to_owned(),
+            "app::bad_chained_index".to_owned(),
+            "app::bad_chained_local_let".to_owned(),
+            "app::bad_chained_match_binding".to_owned(),
+            "app::bad_flat_three_get".to_owned(),
+            "app::bad_flat_three_index".to_owned(),
+            "app::bad_index_through_array".to_owned(),
+            "app::bad_mut_local_read".to_owned(),
+            "app::bad_pointer_nested".to_owned(),
+            "app::bad_pointer_through_array".to_owned(),
+        ])
+    );
+    assert!(
+        by_key["app::bad_chained_get_and_then"]
+            .message
+            .contains("depth 3"),
+        "expected depth 3 in message: {}",
+        by_key["app::bad_chained_get_and_then"].message
+    );
+    assert!(
+        by_key["app::bad_flat_three_index"]
+            .message
+            .contains("3 literal string keys"),
+        "expected flat key count in message: {}",
+        by_key["app::bad_flat_three_index"].message
+    );
+
+    // Architecture profile only: must not appear under `--profile slop`.
+    let slop_cfg = Configuration {
+        root,
+        profiles: vec![korsai::Profile::Slop],
+        ..Configuration::default()
+    };
+    let slop_report = korsai::check(&slop_cfg).unwrap();
+    assert!(
+        slop_report
+            .diagnostics
+            .iter()
+            .all(|d| d.lint != korsai::Lint::UntypedJson),
+        "untyped-json must not run under --profile slop"
     );
 }

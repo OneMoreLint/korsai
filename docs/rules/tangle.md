@@ -34,7 +34,7 @@ warning[tangle]: 2 things know each other in a circle, across 2 modules
 
 ## Exemptions & limitations
 
-- **Skipped structures:** Split inherent `impl` blocks, single-module mutual recursion (≤ 7 members), and constant tables are skipped.
+- **Skipped structures:** Split inherent `impl` blocks, single-module mutual recursion, constant tables, and module-private free helper functions in a single-module tangle (excluded from the 7-member threshold, and deprioritized behind cross-module and type-level ties when choosing the reported cycle and thinnest edge) are skipped.
 - **Intentional tangles:** Emitted as a warning because large libraries can have deliberate strongly connected groups (for example, `jiff` has a 139-item tangle across 41 modules).
 
 ## When the finding is wrong

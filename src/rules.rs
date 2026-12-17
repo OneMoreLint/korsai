@@ -218,6 +218,9 @@ rules! {
     SingleInstantiationGeneric => "single-instantiation-generic", Architecture, HOLLOW,
         "Type parameters that production code fills with one concrete type only, directly or through other generics; `PhantomData`, marker types, and `()` or `!` for a type's parameter do not count.",
         "replace the parameter with the one type and delete it, or add the second type that needs it";
+    UntypedJson => "untyped-json", Architecture, STATE,
+        "Production code that traverses `serde_json::Value` by nested literal string keys or extracts three or more literal string keys in one function instead of deserializing into typed structs.",
+        "define a `#[derive(Deserialize)]` struct for the expected JSON shape and deserialize with `serde_json::from_value` or `serde_json::from_str`";
 }
 
 impl Lint {
