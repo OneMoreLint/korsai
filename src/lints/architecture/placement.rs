@@ -35,7 +35,12 @@ pub fn impls_away(
         }) else {
             continue;
         };
-        if item_location(program, self_type).is_some_and(|at| generated(&at.file)) {
+        if program
+            .item(self_type)
+            .and_then(|item| item.file)
+            .and_then(|file| program.file(file))
+            .is_some_and(|file| file.generated || generated(&file.path))
+        {
             continue;
         }
         let Some(type_home) = program.item(self_type).map(|item| item.owner) else {

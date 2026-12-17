@@ -1240,7 +1240,7 @@ fn borrowed_result_handled_later<'tcx>(
             receiver = inner;
             continue;
         }
-        if matches!(name, "map" | "and_then" | "map_err") {
+        if matches!(name, "map" | "and_then" | "map_err" | "copied" | "cloned") {
             receiver = inner;
         } else {
             break;
@@ -1273,15 +1273,75 @@ fn borrowed_result_handled_later<'tcx>(
                 }
             }
             Node::Expr(Expr {
-                kind: ExprKind::Closure(_),
+                hir_id: closure_id,
+                kind: ExprKind::Closure(closure),
                 ..
-            })
-            | Node::Item(_)
-            | Node::ImplItem(_)
-            | Node::TraitItem(_) => return false,
+            }) => return borrowed_in_key_extractor(tcx, *closure_id, closure, place.local),
+            Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => return false,
             _ => {}
         }
         child = parent;
+    }
+    false
+}
+
+/// A borrowed `Result` inside a read-only key/comparator closure (`sort_by_key`, `min_by_key`,
+/// ...) whose base is a parameter of that closure does not discard the error: the collection
+/// keeps every `Err` element intact. A fresh fallible call inside the same closure (such as
+/// `fs::metadata(p).unwrap_or_default()`) has no parameter-rooted `.as_ref()` place and is still
+/// reported.
+fn borrowed_in_key_extractor(
+    tcx: TyCtxt<'_>,
+    closure_id: HirId,
+    closure: &rustc_hir::Closure<'_>,
+    local: HirId,
+) -> bool {
+    let params = tcx.hir_body(closure.body).params;
+    let mut from_param = false;
+    for param in params {
+        param.pat.each_binding(|_, id, _, _| {
+            if id == local {
+                from_param = true;
+            }
+        });
+    }
+    if !from_param {
+        return false;
+    }
+    let mut child = closure_id;
+    for (parent, node) in tcx.hir_parent_iter(closure_id).take(4) {
+        match node {
+            Node::Expr(Expr {
+                kind: ExprKind::DropTemps(_) | ExprKind::AddrOf(..),
+                ..
+            }) => {
+                child = parent;
+            }
+            Node::Expr(Expr {
+                kind: ExprKind::MethodCall(seg, _, args, _),
+                ..
+            }) => {
+                return args.iter().any(|arg| arg.hir_id == child)
+                    && matches!(
+                        seg.ident.as_str(),
+                        "sort_by_key"
+                            | "sort_unstable_by_key"
+                            | "sort_by_cached_key"
+                            | "sort_by"
+                            | "sort_unstable_by"
+                            | "min_by_key"
+                            | "max_by_key"
+                            | "min_by"
+                            | "max_by"
+                            | "binary_search_by_key"
+                            | "binary_search_by"
+                            | "partition_point"
+                            | "is_sorted_by_key"
+                            | "is_sorted_by"
+                    );
+            }
+            _ => return false,
+        }
     }
     false
 }

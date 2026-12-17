@@ -6,6 +6,12 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `silent-error`: no longer flags borrowed `Result` key-extractor expressions (`.as_ref()`/`.as_deref()` with `.copied()`/`.cloned()`/`.map(..)` inside `sort_by_key`, `sort_by_cached_key`, `min_by_key`, `max_by_key`, and related read-only comparator methods) when the `Result` comes from a closure parameter whose collection retains the `Err` elements, and now peels `.copied()`/`.cloned()` in the handled-later check. Fresh fallible calls inside those closures are still reported.
+- `impl-away-from-type`: now skips types defined in header-detected generated files (`file.generated`), not only paths listed under `generated = [...]` in config.
+- Generated-file header detection now recognizes Cornucopia-style headers (`generated with ` and `do not modify`). The facts format changed (`WIRE_VERSION` 46).
+
 ## [0.9.4] - 2026-12-16
 
 ### Added
