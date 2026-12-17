@@ -48,6 +48,7 @@
           cargoBuildFlags = [ "--bins" ];
 
           nativeBuildInputs = [ pkgs.makeWrapper ];
+          buildInputs = pkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.zlib pkgs.libiconv ];
 
           # Full integration tests run cargo/rustc checks in CI; keep the package build fast
           # and verify runtime execution via the `checks.smoke` derivation.
