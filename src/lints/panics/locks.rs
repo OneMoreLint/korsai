@@ -418,7 +418,7 @@ impl<'p> Finder<'p> {
         Panicking {
             holder,
             at: format!("{path}:{}", site.line),
-            reason: format!("`{}` {}", site.call, when_it_panics(site.kind)),
+            reason: format!("`{}` {}", site.call, when_it_panics(site)),
             through,
         }
     }

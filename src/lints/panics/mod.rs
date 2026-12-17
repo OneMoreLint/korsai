@@ -161,7 +161,7 @@ fn report(
             column: site.column,
             end: site.end,
             label: site.call.as_str(),
-            here: format!("`{}` {}", site.call, when_it_panics(site.kind)),
+            here: format!("`{}` {}", site.call, when_it_panics(site)),
         })
         .collect();
     let mut summary = summarize_sites(&program.file(file)?.path, sites, "more panic");
@@ -217,6 +217,12 @@ const INDEX_FIX: &str = "make the index unnecessary: iterate or `zip` instead of
 
 /// How to make an `unwrap`, an assertion or an `unreachable!` impossible by a type.
 const TYPE_FIX: &str = "let a type carry what the code knows: `match` or `let else` on the value instead of unwrapping it, an enum whose variants hold only what each state has instead of an `Option` that one state always fills, a type with only the reachable cases instead of an `unreachable!` arm";
+
+/// How to avoid a `RefCell::borrow` / `borrow_mut` panic.
+const REFCELL_FIX: &str = "keep the `RefCell` borrow out of reentrant calls (clone or extract the value and drop the guard first), use `Cell` for `Copy` data, pass the state explicitly, or handle a borrow conflict with `try_borrow` / `try_borrow_mut`";
+
+/// How to avoid a `Duration::from_secs_f32` / `from_secs_f64` panic.
+const DURATION_FIX: &str = "use `Duration::try_from_secs_f32` / `Duration::try_from_secs_f64` and propagate the error, or build the duration from integer units (`from_millis`, `from_secs`)";
 
 /// What the analysis of the locks says about the poisoned-lock sites of a finding.
 struct LockAnalysis {
@@ -282,31 +288,54 @@ fn lock_analysis(program: &Program, locks: &Locks, found: &[&PanicSite]) -> Lock
     }
 }
 
+fn is_refcell_call(site: &PanicSite) -> bool {
+    site.kind == PanicKind::Call && site.call.starts_with("RefCell::borrow")
+}
+
+fn is_duration_call(site: &PanicSite) -> bool {
+    site.kind == PanicKind::Call && site.call.starts_with("Duration::from_secs_f")
+}
+
 fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) -> String {
-    let has = |kinds: &[PanicKind]| found.iter().any(|site| kinds.contains(&site.kind));
+    let has_refcell = found.iter().any(|site| is_refcell_call(site));
+    let has_duration = found.iter().any(|site| is_duration_call(site));
+    let has_index = found.iter().any(|site| {
+        site.kind == PanicKind::Indexing
+            || (site.kind == PanicKind::Call && !is_refcell_call(site) && !is_duration_call(site))
+    });
+    let has_type = found.iter().any(|site| {
+        matches!(
+            site.kind,
+            PanicKind::Unwrap | PanicKind::Assert | PanicKind::Macro
+        )
+    });
+    let has_poisoned = found.iter().any(|site| site.kind == PanicKind::Poisoned);
     let shapes: Vec<&str> = [
-        (has(&[PanicKind::Indexing, PanicKind::Call]), INDEX_FIX),
-        (
-            has(&[PanicKind::Unwrap, PanicKind::Assert, PanicKind::Macro]),
-            TYPE_FIX,
-        ),
+        (has_index, INDEX_FIX),
+        (has_type, TYPE_FIX),
+        (has_refcell, REFCELL_FIX),
+        (has_duration, DURATION_FIX),
     ]
     .into_iter()
-    .filter_map(|(found, text)| found.then_some(text))
+    .filter_map(|(matched, text)| matched.then_some(text))
     .collect();
     let lock_fix = lock_fix.unwrap_or(LOCK_FIX);
     if shapes.is_empty() {
-        return if has(&[PanicKind::Poisoned]) {
+        return if has_poisoned {
             lock_fix.to_owned()
         } else {
             format!("in `{subject}`, {LOCK_FIX}")
         };
     }
-    let general = format!(
-        "in `{subject}`, {}; where real input can fail it, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`)",
-        shapes.join("; ")
-    );
-    if has(&[PanicKind::Poisoned]) {
+    let general = if has_index || has_type {
+        format!(
+            "in `{subject}`, {}; where real input can fail it, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`)",
+            shapes.join("; ")
+        )
+    } else {
+        format!("in `{subject}`, {}", shapes.join("; "))
+    };
+    if has_poisoned {
         format!("{general}; for the locks, {lock_fix}")
     } else {
         general
@@ -409,5 +438,48 @@ mod tests {
             "std::io::Error"
         ));
         assert!(!matches_error_type("Error", "std::io::Error"));
+    }
+
+    #[test]
+    fn non_index_panic_calls_get_targeted_evidence_and_fix() {
+        use super::{fix, when_it_panics};
+        use crate::facts::{FileId, PanicKind, PanicSite};
+
+        let site = |call: &str| PanicSite {
+            file: FileId::new(0),
+            line: 1,
+            column: 1,
+            end: (1, 10),
+            holder: None,
+            kind: PanicKind::Call,
+            call: call.to_owned(),
+            error_type: None,
+            expect_with_reason: false,
+            closure: None,
+            macro_body: None,
+        };
+
+        let borrow = site("RefCell::borrow");
+        assert!(when_it_panics(&borrow).contains("mutably borrowed"));
+        let borrow_fix = fix("app::f", "app::pub_fn", &[&borrow], None);
+        assert!(borrow_fix.contains("try_borrow"), "{borrow_fix}");
+        assert!(!borrow_fix.contains("index"), "{borrow_fix}");
+
+        let borrow_mut = site("RefCell::borrow_mut");
+        assert!(when_it_panics(&borrow_mut).contains("already borrowed"));
+
+        let dur = site("Duration::from_secs_f64");
+        assert!(when_it_panics(&dur).contains("NaN"));
+        let dur_fix = fix("app::f", "app::pub_fn", &[&dur], None);
+        assert!(dur_fix.contains("try_from_secs_f64"), "{dur_fix}");
+        assert!(!dur_fix.contains("index"), "{dur_fix}");
+
+        let split = site("slice::split_at");
+        assert_eq!(when_it_panics(&split), "panics on some arguments");
+        let split_fix = fix("app::f", "app::pub_fn", &[&split], None);
+        assert!(
+            split_fix.contains("make the index unnecessary"),
+            "{split_fix}"
+        );
     }
 }
