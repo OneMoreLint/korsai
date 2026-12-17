@@ -106,6 +106,8 @@ pub struct TimeInTestModel {
     pub timeouts: BTreeSet<String>,
     /// Attribute macros marking a function as a test (`tokio::test`, `rstest`, ...).
     pub test_macros: BTreeSet<String>,
+    /// Test attribute macros that always run under a paused/simulated clock (`madsim::test`, ...).
+    pub paused_test_macros: BTreeSet<String>,
 }
 
 /// Model rules for `panic-reachable-from-pub`.
@@ -228,6 +230,7 @@ impl_rule_section!(TimeInTestModel {
     fake,
     timeouts,
     test_macros,
+    paused_test_macros,
 });
 impl_rule_section!(PanicsModel {
     infallible,

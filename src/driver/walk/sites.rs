@@ -79,8 +79,8 @@ impl<'tcx> Sites<'tcx> {
         Some(Site {
             file: rel,
             line: one_based(loc.line),
-            column: one_based(loc.col_display + 1),
-            end: (one_based(end.line), one_based(end.col_display + 1)),
+            column: one_based(loc.col.0 + 1),
+            end: (one_based(end.line), one_based(end.col.0 + 1)),
         })
     }
 
@@ -93,8 +93,8 @@ impl<'tcx> Sites<'tcx> {
         Some(Site {
             file: self.paths.rel_path(&loc.file)?,
             line: one_based(loc.line),
-            column: one_based(loc.col_display + 1),
-            end: (one_based(end.line), one_based(end.col_display + 1)),
+            column: one_based(loc.col.0 + 1),
+            end: (one_based(end.line), one_based(end.col.0 + 1)),
         })
     }
 

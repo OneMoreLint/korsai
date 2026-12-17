@@ -988,8 +988,16 @@ fn merge_panics(
 ) {
     let mut seen_sites: HashSet<(FileId, u32, u32, Option<ItemId>)> = HashSet::new();
     let mut dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
+    let mut test_dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
     for krate in crates {
         if !krate.is_production_unit() {
+            for raw in &krate.dispatches {
+                if let (Some(&holder), Some(&callee)) =
+                    (key_to_id.get(&raw.holder), key_to_id.get(&raw.callee))
+                {
+                    test_dispatches.insert((holder, callee));
+                }
+            }
             continue;
         }
         let package = program
@@ -1029,6 +1037,7 @@ fn merge_panics(
                     holder,
                     kind: raw.kind,
                     call: raw.call.clone(),
+                    error_type: raw.error_type.clone(),
                     macro_body,
                 });
             }
@@ -1042,6 +1051,7 @@ fn merge_panics(
         }
     }
     program.dispatches = dispatches.into_iter().collect();
+    program.test_dispatches = test_dispatches.into_iter().collect();
 }
 
 fn merge_errors_and_blocking(

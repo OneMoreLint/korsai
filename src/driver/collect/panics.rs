@@ -19,7 +19,14 @@ pub struct Panics {
 }
 
 impl Panics {
-    fn site(&mut self, cx: &mut Cx<'_, '_>, span: Span, kind: WirePanicKind, call: String) {
+    fn site(
+        &mut self,
+        cx: &mut Cx<'_, '_>,
+        span: Span,
+        kind: WirePanicKind,
+        call: String,
+        error_type: Option<String>,
+    ) {
         let Some(site) = cx.position(span) else {
             return;
         };
@@ -45,6 +52,7 @@ impl Panics {
             holder: cx.scope.holder(),
             kind,
             call,
+            error_type,
             written_in,
             cfg_features: cx.scope.cfg_features.clone(),
         });
@@ -104,6 +112,21 @@ fn may_resolve_in_workspace<'tcx>(
     })
 }
 
+/// Resolves a trait method call to a concrete workspace impl method when monomorphizable.
+pub fn resolve_workspace_dispatch<'tcx>(cx: &Cx<'_, 'tcx>, call: &Call<'tcx>) -> Option<DefId> {
+    let args_at = match call.expr.kind {
+        ExprKind::Call(callee, _) => callee.hir_id,
+        _ => call.expr.hir_id,
+    };
+    let typeck = cx.scope.typeck_of(args_at)?;
+    let args = typeck.node_args_opt(args_at)?;
+    if !may_resolve_in_workspace(cx, call.def_id, args) {
+        return None;
+    }
+    let callee = panics::resolved_impl(cx.tcx, call.def_id, args)?;
+    cx.keys.is_workspace_def(callee).then_some(callee)
+}
+
 fn skipped(cx: &Cx<'_, '_>, span: Span) -> bool {
     cx.scope.test
         || cx.scope.debug_only
@@ -115,7 +138,7 @@ impl<'tcx> Collector<'tcx> for Panics {
         if skipped(cx, call.expr.span) {
             return;
         }
-        if let Some((kind, label)) = panics::panicking_call(
+        if let Some(hit) = panics::panicking_call(
             cx.tcx,
             cx.scope.typeck_of(call.expr.hir_id),
             call.def_id,
@@ -123,20 +146,17 @@ impl<'tcx> Collector<'tcx> for Panics {
             cx.models,
         ) {
             if !panics::in_const_context(cx.tcx, call.expr.hir_id) {
-                self.site(cx, call.span.to(call.expr.span), kind, label);
+                self.site(
+                    cx,
+                    call.span.to(call.expr.span),
+                    hit.kind,
+                    hit.call,
+                    hit.error_type,
+                );
             }
             return;
         }
-        let args_at = match call.expr.kind {
-            ExprKind::Call(callee, _) => callee.hir_id,
-            _ => call.expr.hir_id,
-        };
-        if let Some(typeck) = cx.scope.typeck_of(args_at)
-            && let Some(args) = typeck.node_args_opt(args_at)
-            && may_resolve_in_workspace(cx, call.def_id, args)
-            && let Some(callee) = panics::resolved_impl(cx.tcx, call.def_id, args)
-            && cx.keys.is_workspace_def(callee)
-        {
+        if let Some(callee) = resolve_workspace_dispatch(cx, call) {
             self.dispatch(cx, callee);
         }
     }
@@ -189,6 +209,7 @@ impl<'tcx> Collector<'tcx> for Panics {
             expr.span,
             WirePanicKind::Indexing,
             "indexing".to_owned(),
+            None,
         );
     }
 

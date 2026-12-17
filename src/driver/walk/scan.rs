@@ -131,7 +131,17 @@ impl CrateScan {
             let local_did = item.owner_id.def_id;
             if let ItemKind::Fn { ident, .. } = item.kind {
                 fns.insert((tcx.parent(local_did.to_def_id()), ident.name), local_did);
-                if has_model_test_macro(tcx, item.hir_id(), item.span, models) {
+                if has_attr_macro(
+                    tcx,
+                    item.hir_id(),
+                    &[item.span],
+                    &models.time_in_test.test_macros,
+                ) || has_attr_macro(
+                    tcx,
+                    item.hir_id(),
+                    &[item.span],
+                    &models.time_in_test.paused_test_macros,
+                ) {
                     scan.test_fns.insert(local_did);
                 }
             }
@@ -272,24 +282,45 @@ fn cli_parser_type(tcx: TyCtxt<'_>, impl_did: LocalDefId, models: &ActiveModels)
     }
 }
 
-/// Whether `hir_id` carries (or was expanded from) an attribute macro listed in
-/// `models.time_in_test.test_macros`.
-fn has_model_test_macro(
+/// Whether `local_did` carries (or was expanded from) an attribute macro listed in
+/// `models.time_in_test.paused_test_macros` (for example `#[madsim::test]`).
+pub fn has_paused_test_macro(
     tcx: TyCtxt<'_>,
-    hir_id: hir::HirId,
-    mut span: rustc_span::Span,
+    local_did: LocalDefId,
+    body_span: rustc_span::Span,
     models: &ActiveModels,
 ) -> bool {
-    if models.time_in_test.test_macros.is_empty() {
+    let hir_id = tcx.local_def_id_to_hir_id(local_did);
+    has_attr_macro(
+        tcx,
+        hir_id,
+        &[tcx.def_span(local_did), body_span],
+        &models.time_in_test.paused_test_macros,
+    )
+}
+
+/// Whether `hir_id` carries (or any span in `spans` was expanded from) an attribute macro listed
+/// in `macros`.
+fn has_attr_macro(
+    tcx: TyCtxt<'_>,
+    hir_id: hir::HirId,
+    spans: &[rustc_span::Span],
+    macros: &BTreeSet<String>,
+) -> bool {
+    if macros.is_empty() {
         return false;
     }
     let matches_macro = |krate: Option<&str>, name: &str| {
-        models.time_in_test.test_macros.iter().any(|pat| {
+        let short_name = name.rsplit("::").next().unwrap_or(name);
+        macros.iter().any(|pat| {
+            if pat == name {
+                return true;
+            }
             if let Some((pat_krate, pat_name)) = pat.rsplit_once("::") {
                 let first = pat_krate.split("::").next().unwrap_or(pat_krate);
-                pat_name == name && krate.is_some_and(|k| k == first)
+                pat_name == short_name && krate.is_some_and(|k| k == first)
             } else {
-                pat == name
+                pat == short_name
             }
         })
     };
@@ -297,30 +328,30 @@ fn has_model_test_macro(
         Attribute::Tool { item, .. } => {
             let segs: Vec<&str> = item.path.segments.iter().map(Symbol::as_str).collect();
             let path = segs.join("::");
-            models.time_in_test.test_macros.contains(&path)
-                || segs
-                    .last()
-                    .is_some_and(|last| models.time_in_test.test_macros.contains(*last))
+            macros.contains(&path) || segs.last().is_some_and(|last| macros.contains(*last))
         }
         _ => false,
     }) {
         return true;
     }
-    for _ in 0..8 {
-        if !span.from_expansion() {
-            break;
-        }
-        let expn = span.ctxt().outer_expn_data();
-        if let ExpnKind::Macro(MacroKind::Attr, name) = expn.kind {
-            let krate = expn.macro_def_id.map(|did| tcx.crate_name(did.krate));
-            if matches_macro(
-                krate.as_ref().map(rustc_span::Symbol::as_str),
-                name.as_str(),
-            ) {
-                return true;
+    for &start in spans {
+        let mut span = start;
+        for _ in 0..8 {
+            if !span.from_expansion() {
+                break;
             }
+            let expn = span.ctxt().outer_expn_data();
+            if let ExpnKind::Macro(MacroKind::Attr, name) = expn.kind {
+                let krate = expn.macro_def_id.map(|did| tcx.crate_name(did.krate));
+                if matches_macro(
+                    krate.as_ref().map(rustc_span::Symbol::as_str),
+                    name.as_str(),
+                ) {
+                    return true;
+                }
+            }
+            span = expn.call_site;
         }
-        span = expn.call_site;
     }
     false
 }

@@ -6,8 +6,14 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `time-in-test`: built-in crate model for `madsim` and `madsim-tokio` (`models/madsim.toml`) and a new declarative `time_in_test.paused_test_macros` model field so `#[madsim::test]`, `madsim::runtime::Runtime` / `Builder` tests, and test helpers reachable only from them are recognized as running under a simulated clock (while real `std::thread::sleep` is still reported).
+- `panic-reachable-from-pub`: per-rule ignore options under `[rules.panic-reachable-from-pub]`: `ignore_kinds` (`"poisoned"`, `"unwrap"`, `"indexing"`, `"macro"`, `"assert"`, `"call"`) and `ignore_error_types` (e.g. `["std::sync::PoisonError"]`, supporting re-exports, `std`/`core`/`alloc` aliases, and `::*` wildcards). The facts format changed (`WIRE_VERSION` 47).
+
 ### Fixed
 
+- Diagnostic locations and `^^^^` underlines on tab-indented lines: the driver now consistently records 1-based character columns (`col.0 + 1`) instead of rustc's pre-expanded `col_display + 1`, eliminating double tab expansion and shifted carets in text output, and snippet rendering expands tabs using 4-column tab stops.
 - `wide-directory`: no longer counts header-detected generated files (`file.generated`) as directory members, so directories holding only generated code are not reported and mixed directories are measured by their handwritten files.
 
 ## [0.9.6] - 2026-12-17

@@ -5042,3 +5042,307 @@ fn held_across_await_catches_guards_and_respects_drops_and_models() {
         ])
     );
 }
+
+const MADSIM_STUB_SRC: &str = r"
+pub use madsim_macros::test;
+
+pub mod runtime {
+    pub struct Runtime;
+    impl Runtime {
+        pub fn new() -> Self { Self }
+        pub fn block_on<F: FnOnce()>(&self, f: F) { f(); }
+    }
+
+    pub struct Builder;
+    impl Builder {
+        pub fn from_env() -> Self { Self }
+        pub fn run<F: FnOnce()>(&self, f: F) { f(); }
+    }
+}
+";
+
+const MADSIM_APP_SRC: &str = r"
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    trait Pinger {
+        fn ping(&self);
+    }
+
+    struct SimPinger;
+    impl Pinger for SimPinger {
+        fn ping(&self) {
+            tokio::time::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn connect_throttled() {
+        tokio::time::sleep(Duration::from_millis(25));
+    }
+
+    #[madsim::test]
+    fn madsim_attr_pauses_direct_and_helpers() {
+        tokio::time::sleep(Duration::from_millis(50));
+        connect_throttled();
+        SimPinger.ping();
+    }
+
+    #[test]
+    fn madsim_runtime_pauses_tokio_sleep() {
+        let rt = madsim::runtime::Runtime::new();
+        rt.block_on(|| {
+            tokio::time::sleep(Duration::from_millis(50));
+        });
+    }
+
+    #[test]
+    fn madsim_builder_pauses_tokio_sleep() {
+        madsim::runtime::Builder::from_env().run(|| {
+            tokio::time::sleep(Duration::from_millis(50));
+        });
+    }
+
+    #[madsim::test]
+    fn madsim_still_flags_os_thread_sleep() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    #[test]
+    fn unpaused_tokio_sleep_still_flagged() {
+        tokio::time::sleep(Duration::from_millis(50));
+    }
+}
+";
+
+#[test]
+fn madsim_time_in_test_pauses_tests_and_helpers() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"tokio\", \"madsim-macros\", \"madsim\", \"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    for pkg in ["tokio", "madsim-macros", "madsim", "app"] {
+        fs::create_dir_all(root.join(pkg).join("src")).unwrap();
+    }
+    fs::write(
+        root.join("tokio/Cargo.toml"),
+        "[package]\nname = \"tokio\"\nversion = \"1.40.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tokio/src/lib.rs"),
+        "pub mod time { use std::time::Duration; pub fn sleep(_d: Duration) {} }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("madsim-macros/Cargo.toml"),
+        "[package]\nname = \"madsim-macros\"\nversion = \"0.2.30\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("madsim-macros/src/lib.rs"),
+        r##"
+use proc_macro::TokenStream;
+
+#[proc_macro_attribute]
+pub fn test(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mut out = "#[test]\n".to_owned();
+    out.push_str(&item.to_string());
+    out.parse().unwrap()
+}
+"##,
+    )
+    .unwrap();
+    fs::write(
+        root.join("madsim/Cargo.toml"),
+        "[package]\nname = \"madsim\"\nversion = \"0.2.30\"\nedition = \"2024\"\n\n[dependencies]\nmadsim-macros = { path = \"../madsim-macros\" }\n",
+    )
+    .unwrap();
+    fs::write(root.join("madsim/src/lib.rs"), MADSIM_STUB_SRC).unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ntokio = { path = \"../tokio\" }\nmadsim = { path = \"../madsim\" }\n",
+    )
+    .unwrap();
+    fs::write(root.join("app/src/lib.rs"), MADSIM_APP_SRC).unwrap();
+
+    let found: BTreeSet<String> = reports(root, "time-in-test")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "app::tests::madsim_still_flags_os_thread_sleep".to_owned(),
+            "app::tests::unpaused_tokio_sleep_still_flagged".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn panic_reachable_from_pub_ignore_options() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/src/lib.rs"),
+        r#"
+use std::sync::Mutex;
+
+pub fn lock_expect(m: &Mutex<u32>) -> u32 {
+    *m.lock().expect("not poisoned")
+}
+
+pub fn parse_unwrap(s: &str) -> u32 {
+    s.parse::<u32>().unwrap()
+}
+
+pub fn option_unwrap(x: Option<u32>) -> u32 {
+    x.unwrap()
+}
+
+pub fn slice_index(s: &[u32], i: usize) -> u32 {
+    s[i]
+}
+"#,
+    )
+    .unwrap();
+
+    // Default: all four panic sites are reported.
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    let default_found: BTreeSet<String> = reports(root.clone(), "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        default_found,
+        BTreeSet::from([
+            "app::lock_expect".to_owned(),
+            "app::option_unwrap".to_owned(),
+            "app::parse_unwrap".to_owned(),
+            "app::slice_index".to_owned(),
+        ])
+    );
+
+    // ignore_kinds = ["poisoned"] skips only the lock poison unwrap.
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nignore_kinds = [\"poisoned\"]\n",
+    )
+    .unwrap();
+    let no_poison: BTreeSet<String> = reports(root.clone(), "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        no_poison,
+        BTreeSet::from([
+            "app::option_unwrap".to_owned(),
+            "app::parse_unwrap".to_owned(),
+            "app::slice_index".to_owned(),
+        ])
+    );
+
+    // ignore_error_types matches re-exported std::sync::PoisonError and std::num::ParseIntError.
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nignore_error_types = [\"std::sync::PoisonError\", \"std::num::ParseIntError\"]\n",
+    )
+    .unwrap();
+    let no_errors: BTreeSet<String> = reports(root, "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(
+        no_errors,
+        BTreeSet::from([
+            "app::option_unwrap".to_owned(),
+            "app::slice_index".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn tab_indented_lines_align_diagnostic_columns_and_underlines() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/src/lib.rs"),
+        "use std::sync::Mutex;\n\npub struct Rpc(Mutex<bool>);\n\nimpl Rpc {\n\tfn notify_reachability(&self, reachable: bool) {\n\t\t*self.0.lock().expect(\"not poisoned\") = reachable;\n\t}\n\n\tpub fn run(&self) {\n\t\tself.notify_reachability(true);\n\t\tself.notify_reachability(false);\n\t}\n}\n",
+    )
+    .unwrap();
+
+    let cfg = Configuration {
+        root,
+        only: vec![
+            korsai::Lint::BoolLiteralArgument,
+            korsai::Lint::PanicReachableFromPub,
+        ],
+        color: korsai::Color::Never,
+        ..Configuration::default()
+    };
+    let report = korsai::check(&cfg).unwrap();
+    let bool_diag = report
+        .diagnostics
+        .iter()
+        .find(|d| d.lint == korsai::Lint::BoolLiteralArgument)
+        .expect("expected bool-literal-argument finding");
+    let bool_loc = bool_diag.location.as_ref().unwrap();
+    // Line 6 is `\tfn notify_reachability(...)`: 1-based character column of `notify_reachability` is 5.
+    assert_eq!(bool_loc.line, 6);
+    assert_eq!(bool_loc.column, 5);
+
+    let rendered = korsai::render(&cfg, &report);
+    let lines: Vec<&str> = rendered.lines().collect();
+
+    let assert_underlined = |code_substr: &str, expected_span: &str| {
+        let pos = lines
+            .iter()
+            .position(|line| line.contains(code_substr))
+            .unwrap_or_else(|| panic!("missing `{code_substr}` in:\n{rendered}"));
+        let code_line = lines[pos];
+        let caret_line = lines[pos + 1];
+        let code_body = code_line.split_once(" | ").unwrap().1;
+        let caret_body = caret_line.split_once(" | ").unwrap().1;
+        let first_caret = caret_body.find('^').unwrap();
+        let caret_count = caret_body.chars().filter(|&c| c == '^').count();
+        let highlighted: String = code_body
+            .chars()
+            .skip(first_caret)
+            .take(caret_count)
+            .collect();
+        assert_eq!(
+            highlighted, expected_span,
+            "misaligned underline:\n{code_line}\n{caret_line}"
+        );
+    };
+
+    assert_underlined("fn notify_reachability", "notify_reachability");
+    assert_underlined(
+        "self.0.lock().expect(\"not poisoned\")",
+        "self.0.lock().expect(\"not poisoned\")",
+    );
+}

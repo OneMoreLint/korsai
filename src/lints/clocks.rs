@@ -6,6 +6,12 @@ use crate::facts::{ClockContextKind, ClockUse, FileId, Item, ItemId, ItemKind, P
 
 const PROPAGATION_DEPTH: usize = 8;
 
+fn is_pausable_clock(call: &str) -> bool {
+    call.starts_with("tokio::time::")
+        || call.starts_with("madsim::time::")
+        || call.starts_with("madsim_tokio::time::")
+}
+
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     if program.clock_uses.is_empty() {
         return Vec::new();
@@ -19,8 +25,8 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         {
             continue;
         }
-        // Pausing fakes Tokio's clock only: `std::thread::sleep` still waits.
-        if clock.call.starts_with("tokio::time::")
+        // Pausing / simulation fakes Tokio's or MadSim's clock only: `std::thread::sleep` still waits.
+        if is_pausable_clock(&clock.call)
             && clock
                 .holder
                 .is_some_and(|holder| is_inside_any(program, holder, &context.paused))
@@ -151,7 +157,7 @@ fn build_incoming_calls(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
             add(caller, reference.item);
         }
     }
-    for &(caller, callee) in &program.dispatches {
+    for &(caller, callee) in program.dispatches.iter().chain(&program.test_dispatches) {
         add(caller, callee);
     }
     for list in incoming.values_mut() {

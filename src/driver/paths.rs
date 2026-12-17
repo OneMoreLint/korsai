@@ -53,6 +53,19 @@ pub fn owner_name(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Symbol> {
     }
 }
 
+/// Canonical `krate::mod1::mod2::Name` path of a type definition, always starting with its
+/// defining crate name (never `crate::`).
+pub fn canonical_type_path(tcx: TyCtxt<'_>, def_id: DefId) -> String {
+    let mut path = tcx.crate_name(def_id.krate).as_str().to_owned();
+    for module in item_modules(tcx, def_id) {
+        path.push_str("::");
+        path.push_str(module.as_str());
+    }
+    path.push_str("::");
+    path.push_str(tcx.item_name(def_id).as_str());
+    path
+}
+
 fn item_modules(tcx: TyCtxt<'_>, def_id: DefId) -> Vec<Symbol> {
     let mut modules = Vec::new();
     let mut cursor = tcx.opt_parent(def_id);

@@ -128,7 +128,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 46;
+pub const WIRE_VERSION: u32 = 47;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/PfauLabs/korsai/issues/new";
@@ -469,6 +469,9 @@ pub struct RawPanicSite {
     pub kind: WirePanicKind,
     /// What panics, as written: `Option::unwrap`, `panic!`, `assert_eq!`, `[]`.
     pub call: String,
+    /// Canonical `crate::...::Type` of the `Err` type for `Result::unwrap`/`Result::expect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_type: Option<String>,
     /// The workspace `macro_rules!` whose body writes the panic, where the site is a call of
     /// it.
     #[serde(default)]
@@ -1985,7 +1988,7 @@ mod tests {
         assert_eq!(bytes1, bytes2, "wire serialization must be deterministic");
 
         let json = std::str::from_utf8(&bytes1).unwrap();
-        assert!(json.contains("\"wire_version\":46"));
+        assert!(json.contains("\"wire_version\":47"));
         assert!(
             !json.contains("\"forwarders\""),
             "empty vecs must be omitted"

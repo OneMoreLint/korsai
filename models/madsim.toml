@@ -1,0 +1,48 @@
+[[crates]]
+name = "madsim"
+version = ">=0.2, <1.0"
+
+[crates.time_in_test]
+fake = [
+    "madsim::runtime::Builder::build",
+    "madsim::runtime::Builder::from_env",
+    "madsim::runtime::Builder::new",
+    "madsim::runtime::Builder::run",
+    "madsim::runtime::Handle::create_node",
+    "madsim::runtime::Handle::current",
+    "madsim::runtime::Runtime::block_on",
+    "madsim::runtime::Runtime::new",
+    "madsim::runtime::Runtime::with_seed_and_config",
+    "madsim::runtime::Runtime::with_seed_from_u64",
+    "madsim::time::advance",
+]
+paused_test_macros = [
+    "madsim::test",
+    "madsim_macros::test",
+]
+
+[[crates]]
+name = "madsim-tokio"
+version = ">=0.2, <1.0"
+
+[crates.time_in_test]
+fake = [
+    "madsim::runtime::Builder::build",
+    "madsim::runtime::Builder::from_env",
+    "madsim::runtime::Builder::new",
+    "madsim::runtime::Builder::run",
+    "madsim::runtime::Handle::create_node",
+    "madsim::runtime::Handle::current",
+    "madsim::runtime::Runtime::block_on",
+    "madsim::runtime::Runtime::new",
+    "madsim::runtime::Runtime::with_seed_and_config",
+    "madsim::runtime::Runtime::with_seed_from_u64",
+    "madsim::time::advance",
+    "madsim_tokio::runtime::Runtime::block_on",
+    "madsim_tokio::runtime::Runtime::new",
+]
+paused_test_macros = [
+    "madsim::test",
+    "madsim_macros::test",
+    "madsim_tokio::test",
+]
