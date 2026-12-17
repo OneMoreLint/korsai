@@ -77,12 +77,18 @@ Reshape invariants into types and iterators first so the compiler enforces them�
 
 Under `[workspace.metadata.korsai.rules.panic-reachable-from-pub]` (or `korsai.toml`):
 
-- `ignore_kinds` — skip specific panic categories (`"poisoned"`, `"unwrap"`, `"indexing"`, `"macro"`, `"assert"`, `"call"`).
+- `allow` — opt out of specific panic constructs by project policy:
+  - `"expect"` — `.expect("...")` / `.expect_err("...")` with a non-empty reason (`.unwrap()` and empty `.expect("")` are still reported);
+  - `"poisoned"` — `Mutex::lock` / `RwLock::read` / `RwLock::write` poisoning unwraps;
+  - `"assert"` — `assert!`, `assert_eq!`, `assert_ne!`;
+  - `"unreachable"` — `unreachable!` (`todo!`, `unimplemented!`, and `panic!` remain reported);
+  - `"panic"` — explicit `panic!` (`todo!` and `unimplemented!` remain reported);
+  - `"indexing"` — slice/map indexing (`a[i]`).
 - `ignore_error_types` — skip `Result::unwrap` / `Result::expect` sites whose `Err` type matches one of the given paths (supports re-exports, `std`/`core`/`alloc` aliases, and `::*` wildcards).
 
 ```toml
 [workspace.metadata.korsai.rules.panic-reachable-from-pub]
-ignore_kinds = ["poisoned"]
+allow = ["expect", "assert"]
 ignore_error_types = ["std::sync::PoisonError"]
 ```
 

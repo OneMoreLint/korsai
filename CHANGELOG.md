@@ -9,7 +9,7 @@ All notable changes to `korsai` are documented here. The format follows
 ### Added
 
 - `time-in-test`: built-in crate model for `madsim` and `madsim-tokio` (`models/madsim.toml`) and a new declarative `time_in_test.paused_test_macros` model field so `#[madsim::test]`, `madsim::runtime::Runtime` / `Builder` tests, and test helpers reachable only from them are recognized as running under a simulated clock (while real `std::thread::sleep` is still reported).
-- `panic-reachable-from-pub`: per-rule ignore options under `[rules.panic-reachable-from-pub]`: `ignore_kinds` (`"poisoned"`, `"unwrap"`, `"indexing"`, `"macro"`, `"assert"`, `"call"`) and `ignore_error_types` (e.g. `["std::sync::PoisonError"]`, supporting re-exports, `std`/`core`/`alloc` aliases, and `::*` wildcards). The facts format changed (`WIRE_VERSION` 47).
+- `panic-reachable-from-pub`: per-rule options under `[rules.panic-reachable-from-pub]`: `allow` (`"expect"` for non-empty `.expect("...")`/`.expect_err("...")`, `"poisoned"`, `"assert"`, `"unreachable"`, `"panic"`, `"indexing"`; `unwrap`, `todo!`, and `unimplemented!` stay reported) and `ignore_error_types` (e.g. `["std::sync::PoisonError"]`, supporting re-exports, `std`/`core`/`alloc` aliases, and `::*` wildcards). The facts format changed (`WIRE_VERSION` 48).
 
 ### Changed
 

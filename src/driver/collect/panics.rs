@@ -19,14 +19,7 @@ pub struct Panics {
 }
 
 impl Panics {
-    fn site(
-        &mut self,
-        cx: &mut Cx<'_, '_>,
-        span: Span,
-        kind: WirePanicKind,
-        call: String,
-        error_type: Option<String>,
-    ) {
+    fn site(&mut self, cx: &mut Cx<'_, '_>, span: Span, hit: panics::PanickingCall) {
         let Some(site) = cx.position(span) else {
             return;
         };
@@ -50,9 +43,10 @@ impl Panics {
             end: site.end,
             module: cx.scope.module(),
             holder: cx.scope.holder(),
-            kind,
-            call,
-            error_type,
+            kind: hit.kind,
+            call: hit.call,
+            error_type: hit.error_type,
+            expect_with_reason: hit.expect_with_reason,
             written_in,
             cfg_features: cx.scope.cfg_features.clone(),
         });
@@ -146,13 +140,7 @@ impl<'tcx> Collector<'tcx> for Panics {
             cx.models,
         ) {
             if !panics::in_const_context(cx.tcx, call.expr.hir_id) {
-                self.site(
-                    cx,
-                    call.span.to(call.expr.span),
-                    hit.kind,
-                    hit.call,
-                    hit.error_type,
-                );
+                self.site(cx, call.span.to(call.expr.span), hit);
             }
             return;
         }
@@ -207,9 +195,12 @@ impl<'tcx> Collector<'tcx> for Panics {
         self.site(
             cx,
             expr.span,
-            WirePanicKind::Indexing,
-            "indexing".to_owned(),
-            None,
+            panics::PanickingCall {
+                kind: WirePanicKind::Indexing,
+                call: "indexing".to_owned(),
+                error_type: None,
+                expect_with_reason: false,
+            },
         );
     }
 

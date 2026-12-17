@@ -266,6 +266,8 @@ pub struct PanicSite {
     pub call: String,
     /// Canonical `krate::...::ErrType` for `Result::unwrap`/`Result::expect`.
     pub error_type: Option<String>,
+    /// Whether the site is `.expect(...)` / `.expect_err(...)` with a non-empty reason.
+    pub expect_with_reason: bool,
     /// The workspace `macro_rules!` whose body the place is in, such as `dep::must!`.
     pub macro_body: Option<String>,
 }

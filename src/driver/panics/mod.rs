@@ -242,6 +242,7 @@ pub struct PanickingCall {
     pub kind: WirePanicKind,
     pub call: String,
     pub error_type: Option<String>,
+    pub expect_with_reason: bool,
 }
 
 /// A call that panics on some input: a known panicking API, or the panic a macro such as
@@ -349,6 +350,7 @@ pub fn panicking_call<'tcx>(
         kind,
         call: label(path, span),
         error_type,
+        expect_with_reason: is_expect_with_reason(path, first),
     })
 }
 
@@ -369,6 +371,32 @@ fn panic_macro_call(span: Span) -> PanickingCall {
         kind,
         call: label,
         error_type: None,
+        expect_with_reason: false,
+    }
+}
+
+/// Whether `path` is `Option::expect`, `Result::expect`, or `Result::expect_err` called with a
+/// non-empty reason (rejects empty/whitespace-only string literals such as `.expect("")`).
+fn is_expect_with_reason(path: &str, mut msg: Option<&Expr<'_>>) -> bool {
+    if !matches!(
+        path,
+        "core::option::Option::expect"
+            | "core::result::Result::expect"
+            | "core::result::Result::expect_err"
+    ) {
+        return false;
+    }
+    let Some(mut expr) = msg.take() else {
+        return false;
+    };
+    loop {
+        match expr.kind {
+            ExprKind::DropTemps(inner) | ExprKind::AddrOf(_, _, inner) => expr = inner,
+            ExprKind::Lit(lit) => {
+                return !matches!(lit.node, LitKind::Str(sym, _) if sym.as_str().trim().is_empty());
+            }
+            _ => return true,
+        }
     }
 }
 

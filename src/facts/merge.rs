@@ -1038,6 +1038,7 @@ fn merge_panics(
                     kind: raw.kind,
                     call: raw.call.clone(),
                     error_type: raw.error_type.clone(),
+                    expect_with_reason: raw.expect_with_reason,
                     macro_body,
                 });
             }

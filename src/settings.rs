@@ -68,38 +68,57 @@ pub struct RuleOptions {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PanicReachableOptions {
-    /// Panic kinds to ignore (`unwrap`, `poisoned`, `indexing`, `macro`, `assert`, `call`).
-    pub ignore_kinds: Vec<IgnorePanicKind>,
+    /// Specific panic constructs allowed by project policy
+    /// (`expect`, `poisoned`, `assert`, `unreachable`, `panic`, `indexing`).
+    pub allow: Vec<AllowPanic>,
     /// Error type paths whose `Result::unwrap` / `Result::expect` sites are ignored
     /// (for example `["std::sync::PoisonError"]`).
     pub ignore_error_types: Vec<String>,
 }
 
-/// A panic category accepted by `[rules.panic-reachable-from-pub].ignore_kinds`.
+/// A panic construct accepted by `[rules.panic-reachable-from-pub].allow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum IgnorePanicKind {
-    Unwrap,
+pub enum AllowPanic {
+    /// `.expect("...")` and `.expect_err("...")` with a non-empty reason.
+    Expect,
+    /// `Mutex::lock`, `RwLock::read`, and `RwLock::write` poisoning unwraps/expects.
     Poisoned,
-    Indexing,
-    Macro,
+    /// `assert!`, `assert_eq!`, and `assert_ne!`.
     Assert,
-    Call,
+    /// `unreachable!` (does not allow `todo!`, `unimplemented!`, or `panic!`).
+    Unreachable,
+    /// Explicit `panic!` (does not allow `todo!` or `unimplemented!`).
+    Panic,
+    /// Indexing (`a[i]`, `&s[a..b]`, `map[&k]`).
+    Indexing,
 }
 
-impl IgnorePanicKind {
+impl AllowPanic {
     #[must_use]
-    pub fn matches(self, kind: crate::facts::PanicKind) -> bool {
-        matches!(
-            (self, kind),
-            (IgnorePanicKind::Unwrap, crate::facts::PanicKind::Unwrap)
-                | (IgnorePanicKind::Poisoned, crate::facts::PanicKind::Poisoned)
-                | (IgnorePanicKind::Indexing, crate::facts::PanicKind::Indexing)
-                | (IgnorePanicKind::Macro, crate::facts::PanicKind::Macro)
-                | (IgnorePanicKind::Assert, crate::facts::PanicKind::Assert)
-                | (IgnorePanicKind::Call, crate::facts::PanicKind::Call)
-        )
+    pub fn matches(self, site: &crate::facts::PanicSite) -> bool {
+        match self {
+            AllowPanic::Expect => site.expect_with_reason,
+            AllowPanic::Poisoned => site.kind == crate::facts::PanicKind::Poisoned,
+            AllowPanic::Assert => site.kind == crate::facts::PanicKind::Assert,
+            AllowPanic::Unreachable => {
+                site.kind == crate::facts::PanicKind::Macro
+                    && matches_macro_call(&site.call, "unreachable!")
+            }
+            AllowPanic::Panic => {
+                site.kind == crate::facts::PanicKind::Macro
+                    && matches_macro_call(&site.call, "panic!")
+            }
+            AllowPanic::Indexing => site.kind == crate::facts::PanicKind::Indexing,
+        }
     }
+}
+
+fn matches_macro_call(call: &str, expected: &str) -> bool {
+    call == expected
+        || call
+            .strip_prefix(expected)
+            .is_some_and(|rest| rest.starts_with(" in "))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -525,21 +544,25 @@ calls = ["custom::sync_io"]
     }
 
     #[test]
-    fn panic_reachable_rule_options_parse_and_reject_unknown_kinds() {
+    fn panic_reachable_rule_options_parse_and_reject_unknown_values() {
         let file: File = toml::from_str(
             r#"
 [rules.panic-reachable-from-pub]
-ignore_kinds = ["poisoned", "indexing"]
+allow = ["expect", "poisoned", "assert", "unreachable", "panic", "indexing"]
 ignore_error_types = ["std::sync::PoisonError"]
 "#,
         )
         .unwrap();
         let (_, options) = super::rule_tables(&file.rules).unwrap();
         assert_eq!(
-            options.panic_reachable_from_pub.ignore_kinds,
+            options.panic_reachable_from_pub.allow,
             vec![
-                super::IgnorePanicKind::Poisoned,
-                super::IgnorePanicKind::Indexing
+                super::AllowPanic::Expect,
+                super::AllowPanic::Poisoned,
+                super::AllowPanic::Assert,
+                super::AllowPanic::Unreachable,
+                super::AllowPanic::Panic,
+                super::AllowPanic::Indexing,
             ]
         );
         assert_eq!(
@@ -547,13 +570,15 @@ ignore_error_types = ["std::sync::PoisonError"]
             vec!["std::sync::PoisonError"]
         );
 
-        let bad: File = toml::from_str(
-            r#"
-[rules.panic-reachable-from-pub]
-ignore_kinds = ["not-a-kind"]
-"#,
-        )
-        .unwrap();
-        assert!(super::rule_tables(&bad.rules).is_err());
+        for invalid in ["unwrap", "macro", "call", "todo", "not-a-kind"] {
+            let bad: File = toml::from_str(&format!(
+                "[rules.panic-reachable-from-pub]\nallow = [\"{invalid}\"]\n"
+            ))
+            .unwrap();
+            assert!(
+                super::rule_tables(&bad.rules).is_err(),
+                "`{invalid}` should be rejected"
+            );
+        }
     }
 }

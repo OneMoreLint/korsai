@@ -5213,23 +5213,15 @@ pub fn test(_attr: TokenStream, item: TokenStream) -> TokenStream {
     );
 }
 
-#[test]
-fn panic_reachable_from_pub_ignore_options() {
-    let root = workspace("prec_clock", None);
-    fs::remove_dir_all(root.join("tests")).unwrap();
-    fs::create_dir_all(root.join("app/src")).unwrap();
-    fs::write(
-        root.join("app/Cargo.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("app/src/lib.rs"),
-        r#"
+const PANIC_OPTIONS_APP_SRC: &str = r#"
 use std::sync::Mutex;
 
 pub fn lock_expect(m: &Mutex<u32>) -> u32 {
     *m.lock().expect("not poisoned")
+}
+
+pub fn lock_unwrap(m: &Mutex<u32>) -> u32 {
+    *m.lock().unwrap()
 }
 
 pub fn parse_unwrap(s: &str) -> u32 {
@@ -5240,68 +5232,120 @@ pub fn option_unwrap(x: Option<u32>) -> u32 {
     x.unwrap()
 }
 
+pub fn option_expect_reason(x: Option<u32>) -> u32 {
+    x.expect("caller guarantees value")
+}
+
+pub fn option_expect_empty(x: Option<u32>) -> u32 {
+    x.expect("   ")
+}
+
 pub fn slice_index(s: &[u32], i: usize) -> u32 {
     s[i]
 }
-"#,
-    )
-    .unwrap();
 
-    // Default: all four panic sites are reported.
+pub fn assert_invariant(x: u32) {
+    assert!(x > 0);
+}
+
+pub fn unreachable_branch(x: u32) -> u32 {
+    if x == 0 { unreachable!("handled earlier") } else { x }
+}
+
+pub fn explicit_panic(x: u32) -> u32 {
+    if x == 0 { panic!("zero rejected") } else { x }
+}
+
+pub fn todo_stub() -> u32 {
+    todo!()
+}
+"#;
+
+#[test]
+fn panic_reachable_from_pub_ignore_options() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::create_dir_all(root.join("app/src")).unwrap();
     fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+        root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )
     .unwrap();
-    let default_found: BTreeSet<String> = reports(root.clone(), "panic-reachable-from-pub")
-        .into_iter()
-        .map(|d| d.key)
-        .collect();
+    fs::write(root.join("app/src/lib.rs"), PANIC_OPTIONS_APP_SRC).unwrap();
+
+    let run_with = |extra: &str| -> BTreeSet<String> {
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n{extra}"),
+        )
+        .unwrap();
+        reports(root.clone(), "panic-reachable-from-pub")
+            .into_iter()
+            .map(|d| d.key)
+            .collect()
+    };
+
+    let all: BTreeSet<String> = [
+        "app::assert_invariant",
+        "app::explicit_panic",
+        "app::lock_expect",
+        "app::lock_unwrap",
+        "app::option_expect_empty",
+        "app::option_expect_reason",
+        "app::option_unwrap",
+        "app::parse_unwrap",
+        "app::slice_index",
+        "app::todo_stub",
+        "app::unreachable_branch",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let without = |drop: &[&str]| -> BTreeSet<String> {
+        all.iter()
+            .filter(|k| !drop.contains(&k.as_str()))
+            .cloned()
+            .collect()
+    };
+
+    assert_eq!(run_with(""), all);
+
+    // allow = ["expect"] skips non-empty .expect("...") (including lock expect),
+    // but still reports .unwrap() and empty/whitespace .expect("   ").
     assert_eq!(
-        default_found,
-        BTreeSet::from([
-            "app::lock_expect".to_owned(),
-            "app::option_unwrap".to_owned(),
-            "app::parse_unwrap".to_owned(),
-            "app::slice_index".to_owned(),
-        ])
+        run_with(
+            "\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nallow = [\"expect\"]\n"
+        ),
+        without(&["app::lock_expect", "app::option_expect_reason"])
     );
 
-    // ignore_kinds = ["poisoned"] skips only the lock poison unwrap.
-    fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nignore_kinds = [\"poisoned\"]\n",
-    )
-    .unwrap();
-    let no_poison: BTreeSet<String> = reports(root.clone(), "panic-reachable-from-pub")
-        .into_iter()
-        .map(|d| d.key)
-        .collect();
+    // allow = ["poisoned"] skips both lock unwrap and lock expect.
     assert_eq!(
-        no_poison,
-        BTreeSet::from([
-            "app::option_unwrap".to_owned(),
-            "app::parse_unwrap".to_owned(),
-            "app::slice_index".to_owned(),
+        run_with(
+            "\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nallow = [\"poisoned\"]\n"
+        ),
+        without(&["app::lock_expect", "app::lock_unwrap"])
+    );
+
+    // allow = ["assert", "unreachable", "panic", "indexing"] leaves todo!() and unwraps reported.
+    assert_eq!(
+        run_with(
+            "\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nallow = [\"assert\", \"unreachable\", \"panic\", \"indexing\"]\n"
+        ),
+        without(&[
+            "app::assert_invariant",
+            "app::unreachable_branch",
+            "app::explicit_panic",
+            "app::slice_index",
         ])
     );
 
     // ignore_error_types matches re-exported std::sync::PoisonError and std::num::ParseIntError.
-    fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nignore_error_types = [\"std::sync::PoisonError\", \"std::num::ParseIntError\"]\n",
-    )
-    .unwrap();
-    let no_errors: BTreeSet<String> = reports(root, "panic-reachable-from-pub")
-        .into_iter()
-        .map(|d| d.key)
-        .collect();
     assert_eq!(
-        no_errors,
-        BTreeSet::from([
-            "app::option_unwrap".to_owned(),
-            "app::slice_index".to_owned(),
-        ])
+        run_with(
+            "\n[workspace.metadata.korsai.rules.panic-reachable-from-pub]\nignore_error_types = [\"std::sync::PoisonError\", \"std::num::ParseIntError\"]\n"
+        ),
+        without(&["app::lock_expect", "app::lock_unwrap", "app::parse_unwrap"])
     );
 }
 
