@@ -279,11 +279,7 @@ fn when_it_panics(kind: PanicKind) -> &'static str {
 }
 
 fn is_ignored(site: &PanicSite, options: &PanicReachableOptions) -> bool {
-    if options
-        .ignore_kinds
-        .iter()
-        .any(|&kind| kind.matches(site.kind))
-    {
+    if options.allow.iter().any(|&allowed| allowed.matches(site)) {
         return true;
     }
     site.error_type.as_deref().is_some_and(|actual| {
