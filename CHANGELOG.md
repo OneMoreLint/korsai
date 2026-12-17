@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-17
+
 ### Fixed
 
 - `silent-error`: no longer flags borrowed `Result` key-extractor expressions (`.as_ref()`/`.as_deref()` with `.copied()`/`.cloned()`/`.map(..)` inside `sort_by_key`, `sort_by_cached_key`, `min_by_key`, `max_by_key`, and related read-only comparator methods) when the `Result` comes from a closure parameter whose collection retains the `Err` elements, and now peels `.copied()`/`.cloned()` in the handled-later check. Fresh fallible calls inside those closures are still reported.
@@ -343,7 +345,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.4...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/PfauLabs/korsai/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/PfauLabs/korsai/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/PfauLabs/korsai/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/PfauLabs/korsai/compare/v0.9.1...v0.9.2
