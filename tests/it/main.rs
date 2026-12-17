@@ -1240,6 +1240,14 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         ("narrating_comment_after", "`let _ = fallible()`"),
         ("narrating_comment_in_arm", "`Err(_) => { }`"),
         ("println_fallback", "`fallible().unwrap_or_default()`"),
+        (
+            "sort_by_key_fresh_fallible",
+            "`fallible().unwrap_or_default()`",
+        ),
+        (
+            "sort_by_key_outer_borrowed_unhandled",
+            "`r.as_ref().copied().unwrap_or_default()`",
+        ),
         ("success_on_failure", "`Err(_) => return Ok(0)`"),
         ("unused_underscore_binding", "`let _pending = fallible()`"),
     ]

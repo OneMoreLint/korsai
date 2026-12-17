@@ -128,7 +128,7 @@ impl TargetKind {
 /// Version of the facts format that `korsai-driver` writes and `korsai` reads.
 /// Bump it whenever a change to these types or to the extraction makes old facts
 /// files wrong; the loader regenerates any facts file whose version differs.
-pub const WIRE_VERSION: u32 = 45;
+pub const WIRE_VERSION: u32 = 46;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
 pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
@@ -1985,7 +1985,7 @@ mod tests {
         assert_eq!(bytes1, bytes2, "wire serialization must be deterministic");
 
         let json = std::str::from_utf8(&bytes1).unwrap();
-        assert!(json.contains("\"wire_version\":45"));
+        assert!(json.contains("\"wire_version\":46"));
         assert!(
             !json.contains("\"forwarders\""),
             "empty vecs must be omitted"

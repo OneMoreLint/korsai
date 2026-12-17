@@ -352,3 +352,36 @@ pub fn borrowed_field_matched_later(p: Pair) -> Result<u32, MyErr> {
         Err(e) => Err(e),
     }
 }
+
+pub fn borrowed_result_copied_matched_later() -> Result<u32, MyErr> {
+    let r = fallible();
+    let x = r.as_ref().copied().unwrap_or_default();
+    match r {
+        Ok(v) => Ok(v + x),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn sort_by_key_borrowed_result(
+    mut out: Vec<(&'static str, Result<u32, MyErr>)>,
+) -> Vec<(&'static str, Result<u32, MyErr>)> {
+    out.sort_by_key(|(_, q)| std::cmp::Reverse(q.as_ref().copied().unwrap_or_default()));
+    out
+}
+
+pub fn min_by_key_borrowed_field(items: &[Pair]) -> Option<&Pair> {
+    items
+        .iter()
+        .min_by_key(|p| p.read.as_ref().copied().unwrap_or(u32::MAX))
+}
+
+pub fn sort_by_key_fresh_fallible(mut xs: Vec<u32>) -> Vec<u32> {
+    xs.sort_by_key(|_| fallible().unwrap_or_default());
+    xs
+}
+
+pub fn sort_by_key_outer_borrowed_unhandled(mut xs: Vec<u32>) -> Vec<u32> {
+    let r = fallible();
+    xs.sort_by_key(|_| r.as_ref().copied().unwrap_or_default());
+    xs
+}
