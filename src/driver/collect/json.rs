@@ -83,9 +83,6 @@ impl UntypedJson {
     }
 
     fn record(&mut self, cx: &mut Cx<'_, '_>, at: Span, keys: Vec<String>) {
-        if keys.is_empty() {
-            return;
-        }
         let Some(site) = cx.position(at) else {
             return;
         };
@@ -210,16 +207,15 @@ impl<'tcx> Collector<'tcx> for UntypedJson {
         let (Some(init), Some(typeck)) = (local.init, cx.scope.typeck_of(stmt.hir_id)) else {
             return;
         };
-        let Some(chain) = self.resolve_chain(cx.tcx, typeck, init, None, 0) else {
+        let binding = if local.els.is_some() {
+            unwrapped_binding(cx.tcx, typeck, local.pat)
+        } else {
+            immutable_binding(local.pat)
+        };
+        let Some(binding) = binding else {
             return;
         };
-        if local.els.is_some() {
-            if let Some(binding) = unwrapped_binding(cx.tcx, typeck, local.pat) {
-                self.locals.insert(binding, chain.keys);
-            }
-            return;
-        }
-        if let Some(binding) = immutable_binding(local.pat) {
+        if let Some(chain) = self.resolve_chain(cx.tcx, typeck, init, None, 0) {
             self.locals.insert(binding, chain.keys);
         }
     }
@@ -253,15 +249,17 @@ impl<'tcx> Collector<'tcx> for UntypedJson {
             ExprKind::MethodCall(segment, receiver, [arg], _)
                 if matches!(segment.ident.as_str(), "and_then" | "map") =>
             {
-                if let Some((param_id, _)) = single_param_closure(cx.tcx, arg)
+                if let Some((param_id, body)) = single_param_closure(cx.tcx, arg)
                     && let Some(recv) = self.resolve_chain(cx.tcx, typeck, receiver, None, 0)
                 {
                     self.locals.insert(param_id, recv.keys.clone());
-                    if let Some(full) = self.resolve_chain(cx.tcx, typeck, expr, None, 0)
-                        && full.keys.len() > recv.keys.len()
+                    if let Some(body_res) = self.resolve_chain(cx.tcx, typeck, body, None, 1)
+                        && body_res.keys.len() > recv.keys.len()
                     {
-                        self.intermediate.extend(full.subsumed);
-                        self.record(cx, expr.span, full.keys);
+                        self.intermediate.extend(recv.subsumed);
+                        self.intermediate.extend(body_res.subsumed);
+                        self.intermediate.insert(expr.hir_id);
+                        self.record(cx, expr.span, body_res.keys);
                     }
                 }
                 return;
@@ -269,11 +267,15 @@ impl<'tcx> Collector<'tcx> for UntypedJson {
             _ => {}
         }
 
-        if matches!(json_step(cx.tcx, typeck, expr), Some(JsonStep::Keys { .. }))
-            && let Some(chain) = self.resolve_chain(cx.tcx, typeck, expr, None, 0)
-        {
-            self.intermediate.extend(chain.subsumed);
-            self.record(cx, expr.span, chain.keys);
+        if let Some(JsonStep::Keys { base, keys }) = json_step(cx.tcx, typeck, expr) {
+            let mut all_keys = Vec::new();
+            if let Some(parent) = self.resolve_chain(cx.tcx, typeck, base, None, 1) {
+                all_keys.extend(parent.keys);
+                self.intermediate.extend(parent.subsumed);
+            }
+            all_keys.extend(keys);
+            self.intermediate.insert(expr.hir_id);
+            self.record(cx, expr.span, all_keys);
         }
     }
 

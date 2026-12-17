@@ -1,32 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::report::{
-    HELD_IN_MIND, Site, counted, item_display, item_location, legit, listed, subject,
-    summarize_sites,
+    HELD_IN_MIND, Site, counted, is_production_site, item_display, item_location, legit, listed,
+    subject, summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ErrorTextMatch, FileId, Item, ItemId, Program, SwallowedError, Visibility};
+use crate::facts::{ErrorTextMatch, FileId, ItemId, Program, SwallowedError, Visibility};
 
 pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<(FileId, Option<ItemId>), Vec<&SwallowedError>> = BTreeMap::new();
     for swallowed in &program.swallowed_errors {
-        let Some(file) = program.file(swallowed.file) else {
-            continue;
-        };
-        if file.generated || file.test {
-            continue;
-        }
-        if program
-            .tree
-            .package_of(file.module)
-            .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
-        {
-            continue;
-        }
-        if swallowed.holder.is_some_and(|holder| {
-            program.item(holder).is_some_and(Item::is_test)
-                || program.dev_only_gate(holder).is_some()
-        }) {
+        if !is_production_site(program, swallowed.file, swallowed.holder) {
             continue;
         }
         grouped

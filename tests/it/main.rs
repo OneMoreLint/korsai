@@ -2584,32 +2584,8 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
     let mut rules = BTreeSet::new();
     for root in roots {
         for diagnostic in diagnostics(root) {
-            let name = diagnostic.lint.name();
-            rules.insert(name);
-            assert!(
-                !diagnostic.evidence.is_empty(),
-                "{name} {}: no evidence",
-                diagnostic.key
-            );
-            // `-->` shows the location already; evidence does not repeat it.
-            if let Some(at) = &diagnostic.location {
-                let here = format!("{}:{}:{}", at.file, at.line, at.column);
-                assert!(
-                    !diagnostic
-                        .evidence
-                        .iter()
-                        .any(|line| line.starts_with(&here)),
-                    "{name}: {:?}",
-                    diagnostic.evidence
-                );
-            }
-            // The fix names the code involved, and the legit-if says how to keep it.
-            assert!(diagnostic.fix.contains('`'), "{name}: {}", diagnostic.fix);
-            assert!(
-                diagnostic.legit_if.contains("; then "),
-                "{name}: {}",
-                diagnostic.legit_if
-            );
+            rules.insert(diagnostic.lint.name());
+            assert_finding_quality(&diagnostic);
         }
     }
     assert_eq!(rules.len(), 29, "{rules:?}");
@@ -5907,12 +5883,13 @@ mod tests {
 "#;
 
 fn assert_finding_quality(diagnostic: &korsai::Diagnostic) {
-    assert_eq!(diagnostic.lint, korsai::Lint::UntypedJson);
+    let name = diagnostic.lint.name();
     assert!(
         !diagnostic.evidence.is_empty(),
-        "missing evidence for {}",
+        "{name} {}: no evidence",
         diagnostic.key
     );
+    // `-->` shows the location already; evidence does not repeat it.
     if let Some(at) = &diagnostic.location {
         let here = format!("{}:{}:{}", at.file, at.line, at.column);
         assert!(
@@ -5920,14 +5897,15 @@ fn assert_finding_quality(diagnostic: &korsai::Diagnostic) {
                 .evidence
                 .iter()
                 .any(|line| line.starts_with(&here)),
-            "evidence repeats location: {:?}",
+            "{name}: {:?}",
             diagnostic.evidence
         );
     }
-    assert!(diagnostic.fix.contains('`'), "fix: {}", diagnostic.fix);
+    // The fix names the code involved, and the legit-if says how to keep it.
+    assert!(diagnostic.fix.contains('`'), "{name}: {}", diagnostic.fix);
     assert!(
         diagnostic.legit_if.contains("; then "),
-        "legit_if: {}",
+        "{name}: {}",
         diagnostic.legit_if
     );
 }

@@ -411,6 +411,27 @@ pub fn is_production_fn(program: &Program, id: ItemId) -> bool {
     })
 }
 
+/// Whether `(file, holder)` lies in handwritten production code (not generated, not test,
+/// not in a dev-only package, and not inside a test or dev-only-gated holder).
+pub fn is_production_site(program: &Program, file: FileId, holder: Option<ItemId>) -> bool {
+    let Some(file) = program.file(file) else {
+        return false;
+    };
+    if file.generated || file.test {
+        return false;
+    }
+    if program
+        .tree
+        .package_of(file.module)
+        .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
+    {
+        return false;
+    }
+    !holder.is_some_and(|holder| {
+        program.item(holder).is_some_and(Item::is_test) || program.dev_only_gate(holder).is_some()
+    })
+}
+
 /// The production functions each production function calls, sorted and without repeats.
 pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
     let mut callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();

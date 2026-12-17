@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::facts::{FileId, Item, ItemId, JsonAccess, Program};
-use crate::lints::report::{Site, counted, legit, listed, subject, summarize_sites};
+use crate::facts::{FileId, ItemId, JsonAccess, Program};
+use crate::lints::report::{
+    Site, counted, is_production_site, legit, listed, subject, summarize_sites,
+};
 use crate::lints::{Diagnostic, Lint};
 
 /// Minimum nested literal-key depth that triggers `untyped-json`.
@@ -13,23 +15,7 @@ const MIN_FLAT_KEYS: usize = 3;
 pub fn untyped_json(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<(FileId, Option<ItemId>), Vec<&JsonAccess>> = BTreeMap::new();
     for access in &program.json_accesses {
-        let Some(file) = program.file(access.file) else {
-            continue;
-        };
-        if file.generated || file.test {
-            continue;
-        }
-        if program
-            .tree
-            .package_of(file.module)
-            .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
-        {
-            continue;
-        }
-        if access.holder.is_some_and(|holder| {
-            program.item(holder).is_some_and(Item::is_test)
-                || program.dev_only_gate(holder).is_some()
-        }) {
+        if !is_production_site(program, access.file, access.holder) {
             continue;
         }
         grouped
@@ -131,35 +117,32 @@ fn select_display_sites<'a>(
     has_chain: bool,
     has_multi_keys: bool,
 ) -> Vec<&'a JsonAccess> {
-    let filtered: Vec<&'a JsonAccess> = if has_chain && !has_multi_keys {
-        accesses
-            .iter()
-            .copied()
-            .filter(|access| access.keys.len() >= MIN_CHAIN_DEPTH)
-            .collect()
-    } else {
-        let chain_roots: BTreeSet<&str> = accesses
-            .iter()
-            .filter(|access| access.keys.len() >= MIN_CHAIN_DEPTH)
-            .filter_map(|access| access.keys.first().map(String::as_str))
-            .collect();
-        accesses
-            .iter()
-            .copied()
-            .filter(|access| {
-                access.keys.len() >= MIN_CHAIN_DEPTH
-                    || access
-                        .keys
-                        .first()
-                        .is_none_or(|key| !chain_roots.contains(key.as_str()))
-            })
-            .collect()
-    };
-    if filtered.is_empty() {
-        accesses.to_vec()
-    } else {
-        filtered
+    if !has_chain {
+        return accesses.to_vec();
     }
+    if !has_multi_keys {
+        return accesses
+            .iter()
+            .copied()
+            .filter(|access| access.keys.len() >= MIN_CHAIN_DEPTH)
+            .collect();
+    }
+    let chain_roots: BTreeSet<&str> = accesses
+        .iter()
+        .filter(|access| access.keys.len() >= MIN_CHAIN_DEPTH)
+        .filter_map(|access| access.keys.first().map(String::as_str))
+        .collect();
+    accesses
+        .iter()
+        .copied()
+        .filter(|access| {
+            access.keys.len() >= MIN_CHAIN_DEPTH
+                || access
+                    .keys
+                    .first()
+                    .is_none_or(|key| !chain_roots.contains(key.as_str()))
+        })
+        .collect()
 }
 
 fn chain_path(keys: &[String]) -> String {
