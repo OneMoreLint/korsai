@@ -23,7 +23,11 @@ pub fn wide_directories(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut directories: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut packages: BTreeMap<&str, BTreeMap<NodeId, BTreeSet<&str>>> = BTreeMap::new();
-    for file in program.files.iter().filter(|file| !file.test) {
+    for file in program
+        .files
+        .iter()
+        .filter(|file| !file.test && !file.generated)
+    {
         let package = program.tree.package_of(file.module);
         for (directory, member) in holders(&file.path) {
             if let Some(package) = package {
