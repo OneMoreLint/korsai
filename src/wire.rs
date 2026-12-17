@@ -131,7 +131,7 @@ impl TargetKind {
 pub const WIRE_VERSION: u32 = 45;
 
 /// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
-pub const BUG_REPORT_URL: &str = "https://github.com/OneMoreLint/korsai/issues/new";
+pub const BUG_REPORT_URL: &str = "https://github.com/PfauLabs/korsai/issues/new";
 
 /// `fs::canonicalize` in the form rustc and Cargo print paths: on Windows without the
 /// `\\?\` prefix, so that the plan, the driver and Cargo's messages name a file alike.

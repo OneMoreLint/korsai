@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in `korsai` (`OneMoreLint/korsai`).
+Guidance for coding agents working in `korsai` (`PfauLabs/korsai`).
 
 ## Architecture
 

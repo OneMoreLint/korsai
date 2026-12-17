@@ -7,9 +7,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneMoreLint/korsai/releases/latest"><img src="https://img.shields.io/github/v/release/OneMoreLint/korsai" alt="Latest release"></a>
+  <a href="https://github.com/PfauLabs/korsai/releases/latest"><img src="https://img.shields.io/github/v/release/PfauLabs/korsai" alt="Latest release"></a>
   <a href="#getting-started"><img src="https://img.shields.io/badge/prebuilt-macOS%20%7C%20Linux%20%7C%20Windows-2f81f7" alt="Prebuilt for macOS, Linux, and Windows"></a>
-  <a href="https://github.com/OneMoreLint/korsai/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/OneMoreLint/korsai/ci.yml?label=CI" alt="CI"></a>
+  <a href="https://github.com/PfauLabs/korsai/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/PfauLabs/korsai/ci.yml?label=CI" alt="CI"></a>
   <a href="#getting-started"><img src="https://img.shields.io/badge/Rust-no%20nightly%20needed-2f81f7" alt="No nightly Rust needed"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
@@ -27,8 +27,8 @@
 Install a standalone bundle (ships its own `rustc` sysroot — no nightly Rust or `rustup` changes needed):
 
 ```bash
-brew install OneMoreLint/tap/korsai
-# or: curl -LsSf https://github.com/OneMoreLint/korsai/releases/latest/download/install.sh | sh
+brew install PfauLabs/tap/korsai
+# or: curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.sh | sh
 ```
 
 Then run it from any Cargo workspace root:
@@ -45,7 +45,7 @@ Prebuilt bundles cover **macOS** (arm64, x64), **Linux** (x64, arm64 glibc), and
 <details>
 <summary><b>Other installs (Windows, Cargo, source) &amp; CLI flags</b></summary>
 
-**Windows:** download `korsai-<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/OneMoreLint/korsai/releases), unpack it, and put its `bin/` directory on `PATH`.
+**Windows:** download `korsai-<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/PfauLabs/korsai/releases), unpack it, and put its `bin/` directory on `PATH`.
 
 **Nix (binary cache via Cachix):**
 
@@ -56,7 +56,7 @@ nix run github:PfauLabs/korsai -- check .
 **Cargo (requires `rustup`):**
 
 ```bash
-cargo install --git https://github.com/OneMoreLint/korsai --locked korsai
+cargo install --git https://github.com/PfauLabs/korsai --locked korsai
 korsai setup   # installs the pinned nightly rustc-dev toolchain once
 ```
 
@@ -244,4 +244,4 @@ let _ = stream.shutdown();
 
 ---
 
-Part of [OneMoreLint](https://github.com/OneMoreLint) alongside [`tsuka`](https://github.com/OneMoreLint/tsuka) (TypeScript), [`kotachi`](https://github.com/OneMoreLint/kotachi) (Kotlin), and [`jakiri`](https://github.com/OneMoreLint/jakiri) (Java). Architecture & contributor invariants live in [`AGENTS.md`](AGENTS.md). Licensed under [MIT](LICENSE).
+Part of the [Pfau Labs `#deslop` linters](https://github.com/orgs/PfauLabs/repositories?q=topic:deslop) alongside [`tsuka`](https://github.com/PfauLabs/tsuka) (TypeScript), [`kotachi`](https://github.com/PfauLabs/kotachi) (Kotlin), and [`jakiri`](https://github.com/PfauLabs/jakiri) (Java). Architecture & contributor invariants live in [`AGENTS.md`](AGENTS.md). Licensed under [MIT](LICENSE).

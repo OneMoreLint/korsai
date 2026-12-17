@@ -365,7 +365,7 @@ pub fn sarif(report: &Report) -> String {
                     "name": "korsai",
                     "version": VERSION,
                     "semanticVersion": VERSION,
-                    "informationUri": "https://github.com/OneMoreLint/korsai",
+                    "informationUri": "https://github.com/PfauLabs/korsai",
                     "rules": rules,
                 },
             },

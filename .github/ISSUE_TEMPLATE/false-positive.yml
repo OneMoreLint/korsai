@@ -7,7 +7,7 @@ body:
       value: |
         A small reproduction gets a false positive fixed fastest: the fewest files that still trigger the finding, with your own names replaced.
 
-        If the finding is right but your code needs the reported shape anyway, that is what `legit_if` and a `// korsai-ignore[<rule>]: <reason>` comment are for. The [rule docs](https://github.com/OneMoreLint/korsai/tree/main/docs/rules) describe both.
+        If the finding is right but your code needs the reported shape anyway, that is what `legit_if` and a `// korsai-ignore[<rule>]: <reason>` comment are for. The [rule docs](https://github.com/PfauLabs/korsai/tree/main/docs/rules) describe both.
 
   - type: input
     id: rule

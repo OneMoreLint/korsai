@@ -435,7 +435,7 @@ fn sarif_carries_levels_regions_and_categories() {
     assert_eq!(rules.len(), documented);
     assert!(rules.iter().all(|rule| rule["helpUri"]
         == format!(
-            "https://github.com/OneMoreLint/korsai/blob/main/docs/rules/{}.md",
+            "https://github.com/PfauLabs/korsai/blob/main/docs/rules/{}.md",
             rule["id"].as_str().unwrap()
         )));
     let results = run["results"].as_array().unwrap();
