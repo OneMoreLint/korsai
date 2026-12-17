@@ -232,6 +232,12 @@ fn module_cycle() {
         ),
         case("module_cycle", Some("moved"), &[]),
         case("module_cycle", Some("for_tests"), &[]),
+        case("module_cycle", Some("generated"), &[]),
+        case(
+            "module_cycle",
+            Some("half_generated"),
+            &["module-cycle net::kinds,net::socket"],
+        ),
         case(
             "implicit_members",
             None,

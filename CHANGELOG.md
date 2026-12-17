@@ -6,6 +6,11 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `module-cycle`: skips cycles whose member modules contain only header-detected generated files (cycles involving at least one handwritten module are still reported).
+- `field-leak`, `shim-reexport`, and `inert-config-field`: now also skip items declared in header-detected generated files (`file.generated`).
+
 ## [0.9.5] - 2026-12-17
 
 ### Fixed

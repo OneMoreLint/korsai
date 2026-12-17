@@ -36,6 +36,10 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
             .is_some_and(|node| facades.contains(&node.name))
             || program.tree.is_test(reexport.owner)
             || program.item(target).is_none_or(Item::is_test)
+            || reexport
+                .file
+                .and_then(|file| program.file(file))
+                .is_some_and(|file| file.generated)
         {
             continue;
         }
