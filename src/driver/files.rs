@@ -77,7 +77,7 @@ impl FilePathCache {
             .source_map()
             .lookup_char_pos(span.source_callsite().lo());
         let file = self.rel_path(&loc.file);
-        (file, one_based(loc.line), one_based(loc.col_display + 1))
+        (file, one_based(loc.line), one_based(loc.col.0 + 1))
     }
 }
 
@@ -192,7 +192,7 @@ pub fn span_end(tcx: TyCtxt<'_>, span: Span) -> (u32, u32) {
         .sess
         .source_map()
         .lookup_char_pos(span.source_callsite().hi());
-    (one_based(loc.line), one_based(loc.col_display + 1))
+    (one_based(loc.line), one_based(loc.col.0 + 1))
 }
 
 /// A 1-based source position as `u32`, saturating and never 0.

@@ -23,6 +23,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("hyper", include_str!("../../../models/hyper.toml")),
     ("jiff", include_str!("../../../models/jiff.toml")),
     ("log", include_str!("../../../models/log.toml")),
+    ("madsim", include_str!("../../../models/madsim.toml")),
     ("once-cell", include_str!("../../../models/once-cell.toml")),
     (
         "parking-lot",

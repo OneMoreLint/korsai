@@ -4,10 +4,12 @@ use rustc_hir::def::Res;
 use rustc_hir::{Expr, ExprKind, HirId, QPath};
 
 use korsai::wire::{
-    CanonicalKey, ClockContextKind, CrateFacts, RawClock, RawClockContext, RawEnvGateCall,
+    CanonicalKey, ClockContextKind, CrateFacts, RawClock, RawClockContext, RawDispatch,
+    RawEnvGateCall,
 };
 
 use crate::clock::{self, Clock, EnvGate};
+use crate::collect::panics::resolve_workspace_dispatch;
 use crate::walk::scan::{self, CrateScan};
 use crate::walk::sites::Site;
 use crate::walk::{Call, Collector, Cx, FnOwner, Function};
@@ -39,6 +41,9 @@ pub struct Clocks<'a> {
     measured: BTreeSet<Option<CanonicalKey>>,
     /// Locals holding an elapsed-time measurement, until an assertion reads them.
     measured_locals: HashSet<HirId>,
+    /// Resolved workspace trait dispatches in test units, so `time-in-test` propagates
+    /// paused/skipped/real-I/O context into trait-impl test helpers.
+    dispatches: Vec<RawDispatch>,
 }
 
 impl<'a> Clocks<'a> {
@@ -52,6 +57,7 @@ impl<'a> Clocks<'a> {
             env_gate_calls: BTreeSet::new(),
             measured: BTreeSet::new(),
             measured_locals: HashSet::new(),
+            dispatches: Vec::new(),
         }
     }
 
@@ -92,6 +98,11 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             if clock::starts_paused_attr(
                 cx.tcx
                     .hir_attrs(cx.tcx.local_def_id_to_hir_id(function.def_id)),
+            ) || scan::has_paused_test_macro(
+                cx.tcx,
+                function.def_id,
+                function.body.value.span,
+                cx.models,
             ) {
                 self.record_context(key.clone(), ClockContextKind::Paused, String::new());
             }
@@ -152,6 +163,12 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
         };
         if !self.test_unit {
             return;
+        }
+        if let Some(holder) = cx.scope.holder()
+            && let Some(callee) = resolve_workspace_dispatch(cx, call)
+            && let Some(callee) = cx.keys.key_for_def(callee)
+        {
+            self.dispatches.push(RawDispatch { holder, callee });
         }
         if clock::is_tokio_start_paused_true(cx.tcx, call.def_id, call.args) {
             match cx.scope.holder() {
@@ -220,8 +237,10 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
             contexts,
             env_gate_calls,
             measured,
+            dispatches,
             ..
         } = *self;
+        facts.dispatches.extend(dispatches);
         facts.clock_contexts = contexts
             .into_iter()
             .map(|((holder, kind), call)| RawClockContext { holder, kind, call })
@@ -235,9 +254,12 @@ impl<'tcx> Collector<'tcx> for Clocks<'_> {
         }
         let mut clocks = Vec::new();
         for timed in timed {
-            // A pause outside any item covers loose Tokio clocks in this unit.
-            let on_loose_paused_clock =
-                timed.holder.is_none() && paused_loose && timed.call.starts_with("tokio::time::");
+            // A pause outside any item covers loose Tokio / MadSim clocks in this unit.
+            let on_loose_paused_clock = timed.holder.is_none()
+                && paused_loose
+                && (timed.call.starts_with("tokio::time::")
+                    || timed.call.starts_with("madsim::time::")
+                    || timed.call.starts_with("madsim_tokio::time::"));
             // Sleeping synchronizes on real time; a timestamp only matters when a test
             // asserts on a measurement (`assert!(start.elapsed() < ..)`).
             let flaky = match timed.clock {

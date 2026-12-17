@@ -88,7 +88,13 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
     let mut tasks: Vec<Task> = Vec::new();
     let has = |lint| selected.contains(&lint);
     if has(Lint::PanicReachableFromPub) {
-        tasks.push(|ctx| panics::check(ctx.program, ctx.generated));
+        tasks.push(|ctx| {
+            panics::check(
+                ctx.program,
+                ctx.generated,
+                &ctx.options.panic_reachable_from_pub,
+            )
+        });
     }
     if has(Lint::SingleImplTrait) {
         tasks.push(|ctx| traits::check(ctx.program, ctx.options.single_impl_trait));

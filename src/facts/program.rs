@@ -36,6 +36,8 @@ pub struct Program {
     pub panic_sites: Vec<PanicSite>,
     /// Calls of trait methods resolved to a workspace implementation: (caller, implementation).
     pub dispatches: Vec<(ItemId, ItemId)>,
+    /// Resolved workspace trait dispatches from test units (`time-in-test` propagation).
+    pub test_dispatches: Vec<(ItemId, ItemId)>,
     pub traits: Vec<TraitInfo>,
     pub trait_impls: Vec<TraitImpl>,
     pub derive_used: HashSet<ItemId>,
@@ -262,6 +264,8 @@ pub struct PanicSite {
     pub holder: Option<ItemId>,
     pub kind: PanicKind,
     pub call: String,
+    /// Canonical `krate::...::ErrType` for `Result::unwrap`/`Result::expect`.
+    pub error_type: Option<String>,
     /// The workspace `macro_rules!` whose body the place is in, such as `dep::must!`.
     pub macro_body: Option<String>,
 }

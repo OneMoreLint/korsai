@@ -549,8 +549,9 @@ fn extract_snippet(raw: &str, column: u32, end_column: u32) -> Option<Snippet> {
             vis_start = Some(vis_len);
         }
         if ch == '\t' {
-            expanded.extend(std::iter::repeat_n(' ', TAB_WIDTH));
-            vis_len += TAB_WIDTH;
+            let spaces = TAB_WIDTH - (vis_len % TAB_WIDTH);
+            expanded.extend(std::iter::repeat_n(' ', spaces));
+            vis_len += spaces;
         } else if ch != '\r' {
             expanded.push(ch);
             vis_len += 1;
@@ -612,6 +613,20 @@ mod tests {
         assert_eq!(tabbed.line, "        let value = 42;");
         assert_eq!(tabbed.offset, 12);
         assert_eq!(tabbed.width, 5);
+
+        let fn_tab = extract_snippet("\tfn notify_reachability(&mut self) {", 5, 24).unwrap();
+        assert_eq!(fn_tab.line, "    fn notify_reachability(&mut self) {");
+        assert_eq!(
+            &fn_tab.line[fn_tab.offset..fn_tab.offset + fn_tab.width],
+            "notify_reachability"
+        );
+
+        let mid_tab = extract_snippet("let\tval = 1;", 5, 8).unwrap();
+        assert_eq!(mid_tab.line, "let val = 1;");
+        assert_eq!(
+            &mid_tab.line[mid_tab.offset..mid_tab.offset + mid_tab.width],
+            "val"
+        );
 
         let long = format!("{}target{}", "a".repeat(80), "b".repeat(120));
         let windowed = extract_snippet(&long, 81, 87).unwrap();

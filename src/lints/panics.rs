@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use super::report::{Site, item_display, legit, summarize_sites};
 use super::{Diagnostic, Lint};
 use crate::facts::{FileId, ItemId, ItemKind, PanicKind, PanicSite, Program};
+use crate::models::normalize_crate_name;
+use crate::settings::PanicReachableOptions;
 
 /// What a finding is about: the panics of one function, or those that one workspace
 /// `macro_rules!` writes into every function that calls it.
@@ -13,9 +15,16 @@ enum Subject<'p> {
     Macro(&'p str),
 }
 
-pub fn check(program: &Program, generated: &dyn Fn(&str) -> bool) -> Vec<Diagnostic> {
+pub fn check(
+    program: &Program,
+    generated: &dyn Fn(&str) -> bool,
+    options: &PanicReachableOptions,
+) -> Vec<Diagnostic> {
     let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
     for site in &program.panic_sites {
+        if is_ignored(site, options) {
+            continue;
+        }
         let Some(file) = program.file(site.file) else {
             continue;
         };
@@ -266,5 +275,98 @@ fn when_it_panics(kind: PanicKind) -> &'static str {
         PanicKind::Macro => "panics whenever this code runs",
         PanicKind::Assert => "panics when the condition does not hold",
         PanicKind::Call => "panics on some arguments",
+    }
+}
+
+fn is_ignored(site: &PanicSite, options: &PanicReachableOptions) -> bool {
+    if options
+        .ignore_kinds
+        .iter()
+        .any(|&kind| kind.matches(site.kind))
+    {
+        return true;
+    }
+    site.error_type.as_deref().is_some_and(|actual| {
+        options
+            .ignore_error_types
+            .iter()
+            .any(|pattern| matches_error_type(pattern, actual))
+    })
+}
+
+fn matches_error_type(pattern: &str, actual: &str) -> bool {
+    let pattern = pattern.trim();
+    let Some((actual_krate, actual_rest)) = actual.split_once("::") else {
+        return false;
+    };
+    let (actual_mods, actual_name) = match actual_rest.rsplit_once("::") {
+        Some((mods, name)) => (mods, name),
+        None => ("", actual_rest),
+    };
+    if let Some(prefix) = pattern.strip_suffix("::*") {
+        let (pat_krate, pat_mods) = match prefix.split_once("::") {
+            Some((krate, mods)) => (krate, Some(mods)),
+            None => (prefix, None),
+        };
+        return crate_matches(pat_krate, actual_krate)
+            && pat_mods.is_none_or(|mods| is_subsequence(mods.split("::"), actual_mods));
+    }
+    let Some((pat_krate, pat_rest)) = pattern.split_once("::") else {
+        return false;
+    };
+    let (pat_mods, pat_name) = match pat_rest.rsplit_once("::") {
+        Some((mods, name)) => (Some(mods), name),
+        None => (None, pat_rest),
+    };
+    crate_matches(pat_krate, actual_krate)
+        && pat_name == actual_name
+        && pat_mods.is_none_or(|mods| is_subsequence(mods.split("::"), actual_mods))
+}
+
+fn crate_matches(pattern_crate: &str, actual_crate: &str) -> bool {
+    let norm = normalize_crate_name(pattern_crate);
+    norm == actual_crate
+        || (norm == "std" && matches!(actual_crate, "core" | "alloc"))
+        || (actual_crate == "std" && matches!(norm.as_str(), "core" | "alloc"))
+}
+
+fn is_subsequence<'a>(needles: impl Iterator<Item = &'a str>, haystack: &str) -> bool {
+    let mut hay = haystack.split("::").filter(|seg| !seg.is_empty());
+    for needle in needles {
+        if !hay.any(|seg| seg == needle) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_error_type;
+
+    #[test]
+    fn error_type_matching_handles_reexports_and_std_aliases() {
+        assert!(matches_error_type(
+            "std::sync::PoisonError",
+            "std::sync::poison::PoisonError"
+        ));
+        assert!(matches_error_type("std::fmt::Error", "core::fmt::Error"));
+        assert!(matches_error_type(
+            "std::string::FromUtf8Error",
+            "alloc::string::FromUtf8Error"
+        ));
+        assert!(matches_error_type(
+            "my-crate::MyErr",
+            "my_crate::internal::MyErr"
+        ));
+        assert!(matches_error_type(
+            "std::sync::*",
+            "std::sync::poison::PoisonError"
+        ));
+        assert!(!matches_error_type(
+            "std::sync::PoisonError",
+            "std::io::Error"
+        ));
+        assert!(!matches_error_type("Error", "std::io::Error"));
     }
 }

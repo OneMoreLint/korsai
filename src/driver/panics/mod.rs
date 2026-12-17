@@ -237,6 +237,13 @@ enum Spared {
     SearchedUpTo,
 }
 
+/// Details of a call that can panic on some input.
+pub struct PanickingCall {
+    pub kind: WirePanicKind,
+    pub call: String,
+    pub error_type: Option<String>,
+}
+
 /// A call that panics on some input: a known panicking API, or the panic a macro such as
 /// `panic!`, `unreachable!` or `assert_eq!` expands to. The label is the API's path, with the
 /// outermost macro the user wrote when a macro expands to the call, or that macro alone.
@@ -246,21 +253,10 @@ pub fn panicking_call<'tcx>(
     def_id: DefId,
     call: &'tcx Expr<'tcx>,
     models: &ActiveModels,
-) -> Option<(WirePanicKind, String)> {
+) -> Option<PanickingCall> {
     let span = call.span;
     if is_panic_entry(tcx, def_id) {
-        let macros = macros(span);
-        let inner = macros.first().map_or("panic!", String::as_str);
-        let kind = if macros.iter().any(|name| name.starts_with("assert")) {
-            WirePanicKind::Assert
-        } else {
-            WirePanicKind::Macro
-        };
-        let label = match macros.last() {
-            Some(outer) if outer != inner => format!("{inner} in {outer}"),
-            _ => inner.to_owned(),
-        };
-        return Some((kind, label));
+        return Some(panic_macro_call(span));
     }
     let &(path, kind, spared) = paths::lookup(tcx, def_id, PANIC_CALLS, |(path, ..)| path)?;
     let (receiver, first) = match call.kind {
@@ -335,16 +331,59 @@ pub fn panicking_call<'tcx>(
     if harmless {
         return None;
     }
+    let receiver_ty = receiver.and_then(type_of);
+    let error_type = if kind == WirePanicKind::Unwrap && spared == Spared::Checked {
+        receiver_ty.and_then(|ty| result_error_type(tcx, ty))
+    } else {
+        None
+    };
     let poisoned = kind == WirePanicKind::Unwrap
-        && receiver
-            .and_then(type_of)
-            .is_some_and(|ty| is_poisoned_lock(tcx, ty));
+        && spared == Spared::Checked
+        && receiver_ty.is_some_and(|ty| is_poisoned_lock(tcx, ty));
     let kind = if poisoned {
         WirePanicKind::Poisoned
     } else {
         kind
     };
-    Some((kind, label(path, span)))
+    Some(PanickingCall {
+        kind,
+        call: label(path, span),
+        error_type,
+    })
+}
+
+/// Panic macro entry (`panic!`, `unreachable!`, `assert_eq!`, ...).
+fn panic_macro_call(span: Span) -> PanickingCall {
+    let macros = macros(span);
+    let inner = macros.first().map_or("panic!", String::as_str);
+    let kind = if macros.iter().any(|name| name.starts_with("assert")) {
+        WirePanicKind::Assert
+    } else {
+        WirePanicKind::Macro
+    };
+    let label = match macros.last() {
+        Some(outer) if outer != inner => format!("{inner} in {outer}"),
+        _ => inner.to_owned(),
+    };
+    PanickingCall {
+        kind,
+        call: label,
+        error_type: None,
+    }
+}
+
+/// Canonical `krate::...::ErrType` when `ty` is `Result<_, ErrType>` with an ADT error type.
+fn result_error_type(tcx: TyCtxt<'_>, ty: Ty<'_>) -> Option<String> {
+    let ty::Adt(result, args) = ty.peel_refs().kind() else {
+        return None;
+    };
+    if !tcx.is_diagnostic_item(sym::Result, result.did()) {
+        return None;
+    }
+    let ty::Adt(error, _) = args.type_at(1).peel_refs().kind() else {
+        return None;
+    };
+    Some(paths::canonical_type_path(tcx, error.did()))
 }
 
 /// `Owner::name` of the called `path`, and the macro the call is written in.

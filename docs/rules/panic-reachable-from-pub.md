@@ -73,6 +73,19 @@ Reshape invariants into types and iterators first so the compiler enforces them�
 
 - **Limitations:** No monomorphization (calls via generic bounds, `dyn Trait`, or fn pointers are missed); operators, `Deref`, `Drop`, arithmetic overflow, and division by zero are not tracked; trait methods only called externally are not roots unless exported; `#[allow(clippy::..)]`/`#[expect(clippy::..)]` do not silence findings; unmodeled foreign `Index` types (`Vec3`, `Rgba`), multi-hop search wrappers, `rev`/`zip`/`find_map` adapter chains, and loop invariants are not proven safe; `&mut` receiver uses (other than indexing or slice/array methods) invalidate bounds while raw-pointer aliasing is unseen.
 
+## Options
+
+Under `[workspace.metadata.korsai.rules.panic-reachable-from-pub]` (or `korsai.toml`):
+
+- `ignore_kinds` — skip specific panic categories (`"poisoned"`, `"unwrap"`, `"indexing"`, `"macro"`, `"assert"`, `"call"`).
+- `ignore_error_types` — skip `Result::unwrap` / `Result::expect` sites whose `Err` type matches one of the given paths (supports re-exports, `std`/`core`/`alloc` aliases, and `::*` wildcards).
+
+```toml
+[workspace.metadata.korsai.rules.panic-reachable-from-pub]
+ignore_kinds = ["poisoned"]
+ignore_error_types = ["std::sync::PoisonError"]
+```
+
 ## When the finding is wrong
 
 If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai-ignore-file[panic-reachable-from-pub]: <reason>` for the whole file):

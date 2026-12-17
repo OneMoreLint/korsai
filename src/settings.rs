@@ -60,8 +60,46 @@ impl Names {
 /// Options of the rules that have any, read from their `[rules.<name>]` table.
 #[derive(Debug, Default)]
 pub struct RuleOptions {
+    pub panic_reachable_from_pub: PanicReachableOptions,
     pub single_impl_trait: SingleImplTraitOptions,
     pub shim_reexport: ShimReexportOptions,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanicReachableOptions {
+    /// Panic kinds to ignore (`unwrap`, `poisoned`, `indexing`, `macro`, `assert`, `call`).
+    pub ignore_kinds: Vec<IgnorePanicKind>,
+    /// Error type paths whose `Result::unwrap` / `Result::expect` sites are ignored
+    /// (for example `["std::sync::PoisonError"]`).
+    pub ignore_error_types: Vec<String>,
+}
+
+/// A panic category accepted by `[rules.panic-reachable-from-pub].ignore_kinds`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IgnorePanicKind {
+    Unwrap,
+    Poisoned,
+    Indexing,
+    Macro,
+    Assert,
+    Call,
+}
+
+impl IgnorePanicKind {
+    #[must_use]
+    pub fn matches(self, kind: crate::facts::PanicKind) -> bool {
+        matches!(
+            (self, kind),
+            (IgnorePanicKind::Unwrap, crate::facts::PanicKind::Unwrap)
+                | (IgnorePanicKind::Poisoned, crate::facts::PanicKind::Poisoned)
+                | (IgnorePanicKind::Indexing, crate::facts::PanicKind::Indexing)
+                | (IgnorePanicKind::Macro, crate::facts::PanicKind::Macro)
+                | (IgnorePanicKind::Assert, crate::facts::PanicKind::Assert)
+                | (IgnorePanicKind::Call, crate::facts::PanicKind::Call)
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -260,6 +298,9 @@ fn rule_tables(
             switches.push((lint, enabled));
         }
         match lint {
+            Lint::PanicReachableFromPub => {
+                options.panic_reachable_from_pub = typed(table).map_err(in_table)?;
+            }
             Lint::SingleImplTrait => options.single_impl_trait = typed(table).map_err(in_table)?,
             Lint::ShimReexport => options.shim_reexport = typed(table).map_err(in_table)?,
             _ => typed::<NoOptions>(table).map(|_| ()).map_err(in_table)?,
@@ -481,5 +522,38 @@ calls = ["custom::sync_io"]
         let bad_type: File = toml::from_str("models = 123\n").unwrap();
         let err = parse_models(&bad_type).unwrap_err();
         assert!(err.to_string().contains("list of file paths"), "{err}");
+    }
+
+    #[test]
+    fn panic_reachable_rule_options_parse_and_reject_unknown_kinds() {
+        let file: File = toml::from_str(
+            r#"
+[rules.panic-reachable-from-pub]
+ignore_kinds = ["poisoned", "indexing"]
+ignore_error_types = ["std::sync::PoisonError"]
+"#,
+        )
+        .unwrap();
+        let (_, options) = super::rule_tables(&file.rules).unwrap();
+        assert_eq!(
+            options.panic_reachable_from_pub.ignore_kinds,
+            vec![
+                super::IgnorePanicKind::Poisoned,
+                super::IgnorePanicKind::Indexing
+            ]
+        );
+        assert_eq!(
+            options.panic_reachable_from_pub.ignore_error_types,
+            vec!["std::sync::PoisonError"]
+        );
+
+        let bad: File = toml::from_str(
+            r#"
+[rules.panic-reachable-from-pub]
+ignore_kinds = ["not-a-kind"]
+"#,
+        )
+        .unwrap();
+        assert!(super::rule_tables(&bad.rules).is_err());
     }
 }
