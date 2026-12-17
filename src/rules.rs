@@ -3,7 +3,7 @@
 
 use crate::diagnostic::Error;
 
-pub const DOCS_BASE: &str = "https://github.com/OneMoreLint/korsai/blob/main/docs/rules";
+pub const DOCS_BASE: &str = "https://github.com/PfauLabs/korsai/blob/main/docs/rules";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Profile {

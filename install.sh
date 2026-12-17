@@ -1,9 +1,9 @@
 #!/bin/sh
-# Standalone installer for korsai (https://github.com/OneMoreLint/korsai).
+# Standalone installer for korsai (https://github.com/PfauLabs/korsai).
 # Installs a self-contained bundle (no rustup or nightly toolchain required).
 #
 # Usage:
-#   curl -LsSf https://github.com/OneMoreLint/korsai/releases/latest/download/install.sh | sh
+#   curl -LsSf https://github.com/PfauLabs/korsai/releases/latest/download/install.sh | sh
 #   KORSAI_VERSION=v0.1.0 sh install.sh
 #
 # Environment:
@@ -11,11 +11,11 @@
 #   KORSAI_HOME          install prefix (default: ~/.local/share/korsai); must be empty,
 #                        missing, or an earlier korsai install
 #   KORSAI_BIN_DIR       where the korsai and cargo-korsai links go (default: ~/.local/bin)
-#   KORSAI_RELEASES_URL  release base URL (default: https://github.com/OneMoreLint/korsai/releases);
+#   KORSAI_RELEASES_URL  release base URL (default: https://github.com/PfauLabs/korsai/releases);
 #                        point it at a local mirror to test, see .github/scripts/test-install.sh
 set -eu
 
-RELEASES_URL="${KORSAI_RELEASES_URL:-https://github.com/OneMoreLint/korsai/releases}"
+RELEASES_URL="${KORSAI_RELEASES_URL:-https://github.com/PfauLabs/korsai/releases}"
 INSTALL_ROOT="${KORSAI_HOME:-$HOME/.local/share/korsai}"
 BIN_DIR="${KORSAI_BIN_DIR:-$HOME/.local/bin}"
 MARKER=".korsai-install"

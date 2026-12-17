@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Rule documentation
-    url: https://github.com/OneMoreLint/korsai/tree/main/docs/rules
+    url: https://github.com/PfauLabs/korsai/tree/main/docs/rules
     about: What each rule reports, when the code is fine as it is, and how to suppress a finding.
   - name: Agent plugin for Claude Code, Codex and Antigravity
     url: https://github.com/PfauLabs/linters-agent-plugins/issues/new/choose
