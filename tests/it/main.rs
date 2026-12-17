@@ -3033,15 +3033,24 @@ fn panic_reachable_from_pub() {
 }
 
 #[test]
-fn panic_reachable_from_pub_points_a_poisoned_lock_at_parking_lot() {
+fn panic_reachable_from_pub_points_a_poisoned_lock_at_the_panics_under_it() {
     let found = reports(
         workspace("panic_reach_evade", None),
         "panic-reachable-from-pub",
     );
     let locked = report(&found, "app::locked");
-    assert!(locked.fix.contains("parking_lot::Mutex"), "{}", locked.fix);
     assert!(
-        locked.legit_if.contains("halfway through an update"),
+        locked.fix.contains("another holder panicked"),
+        "{}",
+        locked.fix
+    );
+    assert!(
+        !locked.fix.contains("parking_lot") && !locked.fix.contains("into_inner"),
+        "{}",
+        locked.fix
+    );
+    assert!(
+        locked.legit_if.contains("panics on purpose"),
         "{}",
         locked.legit_if
     );

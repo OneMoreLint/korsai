@@ -222,7 +222,7 @@ fn report(
     })
 }
 
-const LOCK_FIX: &str = "use `parking_lot::Mutex` or `RwLock`, whose `lock()`, `read()` and `write()` return the guard and cannot fail (a `Condvar` waiting on the lock moves to `parking_lot::Condvar` too); without a new dependency, `.unwrap_or_else(PoisonError::into_inner)` takes the data from a poisoned lock";
+const LOCK_FIX: &str = "a poisoned lock means that another holder panicked while it held the lock; remove the panics from the code that runs under this lock: check the input before you take the lock, return a `Result`, and send or notify after the guard drops";
 
 /// How to make an index or a panicking call impossible by the shape of the code, so the
 /// compiler holds the bound.
@@ -259,7 +259,7 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite]) -> String {
 
 fn legit_if(root: &str, found: &[&PanicSite]) -> String {
     if found.iter().all(|site| site.kind == PanicKind::Poisoned) {
-        "the lock guards data that a panic halfway through an update leaves broken, so stopping is safer than reading it".to_owned()
+        "a holder of this lock panics on purpose, and stopping is safer than a read of the broken data".to_owned()
     } else {
         format!(
             "no input of `{root}` can make it panic and no type of this code can carry why: a contract of another crate, or a constant that the code parses at run time; a check elsewhere in the code is a reason to restructure, not to suppress"

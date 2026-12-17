@@ -11,6 +11,10 @@ All notable changes to `korsai` are documented here. The format follows
 - `time-in-test`: built-in crate model for `madsim` and `madsim-tokio` (`models/madsim.toml`) and a new declarative `time_in_test.paused_test_macros` model field so `#[madsim::test]`, `madsim::runtime::Runtime` / `Builder` tests, and test helpers reachable only from them are recognized as running under a simulated clock (while real `std::thread::sleep` is still reported).
 - `panic-reachable-from-pub`: per-rule ignore options under `[rules.panic-reachable-from-pub]`: `ignore_kinds` (`"poisoned"`, `"unwrap"`, `"indexing"`, `"macro"`, `"assert"`, `"call"`) and `ignore_error_types` (e.g. `["std::sync::PoisonError"]`, supporting re-exports, `std`/`core`/`alloc` aliases, and `::*` wildcards). The facts format changed (`WIRE_VERSION` 47).
 
+### Changed
+
+- `panic-reachable-from-pub`: the fix for a poisoned `Mutex`/`RwLock` no longer suggests `parking_lot` or `PoisonError::into_inner`. It now says to remove the panics from the code that runs under the lock, and the `legit_if` for a deliberate panic is reworded.
+
 ### Fixed
 
 - Diagnostic locations and `^^^^` underlines on tab-indented lines: the driver now consistently records 1-based character columns (`col.0 + 1`) instead of rustc's pre-expanded `col_display + 1`, eliminating double tab expansion and shifted carets in text output, and snippet rendering expands tabs using 4-column tab stops.

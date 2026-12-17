@@ -51,7 +51,7 @@ Reshape invariants into types and iterators first so the compiler enforces themâ
 | a `match` arm is `unreachable!` | a type with only the reachable cases |
 
 - Where external input can fail, return `Option`/`Result` and propagate with `?` (`get`, `checked_*`).
-- For `Mutex::lock` / `RwLock::read`/`write` poisoning, prefer `parking_lot::Mutex`/`RwLock` (and `parking_lot::Condvar`), which cannot poison; without a new dependency, use `.lock().unwrap_or_else(PoisonError::into_inner)`, or keep `unwrap` if a partial update leaves multi-field invariants broken.
+- For `Mutex::lock` / `RwLock::read`/`write` poisoning, remove the panics from the code that runs under the lock: check the input before you take the lock, return a `Result`, and send or notify after the guard drops. Keep `unwrap` only if a holder of the lock panics on purpose and stopping is safer than a read of the broken data.
 - Suppress only for contracts outside the workspace or runtime-parsed constants, not for checks elsewhere in the code.
 
 ## Exemptions & limitations
