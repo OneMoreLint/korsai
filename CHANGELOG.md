@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-17
+
 ### Fixed
 
 - `module-cycle`: skips cycles whose member modules contain only header-detected generated files (cycles involving at least one handwritten module are still reported).
@@ -350,7 +352,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.5...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.6...HEAD
+[0.9.6]: https://github.com/PfauLabs/korsai/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/PfauLabs/korsai/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/PfauLabs/korsai/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/PfauLabs/korsai/compare/v0.9.2...v0.9.3
