@@ -6,6 +6,10 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `wide-directory`: no longer counts header-detected generated files (`file.generated`) as directory members, so directories holding only generated code are not reported and mixed directories are measured by their handwritten files.
+
 ## [0.9.6] - 2026-12-17
 
 ### Fixed
