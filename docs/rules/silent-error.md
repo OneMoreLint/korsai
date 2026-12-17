@@ -7,6 +7,7 @@ Catches production code that throws away a `Result` error without propagating, h
 ## What it catches
 
 - `let _ = <expr returning Result>;` and `.ok();` used as a statement.
+- A dropped `PoisonError`: `if let Ok(g) = m.lock()` or `if let Some(g) = m.lock().ok()` without `else`, `let _ = m.lock();`, and the same for `RwLock::read` and `RwLock::write`.
 - `.unwrap_or(..)`, `.unwrap_or_default()`, and `.unwrap_or_else(|_| ..)` on a `Result` (except when returning `Err(..)`).
 - `Err(_) => {}` (or default/constant) match arms, and `if let Ok(..)` without an `else` for I/O, network, database, and parse errors.
 
@@ -31,6 +32,7 @@ error[silent-error]: `col_locations::arm_dropped` silently discards errors: `Err
 
 ## How to fix
 
+- A `PoisonError` means another holder panicked under the lock and the data it guards may be half updated. Do not drop it: make the code under the lock unable to panic, then propagate the error or stop.
 - Propagate the error with `?` and let the caller decide.
 - Handle it: retry, turn it into a domain error, or fall back with logging.
 - If discarding is genuinely right (best-effort cleanup, closed shutdown channel), document why inline.
@@ -39,7 +41,7 @@ error[silent-error]: `col_locations::arm_dropped` silently discards errors: `Err
 
 - **Benign idioms:** `Drop` impls, tests (including dev-only test-support crates and dev-only features), `Infallible`, `fmt::Error`, `TryFromIntError`, `SystemTimeError`, `chrono::OutOfRangeError`, `VarError`, `AccessError` (`std`/`tokio`), `OnceLock::set` / `OnceCell::set` / `SetOnce::set`, `rustls::crypto::CryptoProvider::install_default`, `EnvFilter::try_from_default_env` / `try_from_env`, `handle.abort()` followed by `let _ = handle.await`, `tokio::time::timeout` around `Notify::notified` or `CancellationToken::cancelled`, `SendError`/`TrySendError`, `flush()`, `stdout`/`stderr` writes, fallbacks directly inside `log::*`/`tracing::*` macros, `.unwrap_or(Err(..))`/`.unwrap_or_else(|_| Err(..))`, and `r.as_ref().map(..).unwrap_or*` (including field projections like `p.read.as_ref()...`) when the same place is handled later in the block.
 - **Crate Models:** Built-in models in `models/` classify additional benign and strict error types; extend them under `[workspace.metadata.korsai.models]` with `benign_error_types` and `strict_errors`.
-- **Logged discards & non-strict `if let Ok`:** Discards that log first at any level (`.map_err(|e| warn!(..)).unwrap_or_default()`, `.inspect_err(..).ok();`, `.unwrap_or_else(|_| { warn!(..); x })`) are delegated to [`log-and-swallow`](log-and-swallow.md); `if let Ok(..)` without `else` is skipped for non-I/O/network/DB/parse errors.
+- **Logged discards & non-strict `if let Ok`:** Discards that log first at any level (`.map_err(|e| warn!(..)).unwrap_or_default()`, `.inspect_err(..).ok();`, `.unwrap_or_else(|_| { warn!(..); x })`) are delegated to [`log-and-swallow`](log-and-swallow.md); `if let Ok(..)` without `else` is skipped for non-I/O/network/DB/parse errors, except `PoisonError`. `try_lock`, `try_read` and `try_write` report `TryLockError`, where `WouldBlock` is a normal outcome, and stay exempt.
 - **Limitations:** Side effects written by a closure or callee (recording failure in captured state, `&mut self` diagnostic buffers, or marker errors like `NothingFound`) are not tracked and require suppression.
 
 ## When the finding is wrong

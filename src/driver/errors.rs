@@ -601,17 +601,28 @@ pub fn detect_expr<'tcx>(
             let ExprKind::Let(let_expr) = cond.kind else {
                 return None;
             };
-            if !is_variant_pat(let_expr.pat, "Ok")
+            let init = peel_await_and_drop(let_expr.init);
+            // `if let Some(g) = m.lock().ok()` drops a `PoisonError` just like `if let Ok(g)`.
+            let (pattern, init, via_ok) = match init.kind {
+                ExprKind::MethodCall(seg, receiver, [], _)
+                    if seg.ident.as_str() == "ok" && is_variant_pat(let_expr.pat, "Some") =>
+                {
+                    ("Some", receiver, true)
+                }
+                _ => ("Ok", let_expr.init, false),
+            };
+            if !is_variant_pat(let_expr.pat, pattern)
                 || !matches!(
-                    peel_await_and_drop(let_expr.init).kind,
+                    peel_await_and_drop(init).kind,
                     ExprKind::Call(..) | ExprKind::MethodCall(..)
                 )
-                || lists_a_directory(tcx, typeck, let_expr.init)
+                || lists_a_directory(tcx, typeck, init)
             {
                 return None;
             }
-            let err_ty = discarded_result(tcx, typeck, let_expr.init, models)?;
-            is_io_or_parse_error(tcx, err_ty, models).then_some(err_ty)
+            let err_ty = discarded_result(tcx, typeck, init, models)?;
+            (is_poison_error(tcx, err_ty) || (!via_ok && is_io_or_parse_error(tcx, err_ty, models)))
+                .then_some(err_ty)
         }
         _ => None,
     }
@@ -843,6 +854,16 @@ pub fn is_error_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, models: &ActiveModel
         return true;
     }
     error_trait(tcx).is_some_and(|error| tcx.non_blanket_impls_for_ty(error, ty).next().is_some())
+}
+
+/// `std::sync::PoisonError`: another holder panicked under the lock, so the data it guards may be
+/// half updated. `try_lock` reports `TryLockError`, whose `WouldBlock` is a normal outcome.
+fn is_poison_error<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    let ty::Adt(adt, _) = ty.kind() else {
+        return false;
+    };
+    STD.contains(&tcx.crate_name(adt.did().krate).as_str())
+        && tcx.item_name(adt.did()).as_str() == "PoisonError"
 }
 
 /// `std::io::Error`, the standard parse errors, and modeled third-party I/O, network, database and

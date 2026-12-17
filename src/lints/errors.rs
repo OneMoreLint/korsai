@@ -40,6 +40,10 @@ pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
         .collect()
 }
 
+fn is_poison(entry: &SwallowedError) -> bool {
+    entry.error == "std::sync::PoisonError" || entry.error == "std::sync::poison::PoisonError"
+}
+
 fn report_silent(
     program: &Program,
     file: FileId,
@@ -48,6 +52,7 @@ fn report_silent(
 ) -> Option<Diagnostic> {
     let path = &program.file(file)?.path;
     let subject = subject(program, file, holder)?;
+    let poisoned = sites.iter().any(|entry| is_poison(entry));
     let sites = sites
         .into_iter()
         .map(|entry| Site {
@@ -55,10 +60,17 @@ fn report_silent(
             column: entry.column,
             end: entry.end,
             label: entry.code.as_str(),
-            here: format!(
-                "`{}` drops a `{}` without returning, logging or explaining it",
-                entry.code, entry.error
-            ),
+            here: if is_poison(entry) {
+                format!(
+                    "`{}` drops a `PoisonError`: another holder panicked under the lock, so the data it guards may be half updated",
+                    entry.code
+                )
+            } else {
+                format!(
+                    "`{}` drops a `{}` without returning, logging or explaining it",
+                    entry.code, entry.error
+                )
+            },
         })
         .collect();
     let summary = summarize_sites(path, sites, "more site");
@@ -70,8 +82,13 @@ fn report_silent(
         location: summary.location,
         evidence: summary.notes,
         fix: format!(
-            "in `{subject}`, replace {} with `?` or real handling; where dropping an error is right, say why in a comment on that line",
-            summary.labels
+            "in `{subject}`, replace {} with `?` or real handling; where dropping an error is right, say why in a comment on that line{}",
+            summary.labels,
+            if poisoned {
+                "; a `PoisonError` means code under the lock panicked, so make that code unable to panic, then propagate the error or stop"
+            } else {
+                ""
+            }
         ),
         legit_if: legit(
             Lint::SilentError,

@@ -1268,6 +1268,15 @@ fn silent_error_new_kinds_and_deliberate_choices() {
         ("narrating_comment_after", "`let _ = fallible()`"),
         ("narrating_comment_in_arm", "`Err(_) => { }`"),
         ("println_fallback", "`fallible().unwrap_or_default()`"),
+        ("poison_if_let_lock", "`if let Ok(guard) = m.lock()`"),
+        ("poison_if_let_read", "`if let Ok(guard) = m.read()`"),
+        ("poison_if_let_write", "`if let Ok(mut guard) = m.write()`"),
+        ("poison_let_wild", "`let _ = m.lock()`"),
+        ("poison_ok_dropped", "`m.lock().ok()`"),
+        (
+            "poison_ok_into_if_let_some",
+            "`if let Some(guard) = m.lock().ok()`",
+        ),
         (
             "sort_by_key_fresh_fallible",
             "`fallible().unwrap_or_default()`",
@@ -4404,6 +4413,8 @@ impl Parent {
         self.child.mutated.push(1);
         if let Ok(mut g) = self.child.locked.lock() {
             *g += 1;
+        } else {
+            self.child.mutated.clear();
         }
     }
 }

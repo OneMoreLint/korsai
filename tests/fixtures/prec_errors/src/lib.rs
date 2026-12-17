@@ -1,5 +1,5 @@
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 #[derive(Debug)]
 pub struct MyErr;
@@ -384,4 +384,88 @@ pub fn sort_by_key_outer_borrowed_unhandled(mut xs: Vec<u32>) -> Vec<u32> {
     let r = fallible();
     xs.sort_by_key(|_| r.as_ref().copied().unwrap_or_default());
     xs
+}
+
+pub fn poison_if_let_lock(m: &Mutex<u32>) {
+    if let Ok(guard) = m.lock() {
+        println!("{}", *guard);
+    }
+}
+
+pub fn poison_if_let_read(m: &RwLock<u32>) {
+    if let Ok(guard) = m.read() {
+        println!("{}", *guard);
+    }
+}
+
+pub fn poison_if_let_write(m: &RwLock<u32>) {
+    if let Ok(mut guard) = m.write() {
+        *guard += 1;
+    }
+}
+
+pub fn poison_ok_into_if_let_some(m: &Mutex<u32>) {
+    if let Some(guard) = m.lock().ok() {
+        println!("{}", *guard);
+    }
+}
+
+pub fn poison_ok_dropped(m: &Mutex<u32>) {
+    m.lock().ok();
+}
+
+pub fn poison_let_wild(m: &Mutex<u32>) {
+    let _ = m.lock();
+}
+
+pub fn poison_if_let_with_else(m: &Mutex<u32>) -> u32 {
+    if let Ok(guard) = m.lock() {
+        *guard
+    } else {
+        0
+    }
+}
+
+pub fn poison_match_handled(m: &Mutex<u32>) -> u32 {
+    match m.lock() {
+        Ok(guard) => *guard,
+        Err(poisoned) => *poisoned.into_inner(),
+    }
+}
+
+pub fn poison_question_mark(m: &Mutex<u32>) -> Option<u32> {
+    let guard = m.lock().ok()?;
+    Some(*guard)
+}
+
+pub fn poison_expect(m: &Mutex<u32>) -> u32 {
+    *m.lock().expect("poisoned")
+}
+
+pub fn try_lock_ignored(m: &Mutex<u32>) {
+    let _ = m.try_lock();
+}
+
+pub fn try_lock_if_let(m: &Mutex<u32>) {
+    if let Ok(guard) = m.try_lock() {
+        println!("{}", *guard);
+    }
+}
+
+pub fn try_read_write_if_let(m: &RwLock<u32>) {
+    if let Ok(guard) = m.try_read() {
+        println!("{}", *guard);
+    }
+    if let Ok(mut guard) = m.try_write() {
+        *guard += 1;
+    }
+}
+
+pub fn non_poison_if_let_stays_skipped() {
+    if let Ok(v) = fallible() {
+        println!("{v}");
+    }
+    if let Some(v) = fallible().ok() {
+        println!("{v}");
+    }
 }
