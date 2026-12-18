@@ -529,7 +529,9 @@ fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
             }
             continue;
         }
-        if trimmed.ends_with("*/") && !trimmed.starts_with("/*") {
+        // The last line of a block comment opened further up; `code; /* note */` opens and
+        // closes on its own line and is code, not a comment line.
+        if trimmed.ends_with("*/") && !trimmed.contains("/*") {
             in_block = true;
             first -= 1;
         } else if trimmed.starts_with("//")
