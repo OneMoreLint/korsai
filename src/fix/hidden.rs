@@ -396,9 +396,12 @@ fn matching(text: &str, open: usize) -> Option<usize> {
 }
 
 /// Where the item, statement, field or arm that starts at `from` ends: after its first
-/// top-level `{ .. }`, or at its `;` or `,`, or where its enclosing block closes.
+/// top-level `{ .. }`, or at its `;` or `,`, or where its enclosing block closes. A comma
+/// between generic arguments (`fn a<T, U>`, `Result<(), E>`) does not end it.
 fn item_end(text: &str, from: usize) -> usize {
     let mut depth = 0_i32;
+    let mut angles = 0_i32;
+    let mut previous = ' ';
     for (at, c) in code_chars(text, from) {
         match c {
             '(' | '[' | '{' => depth += 1,
@@ -408,9 +411,14 @@ fn item_end(text: &str, from: usize) -> usize {
                     return if depth < 0 { at } else { at + 1 };
                 }
             }
-            ';' | ',' if depth == 0 => return at + 1,
+            '<' if depth == 0 => angles += 1,
+            // Not the arrow of `->` or `=>`.
+            '>' if depth == 0 && !matches!(previous, '-' | '=') => angles = (angles - 1).max(0),
+            ';' if depth == 0 => return at + 1,
+            ',' if depth == 0 && angles == 0 => return at + 1,
             _ => {}
         }
+        previous = c;
     }
     text.len()
 }
@@ -610,6 +618,36 @@ mod tests {
             .map(|&(from, to, _)| text.get(from..to).unwrap_or_default())
             .collect();
         assert_eq!(found, ["#[cfg(windows)]\n    set(PROBE);"]);
+    }
+
+    #[test]
+    fn commas_of_generic_arguments_do_not_end_a_gated_item() {
+        let text = concat!(
+            "#[cfg(windows)]\n",
+            "fn a<T, U>() -> Result<(), E> where T: Fn(U) -> U { helper() }\n",
+            "struct S {\n",
+            "    #[cfg(windows)]\n",
+            "    map: HashMap<K, V>,\n",
+            "    other: u8,\n",
+            "}\n",
+            "fn b(x: u8) -> u8 { match x {\n",
+            "    #[cfg(windows)]\n",
+            "    0 => 1,\n",
+            "    _ => 2,\n",
+            "} }\n",
+        );
+        let found: Vec<&str> = gated(text, &mac())
+            .iter()
+            .map(|&(from, to, _)| text.get(from..to).unwrap_or_default())
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "#[cfg(windows)]\nfn a<T, U>() -> Result<(), E> where T: Fn(U) -> U { helper() }",
+                "#[cfg(windows)]\n    map: HashMap<K, V>,",
+                "#[cfg(windows)]\n    0 => 1,",
+            ]
+        );
     }
 
     #[test]
