@@ -6079,3 +6079,33 @@ fn panic_reachable_trait_constants_follow_the_implementation() {
         ])
     );
 }
+
+const RANGE_CALLS_SRC: &str = r"
+use std::ops::RangeInclusive;
+
+fn backwards(high: usize, low: usize) -> RangeInclusive<usize> {
+    low..=high
+}
+
+pub fn bad_range_from_call(bytes: [u8; 8]) -> usize {
+    bytes[backwards(1, 3)].len()
+}
+
+pub fn good_range_literal(bytes: [u8; 8]) -> usize {
+    bytes[1..=3].len()
+}
+
+pub fn good_range_new(bytes: [u8; 8]) -> usize {
+    bytes[RangeInclusive::new(1, 3)].len()
+}
+";
+
+/// Only `a..=b` (`RangeInclusive::new(a, b)`) has the ends it is called with: another function
+/// that returns a `RangeInclusive` can build it from its arguments in any order.
+#[test]
+fn panic_reachable_reads_only_range_literals() {
+    assert_eq!(
+        panic_reach_keys_of("range_calls", RANGE_CALLS_SRC),
+        BTreeSet::from(["range_calls::bad_range_from_call".to_owned()])
+    );
+}
