@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-18
+
 ### Changed
 
 - Public `korsai::Error` is now a structured enum preserving underlying `std::io::Error`, `toml::de::Error`, and `serde_json::Error` sources via `std::error::Error::source()`, and `korsai::render` returns `Result<String, Error>` instead of swallowing JSON/SARIF serialization failures.
@@ -417,7 +419,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.9.9...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/PfauLabs/korsai/compare/v0.9.9...v0.10.0
 [0.9.9]: https://github.com/PfauLabs/korsai/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/PfauLabs/korsai/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/PfauLabs/korsai/compare/v0.9.6...v0.9.7
