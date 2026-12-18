@@ -8,7 +8,7 @@ use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{Expr, ExprKind, MatchSource, QPath};
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::print::with_no_trimmed_paths;
-use rustc_middle::ty::{self, CallerBoundsIterator, Ty, TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, CallerBoundsIterator, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
 use rustc_span::{Span, Symbol, sym};
 use rustc_structures::CrateType;
 
@@ -214,6 +214,12 @@ fn is_channel_crate(
             .contains(tcx.crate_name(krate).as_str())
 }
 
+/// A type without values, such as an empty enum: a `Result` with such an error is always `Ok`.
+/// Generic types count as inhabited.
+pub fn is_uninhabited<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    !ty.has_param() && ty.is_privately_uninhabited(tcx, ty::TypingEnv::fully_monomorphized())
+}
+
 pub fn is_ignored_err_type<'tcx>(
     tcx: TyCtxt<'tcx>,
     err_ty: Ty<'tcx>,
@@ -221,6 +227,7 @@ pub fn is_ignored_err_type<'tcx>(
 ) -> bool {
     match err_ty.kind() {
         ty::Never | ty::Int(_) | ty::Uint(_) | ty::Bool => true,
+        _ if is_uninhabited(tcx, err_ty) => true,
         // The unparsed rest of the input (`Result<char, &OsStr>`): data, not an error.
         ty::Ref(_, inner, _) => match inner.kind() {
             ty::Slice(elem) => matches!(elem.kind(), ty::Uint(ty::UintTy::U8)),
@@ -258,8 +265,8 @@ pub fn is_ignored_err_type<'tcx>(
     }
 }
 
-/// `let _ = self.print(); // Swallow broken pipe errors`, or such a comment on the line above.
-/// Only a comment that states the intent counts: code that comments every line
+/// `let _ = self.print(); // Swallow broken pipe errors`, or such a comment in the `//` lines
+/// right above. Only a comment that states the intent counts: code that comments every line
 /// (`// Try to read config`) says nothing about the discarded error.
 pub fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
     let source_map = tcx.sess.source_map();
@@ -278,21 +285,24 @@ pub fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
         let comments = split_comments(rest).comments;
         !comments.is_empty() && states_intent(&comments)
     });
-    let line_above = first
-        .line
-        .checked_sub(1)
-        .and_then(|line| first.sf.get_line(line))
-        .is_some_and(|text| {
+    // The block of plain `//` lines directly above, up to a blank line, code or a doc comment.
+    let block_above: Vec<String> = (0..first.line)
+        .rev()
+        .map_while(|line| {
+            let text = first.sf.get_line(line)?;
             let text = text.trim_start();
-            !text.starts_with("///")
-                && !text.starts_with("//!")
-                && text.strip_prefix("//").is_some_and(states_intent)
-        });
-    after_end || line_above
+            if text.starts_with("///") || text.starts_with("//!") {
+                return None;
+            }
+            text.strip_prefix("//").map(str::to_owned)
+        })
+        .filter(|comment| !is_suppression(comment))
+        .collect();
+    after_end || (!block_above.is_empty() && states_intent(&block_above.join(" ")))
 }
 
 /// Phrases that say the error is dropped on purpose.
-const INTENT: [&str; 24] = [
+const INTENT: [&str; 26] = [
     "ignore",
     "ignoring",
     "intentional",
@@ -303,6 +313,8 @@ const INTENT: [&str; 24] = [
     "swallow",
     "don't care",
     "not care",
+    "don't really care",
+    "not really care",
     "ok if",
     "okay if",
     "fine if",

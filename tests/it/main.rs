@@ -6566,3 +6566,19 @@ fn proc_macro_written_items_are_not_the_users() {
     )]);
 }
 
+/// A `Result` whose error type has no values drops nothing; an intent comment may span the
+/// block of `//` lines right above the discard.
+#[test]
+fn discards_of_uninhabited_errors_and_explained_blocks() {
+    check(&[case(
+        "swallow_explained",
+        None,
+        &[
+            "error-source-erasure swallow_explained::read_as_text std::fs::read_to_string",
+            "log-and-swallow swallow_explained::write_logged std::fs::write",
+            "silent-error swallow_explained::explained_above_a_blank_line",
+            "silent-error swallow_explained::explained_above_other_code",
+            "silent-error swallow_explained::write_dropped",
+        ],
+    )]);
+}

@@ -22,6 +22,8 @@ All notable changes to `korsai` are documented here. The format follows
 - `panic-reachable-from-pub`: panics in a `proc-macro = true` crate are no longer reported: they run in the compiler and fail the build of the crate that uses the macro.
 - `unwired-code`, `pub-without-workspace-user` and `shim-reexport`: items and re-exports that a proc macro writes are no longer reported, also when the macro gives them the span of a token of its input (`quote_spanned!`), so that they look written by hand at that token: an alias with a bare `#[allow(dead_code)]` written at the attribute that asks for it, a prefix type named after the item it belongs to, or a wrapper function that takes the user's function name and the span of its `fn`. A name or a `pub` not written where its span points is the macro's; the items the macro passes through keep their own names and are still reported, and what the written code uses still counts as used.
 - `panic-reachable-from-pub`: a call that a proc macro writes with the span of a token of its input (a `.expect(..)` placed at the attribute that asks for it) is treated as code of that macro, reported once at a workspace macro's definition and not at all for a macro of a dependency, instead of being reported in the user's code.
+- `silent-error` and `error-source-erasure`: an intent comment counts anywhere in the block of `//` lines right above the discard, not only on the line right above it, and "don't really care" / "do not really care" state intent like "don't care".
+- `silent-error`, `log-and-swallow` and `error-source-erasure`: a `Result` whose error type has no values (an empty enum, also one of the workspace) is no longer reported: discarding, logging or stringifying its error drops nothing.
 
 ## [0.10.0] - 2026-12-18
 
