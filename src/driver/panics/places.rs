@@ -915,10 +915,13 @@ pub(crate) fn range<'tcx>(
         return Some(Range::Full);
     }
     if is(LangItem::RangeInclusiveStruct) {
-        let ExprKind::Call(_, [start, end]) = expr.kind else {
+        // `a..=b` is `RangeInclusive::new(a, b)`; another call can return any range.
+        let ExprKind::Call(maker, [start, end]) = expr.kind else {
             return None;
         };
-        return Some(Range::BetweenInclusive(start, end));
+        return callee(typeck, maker)
+            .is_some_and(|def_id| tcx.is_lang_item(def_id, LangItem::RangeInclusiveNew))
+            .then_some(Range::BetweenInclusive(start, end));
     }
     let ExprKind::Struct(_, fields, _) = expr.kind else {
         return None;

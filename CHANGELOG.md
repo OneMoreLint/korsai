@@ -24,6 +24,8 @@ All notable changes to `korsai` are documented here. The format follows
 - `log-and-swallow`: a doc comment that says what happens when something is "missing" or what runs "without" it again counts as a stated intent (a regression in the last refactor).
 - Dev-only and build-only crate detection: a library that names itself as a dev-dependency, or whose test-helper crate depends back on it, is no longer treated as test or build code, which had silently dropped all of its production findings.
 - Feature gating: a function whose key is shared by several definitions (`connect` of `impl Client<A>` and of `impl Client<B>`) is gated by a dev-only feature only when every definition is, so `test-only-api` no longer reports the ungated one.
+- `panic-reachable-from-pub`: no longer crashes the driver on a trait constant without a default (`v.chunks(T::N)`), and reads a trait constant from the implementation the code uses instead of the trait's default.
+- `panic-reachable-from-pub`: no longer proves an index in bounds from a range returned by another function as if it were `a..=b` of its arguments, from a local bound to `len()` or to another variable after that sequence or variable changed, or from a `saturating_sub` that can be zero on an empty sequence (`v[i.saturating_sub(1)]`, `0..=v.len().saturating_sub(1)`).
 - `panic-reachable-from-pub`: the lock advice no longer becomes "undecided" when a struct pattern skips the lock with `_` or `..` (`let Self(first, _) = self`).
 - `shim-reexport`: the `#[cfg]` sibling of a multi-line grouped `pub use a::{..};` that ends its file is now recognized.
 - `korsai-ignore`: a suppression above `#[attr] item` written on one line no longer also suppresses findings on the next line.

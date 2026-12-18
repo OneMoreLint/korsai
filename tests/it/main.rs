@@ -6128,3 +6128,221 @@ fn lock_patterns_skip_wildcards_and_rest() {
         );
     }
 }
+
+/// The functions `panic-reachable-from-pub` reports in a one-file crate `name` with `src`.
+fn panic_reach_keys_of(name: &str, src: &str) -> BTreeSet<String> {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n"
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("src/lib.rs"), src).unwrap();
+    reports(root, "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect()
+}
+
+const TRAIT_CONSTANTS_SRC: &str = r"
+pub trait Sized4 {
+    const N: usize = 4;
+}
+pub trait Unsized {
+    const N: usize;
+}
+pub struct Zero;
+impl Sized4 for Zero {
+    const N: usize = 0;
+}
+pub struct Four;
+impl Sized4 for Four {}
+pub struct Two;
+impl Sized4 for Two {
+    const N: usize = 2;
+}
+
+pub fn bad_generic_default<T: Sized4>(v: &[u8]) -> usize {
+    v.chunks(T::N).count()
+}
+
+pub fn bad_generic_without_default<T: Unsized>(v: &[u8]) -> usize {
+    v.chunks(T::N).count()
+}
+
+pub fn bad_overridden_zero(v: &[u8]) -> usize {
+    v.chunks(Zero::N).count()
+}
+
+pub fn good_inherited_default(v: &[u8]) -> usize {
+    v.chunks(Four::N).count()
+}
+
+pub fn good_overridden(v: &[u8]) -> usize {
+    v.chunks(<Two as Sized4>::N).count()
+}
+
+pub fn good_free_constant(v: &[u8]) -> usize {
+    const K: usize = 3;
+    v.chunks(K).count()
+}
+";
+
+/// A constant of a trait has the value of the implementation the call site picks, not the
+/// default of the trait, and one without a default (`T::N`) is not evaluated at all.
+#[test]
+fn panic_reachable_trait_constants_follow_the_implementation() {
+    assert_eq!(
+        panic_reach_keys_of("trait_constants", TRAIT_CONSTANTS_SRC),
+        BTreeSet::from([
+            "trait_constants::bad_generic_default".to_owned(),
+            "trait_constants::bad_generic_without_default".to_owned(),
+            "trait_constants::bad_overridden_zero".to_owned(),
+        ])
+    );
+}
+
+const RANGE_CALLS_SRC: &str = r"
+use std::ops::RangeInclusive;
+
+fn backwards(high: usize, low: usize) -> RangeInclusive<usize> {
+    low..=high
+}
+
+pub fn bad_range_from_call(bytes: [u8; 8]) -> usize {
+    bytes[backwards(1, 3)].len()
+}
+
+pub fn good_range_literal(bytes: [u8; 8]) -> usize {
+    bytes[1..=3].len()
+}
+
+pub fn good_range_new(bytes: [u8; 8]) -> usize {
+    bytes[RangeInclusive::new(1, 3)].len()
+}
+";
+
+/// Only `a..=b` (`RangeInclusive::new(a, b)`) has the ends it is called with: another function
+/// that returns a `RangeInclusive` can build it from its arguments in any order.
+#[test]
+fn panic_reachable_reads_only_range_literals() {
+    assert_eq!(
+        panic_reach_keys_of("range_calls", RANGE_CALLS_SRC),
+        BTreeSet::from(["range_calls::bad_range_from_call".to_owned()])
+    );
+}
+
+const STALE_LOCALS_SRC: &str = r"
+pub fn bad_length_read_before_truncate(v: &mut Vec<u8>) -> usize {
+    let n = v.len();
+    v.truncate(1);
+    v[..n].len()
+}
+
+pub fn bad_length_read_before_clear(v: &mut Vec<u8>, i: usize) -> u8 {
+    let n = v.len();
+    v.clear();
+    if i < n { v[i] } else { 0 }
+}
+
+pub fn bad_index_copied_before_change(v: &[u8], mut i: usize) -> u8 {
+    let j = i;
+    i += 5;
+    if j < v.len() { v[i] } else { 0 }
+}
+
+pub fn good_length_local(v: &[u8], i: usize) -> u8 {
+    let n = v.len();
+    if i < n { v[i] } else { 0 }
+}
+
+pub fn good_length_local_loop(v: &[u8]) -> u32 {
+    let n = v.len();
+    let mut sum = 0;
+    for i in 0..n {
+        sum += u32::from(v[i]);
+    }
+    sum
+}
+
+pub fn good_length_local_prefix(v: &mut Vec<u8>) -> usize {
+    let n = v.len();
+    v[0..0].len() + v[..n].len()
+}
+";
+
+/// A local bound to `v.len()` or to another variable holds the value from when the `let` ran:
+/// a change to the place between the `let` and the read leaves the local behind.
+#[test]
+fn panic_reachable_locals_hold_the_value_of_their_let() {
+    assert_eq!(
+        panic_reach_keys_of("stale_locals", STALE_LOCALS_SRC),
+        BTreeSet::from([
+            "stale_locals::bad_index_copied_before_change".to_owned(),
+            "stale_locals::bad_length_read_before_clear".to_owned(),
+            "stale_locals::bad_length_read_before_truncate".to_owned(),
+        ])
+    );
+}
+
+const SATURATING_SRC: &str = r"
+pub fn bad_saturated_index(v: &[u8], i: usize) -> u8 {
+    if i <= v.len() { v[i.saturating_sub(1)] } else { 0 }
+}
+
+pub fn bad_saturated_index_plus_one(v: &[u8], i: usize) -> u8 {
+    if i < v.len() { v[i.saturating_sub(1) + 1] } else { 0 }
+}
+
+pub fn bad_saturated_remove(v: &mut Vec<u8>, i: usize) -> u8 {
+    if i <= v.len() { v.remove(i.saturating_sub(1)) } else { 0 }
+}
+
+pub fn bad_at_most_saturated_length(v: &[u8], i: usize) -> u8 {
+    if i <= v.len().saturating_sub(1) { v[i] } else { 0 }
+}
+
+pub fn bad_inclusive_loop_to_saturated_length(v: &[u8]) -> u32 {
+    let mut sum = 0;
+    for i in 0..=v.len().saturating_sub(1) {
+        sum += u32::from(v[i]);
+    }
+    sum
+}
+
+pub fn good_below_saturated_length(v: &[u8], i: usize) -> u8 {
+    if i < v.len().saturating_sub(1) { v[i + 1] } else { 0 }
+}
+
+pub fn good_above_saturated_length(v: &[u8], i: usize) -> u8 {
+    if v.len().saturating_sub(2) > i { v[i + 2] } else { 0 }
+}
+
+pub fn good_loop_to_saturated_length(v: &[u8]) -> u32 {
+    let mut sum = 0;
+    for i in 0..v.len().saturating_sub(1) {
+        sum += u32::from(v[i + 1]);
+    }
+    sum
+}
+";
+
+/// `x.saturating_sub(k)` is `x - k` only where that does not go below zero: it bounds a value
+/// that is strictly below it, but as an index or a bound that the value may reach it can be
+/// zero on an empty sequence.
+#[test]
+fn panic_reachable_saturating_sub_bounds_only_from_above() {
+    assert_eq!(
+        panic_reach_keys_of("saturating", SATURATING_SRC),
+        BTreeSet::from([
+            "saturating::bad_at_most_saturated_length".to_owned(),
+            "saturating::bad_inclusive_loop_to_saturated_length".to_owned(),
+            "saturating::bad_saturated_index".to_owned(),
+            "saturating::bad_saturated_index_plus_one".to_owned(),
+            "saturating::bad_saturated_remove".to_owned(),
+        ])
+    );
+}

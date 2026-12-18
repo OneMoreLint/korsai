@@ -38,8 +38,8 @@ use super::places::{
     CHECK_VIEWS, ForLoop, ITERS, Place, Range, UNWRAP_VIEWS, callee, calls, enumerated_receiver,
     for_loop, immutable_let_init, int_literal, is_immutable_binding, is_indexable_sequence,
     is_ok_or, is_variant_pattern, length_of, let_init, pattern_init, peel_try_desugar,
-    plain_immutable_binding, range, same_loop, seen, shared_use, unchanged_between, unchanged_in,
-    viewed,
+    plain_immutable_binding, range, same_loop, seen, shared_use, stable_between, unchanged_between,
+    unchanged_in, viewed,
 };
 use super::search::{Bound, Found, ascii_text_len, search_of};
 use crate::paths;
@@ -739,13 +739,6 @@ fn term_of<'tcx>(
         ExprKind::Cast(inner, _) if matches!(typeck.expr_ty(inner).kind(), ty::Uint(_)) => {
             term_of(tcx, typeck, inner, hops, models)
         }
-        // At least `receiver - k`, and only above it where that would be below zero.
-        ExprKind::MethodCall(segment, receiver, [amount], _)
-            if segment.ident.as_str() == "saturating_sub" =>
-        {
-            let value = int_literal(amount)?;
-            term_of(tcx, typeck, receiver, hops, models)?.minus(i128::try_from(value).ok()?)
-        }
         ExprKind::MethodCall(..) => Some(Term {
             base: Base::Len(length_of(tcx, typeck, expr, models)?),
             offset: 0,
@@ -754,9 +747,17 @@ fn term_of<'tcx>(
             let Res::Local(local) = path.res else {
                 return None;
             };
+            // The local holds what its initializer read when the `let` ran: a length or a
+            // variable that has changed since is not what the local holds.
             if hops < 2
                 && let Some(init) = immutable_let_init(tcx, local)
                 && let Some(term) = term_of(tcx, typeck, init, hops + 1, models)
+                && match &term.base {
+                    Base::Zero => true,
+                    Base::Var(place) | Base::Len(place) => {
+                        stable_between(tcx, typeck, place, init, expr)
+                    }
+                }
             {
                 return Some(term);
             }
@@ -771,6 +772,24 @@ fn term_of<'tcx>(
         }),
         _ => None,
     }
+}
+
+/// `expr` as a bound that a value stays strictly below: a term, or `x.saturating_sub(k)` as
+/// `x - k`. Where that would go below zero, the bound is zero and nothing is below it; as any
+/// other bound, `saturating_sub` can be zero where `x - k` is not.
+fn strict_bound_of<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    models: &ActiveModels,
+) -> Option<Term> {
+    if let ExprKind::MethodCall(_, receiver, [amount], _) = expr.kind
+        && calls(tcx, typeck, expr, &["core::num::saturating_sub"])
+    {
+        let amount = i128::try_from(int_literal(amount)?).ok()?;
+        return term_of(tcx, typeck, receiver, 0, models)?.minus(amount);
+    }
+    term_of(tcx, typeck, expr, 0, models)
 }
 
 /// `place` has at least `least` elements at `site`, by the checks that [`index_proven`] reads.
@@ -1546,12 +1565,6 @@ fn compared<'tcx>(
             return;
         }
     }
-    let (Some(left), Some(right)) = (
-        term_of(tcx, typeck, left, 0, models),
-        term_of(tcx, typeck, right, 0, models),
-    ) else {
-        return;
-    };
     let mut emit_pair = |small: Term, big: Term| {
         if let Base::Len(place) = big.base
             && !matches!(small.base, Base::Len(_))
@@ -1562,18 +1575,27 @@ fn compared<'tcx>(
         }
     };
     // As `small + 1 <= big` or `small <= big`.
+    if matches!(op, BinOpKind::Lt | BinOpKind::Gt) {
+        let (small, big) = if op == BinOpKind::Lt {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        if let Some(small) = term_of(tcx, typeck, small, 0, models).and_then(|small| small.plus(1))
+            && let Some(big) = strict_bound_of(tcx, typeck, big, models)
+        {
+            emit_pair(small, big);
+        }
+        return;
+    }
+    let (Some(left), Some(right)) = (
+        term_of(tcx, typeck, left, 0, models),
+        term_of(tcx, typeck, right, 0, models),
+    ) else {
+        return;
+    };
     match op {
-        BinOpKind::Lt => {
-            if let Some(small) = left.plus(1) {
-                emit_pair(small, right);
-            }
-        }
         BinOpKind::Le => emit_pair(left, right),
-        BinOpKind::Gt => {
-            if let Some(small) = right.plus(1) {
-                emit_pair(small, left);
-            }
-        }
         BinOpKind::Ge => emit_pair(right, left),
         BinOpKind::Eq => {
             emit_pair(left.clone(), right.clone());
@@ -1812,11 +1834,10 @@ fn range_end<'tcx>(
         iterable = receiver;
     }
     let (end, inclusive) = match range(tcx, typeck, iterable)? {
-        Range::Between(_, end) => (end, false),
-        Range::BetweenInclusive(_, end) => (end, true),
+        Range::Between(_, end) => (strict_bound_of(tcx, typeck, end, models)?, false),
+        Range::BetweenInclusive(_, end) => (term_of(tcx, typeck, end, 0, models)?, true),
         _ => return None,
     };
-    let end = term_of(tcx, typeck, end, 0, models)?;
     let Base::Len(of) = &end.base else {
         return None;
     };
