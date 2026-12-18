@@ -240,7 +240,9 @@ impl<'tcx> Finder<'_, 'tcx> {
         let tcx = self.tcx;
         let owner = self.typeck.hir_owner.def_id;
         let source = conversion.source;
+        // An error type without values never reaches the conversion.
         if !errors::carries_chain(tcx, owner, source, self.models)
+            || errors::is_uninhabited(tcx, source)
             || !self.can_be_kept(owner, source)
         {
             return;

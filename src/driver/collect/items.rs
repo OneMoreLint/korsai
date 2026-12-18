@@ -190,7 +190,11 @@ impl Definitions<'_> {
         if let Some(target) = &target {
             self.import_path(cx, def_id, target, &segments, (file.clone(), line, column));
         }
-        if !self.production {
+        // A re-export that a macro writes is not the user's to delete.
+        if !self.production
+            || is_non_include_macro(span)
+            || name.is_some_and(|ident| hir_util::respanned(cx.tcx, ident))
+        {
             return;
         }
         let Some(current) = cx.keys.package_for_def(def_id.to_def_id()) else {
@@ -315,7 +319,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             owner: self.keys.module_path(def_id),
             name: item.kind.ident().map_or(item.span, |ident| ident.span),
             exported: self.tcx.effective_visibilities(()).is_reachable(local_did),
-            from_macro: is_non_include_macro(item.span),
+            from_macro: is_non_include_macro(item.span)
+                || hir_util::respanned_item(self.tcx, local_did),
         };
         if let ItemKind::Impl(imp) = &item.kind {
             self.impl_items(local_did, imp, &written.owner);
@@ -335,6 +340,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     if let Some(variant_key) = self.keys.key_for_def(variant.def_id.to_def_id()) {
                         let at = Written {
                             name: variant.ident.span,
+                            from_macro: written.from_macro
+                                || hir_util::respanned(self.tcx, variant.ident),
                             ..written.clone()
                         };
                         let raw =
@@ -379,7 +386,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
     }
 
     fn alias_reexport(&mut self, local_did: LocalDefId, key: &CanonicalKey, written: &Written) {
-        if !self.out.production {
+        if !self.out.production || written.from_macro {
             return;
         }
         let ty = self
@@ -482,6 +489,8 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             if let Some(item_key) = self.keys.key_for_def(trait_item.owner_id.to_def_id()) {
                 let at = Written {
                     name: trait_item.ident.span,
+                    from_macro: written.from_macro
+                        || hir_util::respanned_item(self.tcx, trait_item.owner_id.def_id),
                     ..written.clone()
                 };
                 let mut raw =
@@ -634,7 +643,9 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                 name: impl_item.ident.span,
                 exported: self.tcx.effective_visibilities(()).is_reachable(local_did)
                     || (public && parent_exported),
-                from_macro: impl_from_macro || is_non_include_macro(impl_item.span),
+                from_macro: impl_from_macro
+                    || is_non_include_macro(impl_item.span)
+                    || hir_util::respanned_item(self.tcx, local_did),
             };
             let is_extern = matches!(
                 &impl_item.kind,

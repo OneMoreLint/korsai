@@ -87,7 +87,8 @@ fn skipped(cx: &Cx<'_, '_>, span: Span) -> bool {
 
 impl<'tcx> Collector<'tcx> for Panics {
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
-        if skipped(cx, call.expr.span) {
+        let written = |span| panics::as_expanded(cx.tcx, call.expr, span);
+        if skipped(cx, written(call.expr.span)) {
             return;
         }
         if let Some(hit) = panics::panicking_call(
@@ -98,7 +99,8 @@ impl<'tcx> Collector<'tcx> for Panics {
             cx.models,
         ) {
             if !panics::in_const_context(cx.tcx, call.expr.hir_id) {
-                self.site(cx, call.expr.hir_id, call.span.to(call.expr.span), hit);
+                let span = written(call.span.to(call.expr.span));
+                self.site(cx, call.expr.hir_id, span, hit);
             }
             return;
         }

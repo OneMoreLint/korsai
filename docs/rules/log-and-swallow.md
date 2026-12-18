@@ -42,6 +42,7 @@ warning[log-and-swallow]: `swallow_log::load_config` logs the `std::io::Error` f
 ## Exemptions & limitations
 
 - **Documented intent:** Any comment inside the handling branch, a `//` comment on the line above the branch/arm/statement, or a doc comment mentioning failure/fallback (`fail`, `error`, `panic`, `unread`, `not read`, `unavailable`, `missing`, `without`, `fallback`, `falls back`, `best effort`, `ignore`, `warn`) outside `# Errors`/`# Panics` sections silences the finding.
+- **Errors without values:** A `Result` whose error type has no values (`Infallible`, an empty enum) never takes the logging branch and is not reported.
 - **Expected-outcome log levels:** `debug!`, `info!`, `trace!`, and `log!`/`event!` with a level argument are treated as expected outcomes and never reported (by this rule or `silent-error`).
 - **Scope:** Functions returning `Option` (cannot carry the error), conditional steps (`if dirty { .. }`), and fallbacks followed by more fallible reads are skipped; findings are warnings because deliberate degradation is common in polling loops and secondary steps.
 - **Limitations:** Cannot tell if the enclosing function is one iteration of an event loop (judged by return type only); custom logging helpers (`self.log_error(&e)`) are not recognized.

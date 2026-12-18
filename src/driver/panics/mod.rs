@@ -35,12 +35,13 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{ConstContext, Expr, ExprKind, HirId, Pat, PatKind, QPath};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
+use rustc_span::hygiene::{ExpnId, SyntaxContext, Transparency};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::WirePanicKind;
 
-use crate::paths;
+use crate::{hir_util, paths};
 use bounds::Bounds;
 use places::{calls, immutable_let_init};
 
@@ -766,6 +767,27 @@ pub fn written_by_workspace_macro(
         }
         at = expn.call_site;
     }
+}
+
+/// The span of a call that a proc macro wrote with the span of a token of its input
+/// (`quote_spanned!`), so that it looks written by hand: the callee's name is not written at its
+/// span. It gets the expansion of the macro that defined the item around it, and is judged like
+/// other code of that macro. `span` itself for a call written by hand.
+pub fn as_expanded(tcx: TyCtxt<'_>, call: &Expr<'_>, span: Span) -> Span {
+    let name = match call.kind {
+        ExprKind::MethodCall(segment, ..) => Some(segment.ident),
+        ExprKind::Call(callee, _) => match callee.kind {
+            ExprKind::Path(QPath::Resolved(_, path)) => path.segments.last().map(|s| s.ident),
+            ExprKind::Path(QPath::TypeRelative(_, segment)) => Some(segment.ident),
+            _ => None,
+        },
+        _ => None,
+    };
+    let expn = tcx.expn_that_defined(call.hir_id.owner.to_def_id());
+    if expn == ExpnId::root() || !name.is_some_and(|name| hir_util::respanned(tcx, name)) {
+        return span;
+    }
+    span.with_ctxt(SyntaxContext::root().apply_mark(expn, Transparency::Opaque))
 }
 
 /// Code that a macro of a dependency wrote, such as the `unwrap` inside `serde_json::json!` or

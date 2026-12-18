@@ -11,7 +11,7 @@ All notable changes to `korsai` are documented here. The format follows
 - A workspace in which some packages do not compile (a build script that needs a missing `protoc`, say) is no longer all or nothing: `korsai check` prints the errors and which packages failed, reports the findings of the rules that judge code where it is written (`silent-error`, `blocking-in-async`, `module-cycle`, ...) for the packages that compiled, skips the rules that need the whole workspace (`unwired-code`, `pub-without-workspace-user`, `shim-reexport`, ...), and still exits with code `2`. `korsai fix` and `--write-baseline` still need a workspace that compiles.
 - `panic-reachable-from-pub`: code that a proc macro of another workspace crate writes is reported once, at the macro's definition, like a workspace `macro_rules!` body, instead of once per item the macro expands on.
 - `panic-reachable-from-pub`: one place of the source that a macro compiles into many functions (one impl per tuple arity with `impl_for_tuples`) is one finding, in the function closest to the public API, with the number of functions as evidence.
-- Facts wire format updated (`WIRE_VERSION` 54).
+- Facts wire format updated (`WIRE_VERSION` 55).
 
 ### Fixed
 
@@ -20,6 +20,10 @@ All notable changes to `korsai` are documented here. The format follows
 - `shim-reexport`: a `pub use` in an `include!`d file that holds nothing else no longer comes out without a location, or merged with another such `pub use` on the same line and column; it points at the `pub use`, and is not reported when the file is build script output.
 - `panic-reachable-from-pub`: a match arm whose pattern needs a value of an uninhabited type (`Self::Unused(_, Never) => unreachable!()`) and `unwrap`/`expect` on a `Result` whose error type is uninhabited (`Infallible`, `!`, an empty enum) are no longer reported.
 - `panic-reachable-from-pub`: panics in a `proc-macro = true` crate are no longer reported: they run in the compiler and fail the build of the crate that uses the macro.
+- `unwired-code`, `pub-without-workspace-user` and `shim-reexport`: items and re-exports that a proc macro writes are no longer reported, also when the macro gives them the span of a token of its input (`quote_spanned!`), so that they look written by hand at that token: an alias with a bare `#[allow(dead_code)]` written at the attribute that asks for it, a prefix type named after the item it belongs to, or a wrapper function that takes the user's function name and the span of its `fn`. A name or a `pub` not written where its span points is the macro's; the items the macro passes through keep their own names and are still reported, and what the written code uses still counts as used.
+- `panic-reachable-from-pub`: a call that a proc macro writes with the span of a token of its input (a `.expect(..)` placed at the attribute that asks for it) is treated as code of that macro, reported once at a workspace macro's definition and not at all for a macro of a dependency, instead of being reported in the user's code.
+- `silent-error` and `error-source-erasure`: an intent comment counts anywhere in the block of `//` lines right above the discard, not only on the line right above it, and "don't really care" / "do not really care" state intent like "don't care".
+- `silent-error`, `log-and-swallow` and `error-source-erasure`: a `Result` whose error type has no values (an empty enum, also one of the workspace) is no longer reported: discarding, logging or stringifying its error drops nothing.
 
 ## [0.10.0] - 2026-12-18
 

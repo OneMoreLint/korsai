@@ -43,6 +43,7 @@ error[error-source-erasure]: `erasure_map_err::read_to_string_lossy` turns the `
 
 ## Exemptions & limitations
 
+- **Errors without values:** A source error type without values (`Infallible`, an empty enum) never reaches the conversion and is not reported.
 - **Intentional drops & redaction:** `map_err(|_| X::Something)` and text transformed through a function before wrapping (`anyhow!("{}", redact(&e.to_string()))`) are skipped.
 - **Structured inspection:** Passing the error to a function (`report(&e)`), reading a field (`e.path`), or calling data-reading methods (`e.kind()`, `e.path()`) is assumed to preserve needed info.
 - **Foreign boundaries:** Foreign targets without a sibling `Error`/`Into<Box<dyn Error>>` constructor count as text-only (`serde::de::Error::custom`, `PyErr`, `JsValue`); constructors taking a concrete `Box<dyn Error>` (`tonic::Status::from_error`) are not recognized.
@@ -56,4 +57,4 @@ If the finding's `legit if:` holds, suppress inline with a reason (or `// korsai
 // korsai-ignore[error-source-erasure]: <reason>
 ```
 
-An intent comment (`// intentionally drop the error: ...`) on the line above or inside the closure/branch also silences the finding.
+An intent comment (`// intentionally drop the error: ...`) in the block of `//` lines directly above, or inside the closure/branch, also silences the finding.
