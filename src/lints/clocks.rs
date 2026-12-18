@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::report::{Site, legit, subject, summarize_sites};
 use super::{Diagnostic, Lint};
-use crate::facts::{ClockContextKind, ClockUse, FileId, Item, ItemId, ItemKind, Program};
+use crate::facts::{
+    ClockContextKind, ClockUse, FileId, Item, ItemFlags, ItemId, ItemKind, Program,
+};
 
 const PROPAGATION_DEPTH: usize = 8;
 
@@ -119,7 +121,9 @@ impl<'a> ClockGraph<'a> {
 
         // Upward: a test calling a helper that pauses Tokio's clock runs paused too.
         propagate_up_set(&incoming, &mut paused, |_, callee| {
-            !program.item(callee).is_some_and(|item| item.own_test)
+            !program
+                .item(callee)
+                .is_some_and(|item| item.flags.contains(ItemFlags::OWN_TEST))
         });
         // Downward: a test helper whose every caller runs paused runs paused too.
         propagate_down_set(&incoming, &helper_callees, &mut paused);
@@ -171,7 +175,7 @@ fn is_test_helper(program: &Program, id: ItemId) -> bool {
     let Some(item) = program.item(id) else {
         return false;
     };
-    if item.kind != ItemKind::Function || item.own_test {
+    if item.kind != ItemKind::Function || item.flags.contains(ItemFlags::OWN_TEST) {
         return false;
     }
     item.is_test()

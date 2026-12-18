@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::report::{counted, item_display, legit};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{
-    BoundKind, BoundSite, GenericParam, InstanceArg, ItemId, ItemKind, Program, TestInstance, TyArg,
+    BoundKind, BoundSite, GenericParam, InstanceArg, ItemFlags, ItemId, ItemKind, Program,
+    TestInstance, TyArg,
 };
 use crate::settings::{SelfScope, SingleImplTraitOptions};
 
@@ -235,10 +236,7 @@ impl<'p> Uses<'p> {
         let mut impls: HashMap<ItemId, (ItemId, Option<ItemId>)> = HashMap::new();
         let mut prod_impls: HashMap<ItemId, Vec<Option<ItemId>>> = HashMap::new();
         for imp in &program.trait_impls {
-            let self_type = imp
-                .self_key
-                .as_ref()
-                .and_then(|key| program.item_ids.get(key).copied());
+            let self_type = imp.self_key;
             if let Some(impl_item) = imp.impl_item {
                 impls.insert(impl_item, (imp.trait_item, self_type));
             }
@@ -349,7 +347,9 @@ impl<'p> Uses<'p> {
                 }
                 &BoundKind::Param(param) => {
                     let owner = program.item(param.owner)?;
-                    if owner.trait_impl || program.used_outside(param.owner) {
+                    if owner.flags.contains(ItemFlags::TRAIT_IMPL)
+                        || program.used_outside(param.owner)
+                    {
                         return None;
                     }
                     let set = program.instance_sets.get(&param);

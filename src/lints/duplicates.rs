@@ -5,7 +5,9 @@ use super::report::{
 };
 use super::{Diagnostic, Lint, Location};
 use crate::diagnostic::{Change, Edit};
-use crate::facts::{BodyHash, Callee, ItemId, NodeId, Program, Reference, Wrapper};
+use crate::facts::{
+    BodyHash, Callee, ItemFlags, ItemId, NodeId, Program, RefFlags, Reference, Wrapper,
+};
 
 /// Bodies with fewer expressions are too small to call a copy (`self.items.len()`).
 const MIN_EXACT_SIZE: u32 = 8;
@@ -106,7 +108,7 @@ fn merge_getters(
     let Some(keep) = getters.iter().copied().max_by_key(|&id| {
         let item = program.item(id);
         (
-            item.is_some_and(|item| item.exported),
+            item.is_some_and(|item| item.flags.contains(ItemFlags::EXPORTED)),
             bare_name(program, id) == Some(field),
             calls(id).len(),
             std::cmp::Reverse(id),
@@ -123,7 +125,10 @@ fn merge_getters(
             return Vec::new();
         };
         for &call in calls(other) {
-            let Some(file) = program.file(call.file).filter(|_| !call.foreign_macro) else {
+            let Some(file) = program
+                .file(call.file)
+                .filter(|_| !call.flags.contains(RefFlags::FOREIGN_MACRO))
+            else {
                 return Vec::new();
             };
             edits.push(Edit {
@@ -461,7 +466,10 @@ fn body_diagnostic(
 }
 
 fn exported_note(program: &Program, original: ItemId) -> &'static str {
-    if program.item(original).is_some_and(|item| item.exported) {
+    if program
+        .item(original)
+        .is_some_and(|item| item.flags.contains(ItemFlags::EXPORTED))
+    {
         ""
     } else {
         " (make it public first)"

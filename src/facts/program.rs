@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::tree::{NodeId, Tree};
 pub use crate::wire::{
-    BoolArgVia, ClockContextKind, RawAwaitSite, RawCrateAllow as CrateAllow, ReexportKind,
-    WireArgKind as ArgKind, WireFieldFacts as FieldFacts, WireItemKind as ItemKind,
-    WirePanicKind as PanicKind, WireVis as Visibility,
+    BoolArgVia, ClockContextKind, ItemFlags, RawAwaitSite, RawCrateAllow as CrateAllow,
+    ReexportKind, RefFlags, WireArgKind as ArgKind, WireFieldFacts as FieldFacts,
+    WireItemKind as ItemKind, WirePanicKind as PanicKind, WireVis as Visibility,
 };
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
@@ -119,7 +119,6 @@ pub struct File {
     pub prod_lines: usize,
 }
 
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 pub struct Item {
     pub name: String,
@@ -129,18 +128,7 @@ pub struct Item {
     pub file: Option<FileId>,
     pub line: u32,
     pub column: u32,
-    pub trait_impl: bool,
-    pub takes_self: bool,
-    pub own_test: bool,
-    pub exported: bool,
-    pub allow_dead_code: bool,
-    pub dead_code_justified: bool,
-    pub is_entry_or_ffi: bool,
-    pub is_async: bool,
-    pub async_like: bool,
-    pub stringly_error: bool,
-    pub from_macro: bool,
-    pub is_cli_dto: bool,
+    pub flags: ItemFlags,
     pub gate: Gate,
     pub field: Option<FieldFacts>,
     /// The crate-root allow that silences this item.
@@ -176,7 +164,6 @@ pub enum Gate {
     TestScope,
 }
 
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct Reference {
     pub file: FileId,
@@ -186,12 +173,7 @@ pub struct Reference {
     pub holder: Option<ItemId>,
     pub item: ItemId,
     pub copies: bool,
-    pub test: bool,
-    pub offloaded: bool,
-    /// Written by another package's macro: counts for liveness, not for module structure.
-    pub foreign_macro: bool,
-    /// Runs only with debug assertions on.
-    pub debug_only: bool,
+    pub flags: RefFlags,
     /// The kind of the target the reference is written in.
     pub unit: TargetKind,
 }
@@ -293,7 +275,7 @@ pub struct PanicSite {
     /// The workspace `macro_rules!` whose body the place is in, such as `dep::must!`.
     pub macro_body: Option<String>,
     /// The innermost closure that holds the place, inside its function.
-    pub closure: Option<crate::wire::WireSpan>,
+    pub closure: Option<WireSpan>,
 }
 
 #[derive(Debug, Clone)]
@@ -314,7 +296,7 @@ pub struct TraitImpl {
     pub impl_item: Option<ItemId>,
     pub self_in_trait_crate: bool,
     /// The `Self` type, when it is a type of the workspace.
-    pub self_key: Option<CanonicalKey>,
+    pub self_key: Option<ItemId>,
     pub is_blanket: bool,
     pub test: bool,
 }
@@ -609,7 +591,7 @@ impl Program {
     /// arguments at such a call, not the implementation's.
     pub fn filled_by_dispatch(&self, owner: ItemId) -> bool {
         self.item(owner).is_some_and(|item| {
-            item.trait_impl
+            item.flags.contains(ItemFlags::TRAIT_IMPL)
                 || self.trait_ids.contains(&owner)
                 || item
                     .parent
@@ -622,6 +604,14 @@ impl Program {
         self.children_of.get(id.index()).map_or(&[], Vec::as_slice)
     }
 
+    /// Iterates every item paired with its [`ItemId`].
+    pub fn iter_items(&self) -> impl Iterator<Item = (ItemId, &Item)> {
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (ItemId::new(index), item))
+    }
+
     /// An item that code outside the workspace can name: exported by a package a registry
     /// would accept. For an impl, its type.
     pub fn used_outside(&self, id: ItemId) -> bool {
@@ -631,7 +621,7 @@ impl Program {
         if item.kind == ItemKind::Impl {
             return item.parent.is_some_and(|parent| self.used_outside(parent));
         }
-        item.exported
+        item.flags.contains(ItemFlags::EXPORTED)
             && self
                 .tree
                 .package_of(item.owner)
@@ -666,7 +656,7 @@ impl Program {
 }
 
 impl ItemId {
-    pub fn new(index: usize) -> ItemId {
+    pub(super) fn new(index: usize) -> ItemId {
         ItemId(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
@@ -676,8 +666,13 @@ impl ItemId {
 }
 
 impl FileId {
-    pub fn new(index: usize) -> FileId {
+    pub(super) fn new(index: usize) -> FileId {
         FileId(u32::try_from(index).unwrap_or(u32::MAX))
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test(index: u32) -> FileId {
+        FileId(index)
     }
 
     pub fn index(self) -> usize {
@@ -695,6 +690,6 @@ pub struct ConfigField {
 /// Where a field is first read: in production code, and in test code.
 #[derive(Debug, Clone, Default)]
 pub struct FieldReads {
-    pub production: Option<(String, u32, u32)>,
-    pub test: Option<(String, u32, u32)>,
+    pub production: Option<(FileId, u32, u32)>,
+    pub test: Option<(FileId, u32, u32)>,
 }

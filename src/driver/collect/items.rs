@@ -16,8 +16,8 @@ use rustc_middle::ty::{self, GenericArgKind, TyCtxt};
 use rustc_span::{BytePos, ExpnKind, Ident, MacroKind, Span, Symbol, kw};
 
 use korsai::wire::{
-    CanonicalKey, CrateFacts, RawCrateAllow, RawImportPath, RawItem, RawReexport, RawTraitImpl,
-    RawTraitInfo, ReexportKind, WireFieldFacts, WireItemKind, WirePoint, WireVis,
+    CanonicalKey, CrateFacts, ItemFlags, RawCrateAllow, RawImportPath, RawItem, RawReexport,
+    RawTraitImpl, RawTraitInfo, ReexportKind, WireFieldFacts, WireItemKind, WirePoint, WireVis,
 };
 
 use crate::blocking;
@@ -344,7 +344,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     raw.sig_types = self.keys.ty_item_sig_types(item_ty, ty);
                 }
                 self.set_dead_code(&mut raw, local_did);
-                raw.is_entry_or_ffi = ffi;
+                raw.flags.set(ItemFlags::ENTRY_OR_FFI, ffi);
                 self.out.items.push(raw);
             }
             ItemKind::Fn { sig, body, .. } => self.function(item, key, &written, sig, *body),
@@ -412,11 +412,17 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             raw.sig_types = self.keys.hir_bounds_sig_types(generics, &[], None);
         }
         self.set_dead_code(&mut raw, local_did);
-        raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, &key.name, span)
-            || self
-                .scan
-                .is_uniffi_export(&["INTERFACE", "RECORD", "ENUM", "ERROR"], &key.name);
-        raw.is_cli_dto = self.scan.cli_dto_types.contains(&local_did.to_def_id());
+        raw.flags.set(
+            ItemFlags::ENTRY_OR_FFI,
+            errors::is_entry_or_ffi(self.tcx, local_did, &key.name, span)
+                || self
+                    .scan
+                    .is_uniffi_export(&["INTERFACE", "RECORD", "ENUM", "ERROR"], &key.name),
+        );
+        raw.flags.set(
+            ItemFlags::CLI_DTO,
+            self.scan.cli_dto_types.contains(&local_did.to_def_id()),
+        );
         self.out.items.push(raw);
     }
 
@@ -454,7 +460,10 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                 };
                 let mut raw =
                     self.raw(trait_item.owner_id.def_id, item_key, Some(key.clone()), &at);
-                raw.takes_self = matches!(&trait_item.kind, TraitItemKind::Fn(sig, _) if sig.decl.implicit_self().has_implicit_self());
+                raw.flags.set(
+                    ItemFlags::TAKES_SELF,
+                    matches!(&trait_item.kind, TraitItemKind::Fn(sig, _) if sig.decl.implicit_self().has_implicit_self()),
+                );
                 if self.out.production && written.exported {
                     raw.sig_types = match &trait_item.kind {
                         TraitItemKind::Fn(..) => self.keys.fn_sig_types(trait_item.owner_id.def_id),
@@ -493,17 +502,25 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             || is_wasm_bindgen_export(&self.scan.wasm_exports, &key.name)
             || self.scan.is_uniffi_export(&["FUNC"], &key.name);
         let mut raw = self.raw(local_did, key, None, written);
-        raw.takes_self = sig.decl.implicit_self().has_implicit_self();
-        raw.own_test = own_test;
+        raw.flags.set(
+            ItemFlags::TAKES_SELF,
+            sig.decl.implicit_self().has_implicit_self(),
+        );
+        raw.flags.set(ItemFlags::OWN_TEST, own_test);
         self.set_dead_code(&mut raw, local_did);
-        raw.is_entry_or_ffi = ffi;
-        raw.is_async = is_async;
-        raw.async_like =
-            !is_async && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(body));
-        raw.stringly_error = !own_test
-            && self.tcx.visibility(local_did).is_public()
-            && !ffi
-            && errors::is_stringly_error_fn(self.tcx, local_did, is_async);
+        raw.flags.set(ItemFlags::ENTRY_OR_FFI, ffi);
+        raw.flags.set(ItemFlags::ASYNC, is_async);
+        raw.flags.set(
+            ItemFlags::ASYNC_LIKE,
+            !is_async && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(body)),
+        );
+        raw.flags.set(
+            ItemFlags::STRINGLY_ERROR,
+            !own_test
+                && self.tcx.visibility(local_did).is_public()
+                && !ffi
+                && errors::is_stringly_error_fn(self.tcx, local_did, is_async),
+        );
         self.out.items.push(raw);
     }
 
@@ -564,7 +581,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             local_target.clone(),
             &header,
         );
-        raw.trait_impl = trait_impl;
+        raw.flags.set(ItemFlags::TRAIT_IMPL, trait_impl);
         self.out.items.push(raw);
         let parent = local_target.unwrap_or(impl_key);
         let parent_exported = !trait_impl && impl_target_is_exported(self.tcx, impl_did);
@@ -606,17 +623,25 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                         .is_uniffi_export(&["METHOD", "CONSTRUCTOR"], &format!("{object}_{name}"))
                 });
             let mut raw = self.raw(local_did, key, Some(parent.clone()), &written);
-            raw.trait_impl = trait_impl;
+            raw.flags.set(ItemFlags::TRAIT_IMPL, trait_impl);
             self.set_dead_code(&mut raw, local_did);
-            raw.is_entry_or_ffi = ffi;
+            raw.flags.set(ItemFlags::ENTRY_OR_FFI, ffi);
             if let ImplItemKind::Fn(sig, body) = &impl_item.kind {
                 let is_async = sig.header.is_async();
-                raw.takes_self = sig.decl.implicit_self().has_implicit_self();
-                raw.is_async = is_async;
-                raw.async_like = !is_async
-                    && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body));
-                raw.stringly_error =
-                    public && !ffi && errors::is_stringly_error_fn(self.tcx, local_did, is_async);
+                raw.flags.set(
+                    ItemFlags::TAKES_SELF,
+                    sig.decl.implicit_self().has_implicit_self(),
+                );
+                raw.flags.set(ItemFlags::ASYNC, is_async);
+                raw.flags.set(
+                    ItemFlags::ASYNC_LIKE,
+                    !is_async
+                        && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body)),
+                );
+                raw.flags.set(
+                    ItemFlags::STRINGLY_ERROR,
+                    public && !ffi && errors::is_stringly_error_fn(self.tcx, local_did, is_async),
+                );
             }
             self.out.items.push(raw);
         }
@@ -635,31 +660,21 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         } else {
             visibility(self.tcx, self.keys, local_did)
         };
+        let mut flags = ItemFlags::EMPTY;
+        flags.set(ItemFlags::EXPORTED, written.exported);
+        flags.set(ItemFlags::FROM_MACRO, written.from_macro);
         RawItem {
             visibility,
             vis_scope,
             cfg_features: cfg_features(self.tcx, local_did),
             pub_at: pub_at(self.tcx, local_did),
             extent: extent(self.tcx, local_did),
-            name: key.name.clone(),
             owner: written.owner.clone(),
-            kind: key.kind,
             parent,
             file,
             line,
             column,
-            trait_impl: false,
-            takes_self: false,
-            own_test: false,
-            exported: written.exported,
-            allow_dead_code: false,
-            dead_code_justified: false,
-            is_entry_or_ffi: false,
-            is_async: false,
-            async_like: false,
-            stringly_error: false,
-            from_macro: written.from_macro,
-            is_cli_dto: false,
+            flags,
             field: None,
             crate_allow: None,
             sig_types: Vec::new(),
@@ -672,8 +687,12 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
     fn set_dead_code(&self, raw: &mut RawItem, local_did: LocalDefId) {
         use errors::DeadCodeSuppression::{Bare, CrateRoot, Justified};
         let suppression = errors::dead_code_suppression(self.tcx, local_did);
-        raw.allow_dead_code = suppression == Bare;
-        raw.dead_code_justified = matches!(suppression, Justified | CrateRoot { .. });
+        raw.flags
+            .set(ItemFlags::ALLOW_DEAD_CODE, suppression == Bare);
+        raw.flags.set(
+            ItemFlags::DEAD_CODE_JUSTIFIED,
+            matches!(suppression, Justified | CrateRoot { .. }),
+        );
         raw.crate_allow = match suppression {
             CrateRoot { span, lint } => {
                 let (file, line, column) = self.sites.definition(span);

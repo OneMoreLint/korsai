@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::report::{counted, item_display};
 use super::unwired::Liveness;
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{CrateAllow, ItemId, Program};
+use crate::facts::{CrateAllow, Program};
 
 const SHOWN: usize = 10;
 
@@ -15,8 +15,7 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         return Vec::new();
     }
     let mut hidden: BTreeMap<&CrateAllow, Vec<String>> = BTreeMap::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    for (id, item) in program.iter_items() {
         // `Liveness` already applies the rule's exemptions.
         let Some(allow) = item
             .crate_allow

@@ -45,7 +45,6 @@ impl SwallowedErrors {
             // The discard is in a file of this crate, written by hand: its source is at hand.
             code: one_line(cx.tcx, code, QUOTED).unwrap_or_default(),
             error: types::path_text(cx.tcx, error),
-            in_test: cx.scope.test,
             cfg_features: cx.scope.cfg_features.clone(),
         });
     }

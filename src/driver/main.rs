@@ -41,8 +41,9 @@ use rustc_middle::ty::TyCtxt;
 use rustc_session::Session;
 use rustc_span::Symbol;
 
+use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{BUG_REPORT_URL, TargetInfo, WIRE_VERSION, WorkspacePlan};
+use korsai::wire::{TargetInfo, WIRE_VERSION, WorkspacePlan};
 
 /// Environment variables `korsai` sets for every `cargo check`, recorded in each
 /// workspace unit's dep-info so that Cargo re-runs the driver when one changes.

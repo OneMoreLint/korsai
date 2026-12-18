@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -6,11 +7,11 @@ use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
+use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
-use crate::wire::{
-    BUG_REPORT_URL, CrateFacts, Role, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name,
-};
+use crate::models::normalize_crate_name;
+use crate::wire::{CrateFacts, Role, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name};
 
 /// rustc errors printed for a failed `cargo check`; a workspace missing a
 /// dependency can produce thousands.
@@ -336,9 +337,7 @@ impl Build {
             text.push('\n');
         }
         if hidden > 0 {
-            text.push_str("\n... and ");
-            text.push_str(&hidden.to_string());
-            text.push_str(" more errors\n");
+            let _ = writeln!(text, "\n... and {hidden} more errors");
         }
         let cargo = cargo_errors(&self.stderr);
         if !cargo.is_empty() {
@@ -347,11 +346,10 @@ impl Build {
             text.push('\n');
         }
         if let Some(crate_name) = self.crashed_crate(members) {
-            text.push_str("\nkorsai-driver crashed while analyzing `");
-            text.push_str(&crate_name);
-            text.push_str("`; please report it at ");
-            text.push_str(BUG_REPORT_URL);
-            text.push_str(" with the output above");
+            let _ = write!(
+                text,
+                "\nkorsai-driver crashed while analyzing `{crate_name}`; please report it at {BUG_REPORT_URL} with the output above"
+            );
         }
         text.trim_end().to_owned()
     }
@@ -397,7 +395,7 @@ impl Build {
             let Ok(src) = crate::wire::canonicalize(Path::new(&artifact.target.src_path)) else {
                 continue;
             };
-            let crate_name = artifact.target.name.replace('-', "_");
+            let crate_name = normalize_crate_name(&artifact.target.name);
             let Some(candidates) = targets_by_src.get(&(package.as_str(), src.as_path())) else {
                 continue;
             };
@@ -514,11 +512,18 @@ fn unit_rank(artifact: &Artifact, target_dir: &Path, requested_target: Option<&s
 fn facts_file(crate_name: &str, artifact: &Path) -> Option<String> {
     let out_dir = artifact.parent()?;
     let stem = artifact.file_name()?.to_str()?.split('.').next()?;
-    let extra = stem
-        .rsplit_once('-')
-        .map(|(_, suffix)| suffix)
-        .filter(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_hexdigit()))
-        .unwrap_or("");
+    let plain = normalize_crate_name(stem) == crate_name
+        || stem
+            .strip_prefix("lib")
+            .is_some_and(|rest| normalize_crate_name(rest) == crate_name);
+    let extra = if plain {
+        ""
+    } else {
+        stem.rsplit_once('-')
+            .map(|(_, suffix)| suffix)
+            .filter(|suffix| suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap_or("")
+    };
     Some(facts_file_name(crate_name, out_dir, extra))
 }
 
@@ -712,5 +717,40 @@ impl Progress {
 }
 
 pub(super) fn toml_string(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    toml::Value::String(value.to_owned()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::facts_file;
+    use crate::wire::facts_file_name;
+
+    #[test]
+    fn facts_file_ignores_hex_looking_target_names_without_extra_filename() {
+        let dir = Path::new("/tmp/target/korsai/debug");
+        assert_eq!(
+            facts_file("tool_dead", &dir.join("tool-dead")),
+            Some(facts_file_name("tool_dead", dir, ""))
+        );
+        assert_eq!(
+            facts_file("app_01", &dir.join("app-01.exe")),
+            Some(facts_file_name("app_01", dir, ""))
+        );
+        assert_eq!(
+            facts_file("build_script_build", &dir.join("build_script_build")),
+            Some(facts_file_name("build_script_build", dir, ""))
+        );
+
+        let deps = dir.join("deps");
+        assert_eq!(
+            facts_file("tool_dead", &deps.join("tool_dead-1a2b3c4d5e6f7a8b")),
+            Some(facts_file_name("tool_dead", &deps, "1a2b3c4d5e6f7a8b"))
+        );
+        assert_eq!(
+            facts_file("app_01", &deps.join("libapp_01-1a2b3c4d5e6f7a8b.rmeta")),
+            Some(facts_file_name("app_01", &deps, "1a2b3c4d5e6f7a8b"))
+        );
+    }
 }

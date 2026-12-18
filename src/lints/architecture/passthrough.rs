@@ -6,11 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::facts::{Callee, Forwarder, ItemId, ItemKind, Program, Visibility};
+use crate::facts::{Callee, Forwarder, ItemFlags, ItemId, ItemKind, Program, Visibility};
 use crate::lints::report::{counted, key_path, legit, listed, module_location};
 use crate::lints::{Diagnostic, Lint, Location};
 use crate::wire::{
-    CanonicalKey, ConversionTrait, RawConversion, RawLayerFn, RawLayerType, WireLayer,
+    CanonicalKey, ConversionTrait, LayerFnFlags, RawConversion, RawLayerFn, RawLayerType, WireLayer,
 };
 
 /// Fewer public functions than this make an adapter, not a layer.
@@ -34,7 +34,10 @@ pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
     }
     let mut layers: BTreeMap<&WireLayer, Vec<&RawLayerFn>> = BTreeMap::new();
     for function in &program.layer_fns {
-        if function.visible && !function.constructor && !in_generated(&function.file) {
+        if function.flags.contains(LayerFnFlags::VISIBLE)
+            && !function.flags.contains(LayerFnFlags::CONSTRUCTOR)
+            && !in_generated(&function.file)
+        {
             layers.entry(&function.layer).or_default().push(function);
         }
     }
@@ -127,7 +130,7 @@ pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
 }
 
 /// One-field tuple structs whose visible methods forward to the field or do no work of their
-/// own (`RawLayerFn::own_work`), with at
+/// own (`LayerFnFlags::OWN_WORK`), with at
 /// least one forwarder; that some construction builds without a check; and that no function
 /// of theirs checks its input.
 fn forwarding_wrappers(
@@ -166,7 +169,9 @@ fn forwarding_wrappers(
         let conversions = conversions_by_target
             .get(key)
             .map_or(&[][..], Vec::as_slice);
-        let checked = functions.iter().any(|function| function.validates)
+        let checked = functions
+            .iter()
+            .any(|function| function.flags.contains(LayerFnFlags::VALIDATES))
             || conversions
                 .iter()
                 .any(|conversion| conversion.validates || conversion.via != ConversionTrait::From);
@@ -178,7 +183,11 @@ fn forwarding_wrappers(
         };
         let mut built: Vec<String> = functions
             .iter()
-            .filter(|function| function.visible && function.constructor)
+            .filter(|function| {
+                function
+                    .flags
+                    .contains(LayerFnFlags::VISIBLE | LayerFnFlags::CONSTRUCTOR)
+            })
             .map(|function| format!("`{}`", function.item.name))
             .collect();
         if conversions
@@ -227,14 +236,18 @@ impl<'a> Methods<'a> {
     ) -> Option<Vec<String>> {
         let mut pairs = Vec::new();
         for function in functions {
-            if !function.visible || function.constructor {
+            if !function.flags.contains(LayerFnFlags::VISIBLE)
+                || function.flags.contains(LayerFnFlags::CONSTRUCTOR)
+            {
                 continue;
             }
             let item = *program.item_ids.get(&function.item)?;
             match self.forwarders.get(&item) {
                 Some(forwarder)
                     if forwarder.fields.first() == Some(&field)
-                        && program.item(item).is_some_and(|item| !item.from_macro) =>
+                        && program
+                            .item(item)
+                            .is_some_and(|item| !item.flags.contains(ItemFlags::FROM_MACRO)) =>
                 {
                     let callee = match &forwarder.target {
                         Callee::Workspace(target) => program.item(*target)?.name.clone(),
@@ -242,7 +255,7 @@ impl<'a> Methods<'a> {
                     };
                     pairs.push(format!("`{}` → `{callee}`", function.item.name));
                 }
-                _ if function.own_work => {
+                _ if function.flags.contains(LayerFnFlags::OWN_WORK) => {
                     return None;
                 }
                 _ => {}

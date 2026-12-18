@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::facts::{ItemId, ItemKind, NodeId, NodeKind, Program, Reference, Tree};
+use crate::facts::{
+    ItemFlags, ItemId, ItemKind, NodeId, NodeKind, Program, RefFlags, Reference, Tree,
+};
 use crate::graph::circles;
 use crate::lints::report::{Tie, circle_report, counted, legit, listed};
 use crate::lints::{Diagnostic, Lint};
@@ -11,7 +13,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     for reference in program
         .references
         .iter()
-        .filter(|r| !r.test && !r.foreign_macro)
+        .filter(|r| !r.flags.intersects(RefFlags::TEST | RefFlags::FOREIGN_MACRO))
     {
         let Some(item) = program.item(reference.item) else {
             continue;
@@ -73,7 +75,7 @@ fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) ->
     let Some(item) = program.item(item_id) else {
         return false;
     };
-    if item.kind != ItemKind::Function || item.trait_impl {
+    if item.kind != ItemKind::Function || item.flags.contains(ItemFlags::TRAIT_IMPL) {
         return false;
     }
     let Some(parent_id) = item.parent else {
@@ -107,7 +109,7 @@ impl MoveCycleIndex {
         let mut edge_counts: HashMap<NodeId, HashMap<NodeId, BTreeMap<NodeId, usize>>> =
             HashMap::new();
         for (index, reference) in program.references.iter().enumerate() {
-            if reference.test {
+            if reference.flags.contains(RefFlags::TEST) {
                 continue;
             }
             let Some(holder) = reference.holder else {
@@ -216,8 +218,9 @@ impl MoveCycleIndex {
 }
 
 fn is_structural(program: &Program, reference: &Reference) -> bool {
-    !reference.test
-        && !reference.foreign_macro
+    !reference
+        .flags
+        .intersects(RefFlags::TEST | RefFlags::FOREIGN_MACRO)
         && reference.holder.is_some()
         && program
             .item(reference.item)
@@ -231,7 +234,7 @@ fn home(program: &Program, item_id: ItemId) -> Option<NodeId> {
         .and_then(|parent| program.item(parent))
         .filter(|parent| {
             item.kind == ItemKind::Function
-                && !item.trait_impl
+                && !item.flags.contains(ItemFlags::TRAIT_IMPL)
                 && parent.kind == ItemKind::Type
                 && program.tree.package_of(parent.owner) == program.tree.package_of(item.owner)
         });

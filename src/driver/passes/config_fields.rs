@@ -15,7 +15,8 @@ use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{
-    CanonicalKey, ConfigSource, CrateFacts, RawConfigField, RawConfigUse, RawFieldRead,
+    CanonicalKey, ConfigFieldFlags, ConfigSource, CrateFacts, RawConfigField, RawConfigUse,
+    RawFieldRead,
 };
 
 use crate::errors::{self, DeadCodeSuppression};
@@ -231,6 +232,25 @@ fn config_fields(
                     .type_of(field.did)
                     .instantiate_identity()
                     .skip_normalization();
+                let mut flags = ConfigFieldFlags::EMPTY;
+                flags.set(
+                    ConfigFieldFlags::SKIPPED,
+                    helper_flag(
+                        attrs,
+                        &["serde", "arg", "clap"],
+                        &["skip", "skip_deserializing"],
+                    ),
+                );
+                flags.set(
+                    ConfigFieldFlags::FLATTEN,
+                    helper_flag(attrs, &["serde", "command", "clap"], &["flatten"]),
+                );
+                flags.set(
+                    ConfigFieldFlags::JUSTIFIED,
+                    errors::dead_code_suppression(tcx, field_local)
+                        == DeadCodeSuppression::Justified,
+                );
+                flags.set(ConfigFieldFlags::EXPORTED, exported);
                 fields.push(RawConfigField {
                     field: key,
                     owner: owner.clone(),
@@ -239,15 +259,7 @@ fn config_fields(
                     file,
                     line,
                     column,
-                    skipped: helper_flag(
-                        attrs,
-                        &["serde", "arg", "clap"],
-                        &["skip", "skip_deserializing"],
-                    ),
-                    flatten: helper_flag(attrs, &["serde", "command", "clap"], &["flatten"]),
-                    justified: errors::dead_code_suppression(tcx, field_local)
-                        == DeadCodeSuppression::Justified,
-                    exported,
+                    flags,
                     nested: workspace_types(keys, ty),
                 });
             }

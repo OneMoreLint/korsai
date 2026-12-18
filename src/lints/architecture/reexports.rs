@@ -1,10 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::diagnostic::{Change, Edit, Location};
-use crate::facts::{ImportPath, Item, ItemId, NodeId, Program, Reexport, ReexportKind, TargetKind};
+use crate::facts::{
+    ImportPath, Item, ItemFlags, ItemId, NodeId, Program, Reexport, ReexportKind, RefFlags,
+    TargetKind,
+};
 use crate::lints::report::{clickable, item_display, item_location, key_path, legit};
 use crate::lints::{Diagnostic, Lint};
 use crate::settings::ShimReexportOptions;
+use crate::wire::LayerFnFlags;
 
 /// `pub use` and `pub type` names for another workspace package's item that the re-exporting
 /// package's own API does not need, or that leave callers two paths to one item.
@@ -213,7 +217,11 @@ impl Shim<'_> {
 /// that production code outside the package's library uses.
 fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
     let mut called_outside: HashSet<ItemId> = HashSet::new();
-    for reference in program.references.iter().filter(|r| !r.test) {
+    for reference in program
+        .references
+        .iter()
+        .filter(|r| !r.flags.contains(RefFlags::TEST))
+    {
         let Some(owner) = program.item(reference.item).map(|item| item.owner) else {
             continue;
         };
@@ -236,7 +244,11 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
         false
     };
     let mut named = HashSet::new();
-    for function in program.layer_fns.iter().filter(|f| f.exported) {
+    for function in program
+        .layer_fns
+        .iter()
+        .filter(|f| f.flags.contains(LayerFnFlags::EXPORTED))
+    {
         let Some(&id) = program.item_ids.get(&function.item) else {
             continue;
         };
@@ -256,7 +268,10 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
         }
     }
     for (&id, sig_types) in &program.item_sig_types {
-        let Some(item) = program.item(id).filter(|item| item.exported) else {
+        let Some(item) = program
+            .item(id)
+            .filter(|item| item.flags.contains(ItemFlags::EXPORTED))
+        else {
             continue;
         };
         if !is_used_outside(id) {

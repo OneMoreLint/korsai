@@ -5,7 +5,9 @@ use super::report::{
     subject, summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ErrorTextMatch, FileId, ItemId, Program, SwallowedError, Visibility};
+use crate::facts::{
+    ErrorTextMatch, FileId, ItemFlags, ItemId, Program, SwallowedError, Visibility,
+};
 
 pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<(FileId, Option<ItemId>), Vec<&SwallowedError>> = BTreeMap::new();
@@ -84,8 +86,8 @@ fn report_silent(
 
 pub fn stringly_errors(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    for (index, item) in program.items.iter().enumerate() {
-        if item.is_test() || !item.stringly_error {
+    for (id, item) in program.iter_items() {
+        if item.is_test() || !item.flags.contains(ItemFlags::STRINGLY_ERROR) {
             continue;
         }
         if item
@@ -102,7 +104,6 @@ pub fn stringly_errors(program: &Program) -> Vec<Diagnostic> {
         {
             continue;
         }
-        let id = ItemId::new(index);
         let Some(name) = item_display(program, id) else {
             continue;
         };

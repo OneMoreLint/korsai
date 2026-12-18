@@ -106,7 +106,6 @@ impl<'tcx> Collector<'tcx> for CallSites {
                 file: site.file,
                 line: site.line,
                 column: site.column,
-                end: site.end,
                 module: cx.scope.module(),
                 holder: cx.scope.holder(),
                 callee: callee.clone(),

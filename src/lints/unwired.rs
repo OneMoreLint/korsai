@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use super::report::{HELD_IN_MIND, counted, delete_items, item_display, item_location};
 use super::{Diagnostic, Lint, Location};
 use crate::diagnostic::Edit;
-use crate::facts::{Item, ItemId, ItemKind, Program, Visibility};
+use crate::facts::{ItemFlags, ItemId, ItemKind, Program, RefFlags, Visibility};
 
 const MAX_ANCESTOR_DEPTH: usize = 8;
 
@@ -71,13 +71,12 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
 
     let dead = |id: ItemId| is_set(judged, id) && !is_set(alive, id);
     let mut diagnostics = Vec::new();
-    let mut groups = Groups::new(program.items.len());
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    let mut groups = Groups::new(program);
+    for (id, item) in program.iter_items() {
         if !dead(id) {
             continue;
         }
-        if item.allow_dead_code {
+        if item.flags.contains(ItemFlags::ALLOW_DEAD_CODE) {
             diagnostics.extend(report_suppressed(program, id));
             continue;
         }
@@ -85,16 +84,15 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
             && dead(parent)
             && program
                 .item(parent)
-                .is_some_and(|parent| !parent.allow_dead_code)
+                .is_some_and(|parent| !parent.flags.contains(ItemFlags::ALLOW_DEAD_CODE))
         {
             groups.join(id, parent);
         }
     }
     // Dead code reached only from other dead code belongs to the same group; fields,
     // variants and trait impl members speak for the nearest judged item that holds them.
-    for (holder, used) in refs.uses.iter().enumerate() {
-        let holder = ItemId::new(holder);
-        if is_set(alive, holder) || program.item(holder).is_none_or(Item::is_test) {
+    for ((holder, holder_item), used) in program.iter_items().zip(&refs.uses) {
+        if is_set(alive, holder) || holder_item.is_test() {
             continue;
         }
         let Some(from) = anchor(program, judged, holder).filter(|&a| groupable(program, a, &dead))
@@ -111,9 +109,8 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
     }
 
     let mut members: BTreeMap<ItemId, Vec<ItemId>> = BTreeMap::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
-        if dead(id) && !item.allow_dead_code {
+    for (id, item) in program.iter_items() {
+        if dead(id) && !item.flags.contains(ItemFlags::ALLOW_DEAD_CODE) {
             members.entry(groups.find(id)).or_default().push(id);
         }
     }
@@ -133,8 +130,9 @@ fn compute_liveness(
     refs: &Refs,
     policy: CrateAllowPolicy,
 ) -> (Vec<bool>, Vec<bool>) {
-    let judged: Vec<bool> = (0..program.items.len())
-        .map(|index| is_judged(program, ItemId::new(index), policy))
+    let judged: Vec<bool> = program
+        .iter_items()
+        .map(|(id, _)| is_judged(program, id, policy))
         .collect();
     let alive = sweep(program, refs, &judged);
     (judged, alive)
@@ -166,7 +164,7 @@ fn collect_refs(program: &Program) -> Refs {
         {
             continue;
         }
-        let is_prod = !reference.test
+        let is_prod = !reference.flags.contains(RefFlags::TEST)
             && reference
                 .holder
                 .is_none_or(|holder| program.item(holder).is_some_and(|item| !item.is_test()));
@@ -202,7 +200,7 @@ fn is_judged(program: &Program, id: ItemId, policy: CrateAllowPolicy) -> bool {
             item.kind,
             ItemKind::Function | ItemKind::Type | ItemKind::Constant
         )
-        || item.trait_impl
+        || item.flags.contains(ItemFlags::TRAIT_IMPL)
         || (item.visibility != Visibility::Private && program.dev_only_gate(id).is_some())
     {
         return false;
@@ -216,9 +214,11 @@ fn is_judged(program: &Program, id: ItemId, policy: CrateAllowPolicy) -> bool {
         return false;
     }
     let judge_crate_allowed = policy == CrateAllowPolicy::Judge;
-    if item.is_entry_or_ffi
-        || item.from_macro
-        || (item.dead_code_justified && !(judge_crate_allowed && item.crate_allow.is_some()))
+    if item
+        .flags
+        .intersects(ItemFlags::ENTRY_OR_FFI | ItemFlags::FROM_MACRO)
+        || (item.flags.contains(ItemFlags::DEAD_CODE_JUSTIFIED)
+            && !(judge_crate_allowed && item.crate_allow.is_some()))
         || item
             .name
             .rsplit("::")
@@ -237,7 +237,8 @@ fn is_judged(program: &Program, id: ItemId, policy: CrateAllowPolicy) -> bool {
     let package = program.tree.package_of(item.owner);
     let is_pub_lib = package.is_some_and(|pkg| program.publishable_packages.contains(&pkg));
     let is_dev_only = package.is_some_and(|pkg| program.dev_only_packages.contains(&pkg));
-    !(((item.exported && is_pub_lib) || is_dev_only) && !item.allow_dead_code)
+    !(((item.flags.contains(ItemFlags::EXPORTED) && is_pub_lib) || is_dev_only)
+        && !item.flags.contains(ItemFlags::ALLOW_DEAD_CODE))
 }
 
 fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
@@ -247,13 +248,14 @@ fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
     if item.is_test() || is_set(judged, id) {
         return false;
     }
+    let is_trait_impl = item.flags.contains(ItemFlags::TRAIT_IMPL);
     match item.kind {
         // Fields and variants live with their type; trait impl members with their self
         // type, unless the impl is for a foreign or generic type (no local parent).
         ItemKind::Field | ItemKind::Variant => false,
-        ItemKind::Impl => item.trait_impl && item.parent.is_none(),
+        ItemKind::Impl => is_trait_impl && item.parent.is_none(),
         ItemKind::Function | ItemKind::Constant | ItemKind::Type => {
-            !item.trait_impl || item.parent.is_none()
+            !is_trait_impl || item.parent.is_none()
         }
     }
 }
@@ -261,8 +263,9 @@ fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
 fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
     let count = program.items.len();
     let mut alive = vec![false; count];
-    let mut stack: Vec<ItemId> = (0..count)
-        .map(ItemId::new)
+    let mut stack: Vec<ItemId> = program
+        .iter_items()
+        .map(|(id, _)| id)
         .filter(|&id| is_root(program, judged, id))
         .chain(program.derive_used.iter().copied())
         .collect();
@@ -284,7 +287,8 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
         }
         stack.extend(program.children(id).iter().copied().filter(|&child| {
             program.item(child).is_some_and(|child| {
-                matches!(child.kind, ItemKind::Field | ItemKind::Variant) || child.trait_impl
+                matches!(child.kind, ItemKind::Field | ItemKind::Variant)
+                    || child.flags.contains(ItemFlags::TRAIT_IMPL)
             })
         }));
     }
@@ -292,7 +296,10 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
 }
 
 fn groupable(program: &Program, id: ItemId, dead: &impl Fn(ItemId) -> bool) -> bool {
-    dead(id) && program.item(id).is_some_and(|item| !item.allow_dead_code)
+    dead(id)
+        && program
+            .item(id)
+            .is_some_and(|item| !item.flags.contains(ItemFlags::ALLOW_DEAD_CODE))
 }
 
 /// The judged item that speaks for `id`: itself, or its nearest judged ancestor.
@@ -315,37 +322,37 @@ fn nearest_judged_ancestor(program: &Program, judged: &[bool], id: ItemId) -> Op
 }
 
 struct Groups {
-    parent: Vec<usize>,
+    parent: Vec<ItemId>,
 }
 
 impl Groups {
-    fn new(count: usize) -> Groups {
+    fn new(program: &Program) -> Groups {
         Groups {
-            parent: (0..count).collect(),
+            parent: program.iter_items().map(|(id, _)| id).collect(),
         }
     }
 
     fn find(&mut self, id: ItemId) -> ItemId {
-        let mut root = id.index();
-        while let Some(&up) = self.parent.get(root)
+        let mut root = id;
+        while let Some(&up) = self.parent.get(root.index())
             && up != root
         {
             root = up;
         }
-        let mut at = id.index();
-        while let Some(up) = self.parent.get_mut(at)
+        let mut at = id;
+        while let Some(up) = self.parent.get_mut(at.index())
             && *up != root
         {
             at = std::mem::replace(up, root);
         }
-        ItemId::new(root)
+        root
     }
 
     fn join(&mut self, a: ItemId, b: ItemId) {
         let (a, b) = (self.find(a), self.find(b));
         let (low, high) = if a <= b { (a, b) } else { (b, a) };
         if let Some(up) = self.parent.get_mut(high.index()) {
-            *up = low.index();
+            *up = low;
         }
     }
 }

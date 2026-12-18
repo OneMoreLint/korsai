@@ -24,7 +24,7 @@ pub struct Node {
 #[derive(Debug, Clone)]
 pub struct Tree {
     nodes: Vec<Node>,
-    children: HashMap<NodeId, HashMap<String, NodeId>>,
+    children: Vec<HashMap<String, NodeId>>,
 }
 
 impl Default for Tree {
@@ -46,7 +46,7 @@ impl Tree {
         };
         Tree {
             nodes: vec![root],
-            children: HashMap::new(),
+            children: vec![HashMap::new()],
         }
     }
 
@@ -57,7 +57,7 @@ impl Tree {
     pub fn child(&mut self, parent: NodeId, kind: NodeKind, name: &str) -> NodeId {
         if let Some(&id) = self
             .children
-            .get(&parent)
+            .get(parent.index())
             .and_then(|by_name| by_name.get(name))
         {
             return id;
@@ -84,10 +84,10 @@ impl Tree {
             package,
             in_test,
         });
-        self.children
-            .entry(parent)
-            .or_default()
-            .insert(name.to_owned(), id);
+        self.children.push(HashMap::new());
+        if let Some(by_name) = self.children.get_mut(parent.index()) {
+            by_name.insert(name.to_owned(), id);
+        }
         id
     }
 
@@ -115,7 +115,7 @@ impl Tree {
                 .nodes
                 .get(current.index())
                 .is_some_and(|node| node.in_test);
-            if let Some(by_name) = self.children.get(&current) {
+            if let Some(by_name) = self.children.get(current.index()) {
                 for &child_id in by_name.values() {
                     if let Some(child) = self.nodes.get_mut(child_id.index()) {
                         let child_in_test = child.test || current_in_test;

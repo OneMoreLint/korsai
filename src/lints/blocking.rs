@@ -5,7 +5,7 @@ use super::report::{
     summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{BlockingCall, FileId, Item, ItemId, ItemKind, Program};
+use crate::facts::{BlockingCall, FileId, Item, ItemFlags, ItemId, ItemKind, Program, RefFlags};
 
 const MAX_TRANSITIVE_DEPTH: usize = 4;
 
@@ -51,12 +51,15 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 
     let callees_of = build_sync_call_graph(program);
     let can_reach_blocking = reverse_reach(&callees_of, &sync_blocking);
-    for (index, item) in program.items.iter().enumerate() {
-        if item.is_test() || item.kind != ItemKind::Function || !(item.is_async || item.async_like)
+    for (id, item) in program.iter_items() {
+        if item.is_test()
+            || item.kind != ItemKind::Function
+            || !item
+                .flags
+                .intersects(ItemFlags::ASYNC | ItemFlags::ASYNC_LIKE)
         {
             continue;
         }
-        let id = ItemId::new(index);
         if !can_reach_blocking.contains(&id)
             || direct_holders.contains(&id)
             || program.dev_only_gate(id).is_some()
@@ -85,7 +88,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 fn build_sync_call_graph(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
     let mut callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
     for reference in &program.references {
-        if reference.test || reference.offloaded {
+        if reference
+            .flags
+            .intersects(RefFlags::TEST | RefFlags::OFFLOADED)
+        {
             continue;
         }
         let Some(holder) = reference.holder else {
@@ -102,7 +108,7 @@ fn build_sync_call_graph(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
             || target.is_test()
             || source.kind != ItemKind::Function
             || target.kind != ItemKind::Function
-            || target.is_async
+            || target.flags.contains(ItemFlags::ASYNC)
             || program.dev_only_gate(holder).is_some()
             || program.dev_only_gate(reference.item).is_some()
         {
@@ -335,9 +341,9 @@ fn legit_if(program: &Program, holder: Option<ItemId>) -> String {
 fn runs_async(program: &Program, id: ItemId) -> Option<String> {
     let item = program.item(id)?;
     let name = item_display(program, id)?;
-    Some(if item.is_async {
+    Some(if item.flags.contains(ItemFlags::ASYNC) {
         format!("async `{name}`")
-    } else if item.async_like {
+    } else if item.flags.contains(ItemFlags::ASYNC_LIKE) {
         format!("`{name}` runs on the async executor and")
     } else {
         format!("async code in `{name}`")
@@ -357,5 +363,5 @@ fn startup_note(program: &Program, id: ItemId) -> Option<String> {
 fn is_main(program: &Program, id: ItemId) -> bool {
     program
         .item(id)
-        .is_some_and(|item| item.is_entry_or_ffi && item.name == "main")
+        .is_some_and(|item| item.flags.contains(ItemFlags::ENTRY_OR_FFI) && item.name == "main")
 }

@@ -22,6 +22,9 @@ pub use fix::{Fixed, fix, render as render_fixed};
 pub use lints::counted;
 pub use rules::{Profile, Severity};
 
+/// Where users report korsai crashes and missing facts (shared by `korsai` and `korsai-driver`).
+pub const BUG_REPORT_URL: &str = "https://github.com/PfauLabs/korsai/issues/new";
+
 /// The findings of one run, and what was hidden from them.
 #[derive(Debug, Default)]
 pub struct Report {

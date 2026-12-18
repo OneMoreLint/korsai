@@ -52,6 +52,20 @@ fn compare_pre(a: &[PreIdent], b: &[PreIdent]) -> Ordering {
     }
 }
 
+fn strip_build<'a>(input: &'a str, full: &str) -> Result<&'a str, Error> {
+    let Some((before, build)) = input.split_once('+') else {
+        return Ok(input);
+    };
+    if build.is_empty()
+        || build.split('.').any(|part| {
+            part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err(Error::config(format!("invalid build metadata in `{full}`")));
+    }
+    Ok(before)
+}
+
 impl Version {
     /// Parses a full semver 2.0.0 version string such as `1.2.3`, `0.12.1-alpha.1+build`.
     ///
@@ -60,22 +74,7 @@ impl Version {
     /// Returns a human-readable error if the string is not a valid semver version.
     pub fn parse(input: &str) -> Result<Self, Error> {
         let trimmed = input.trim();
-        let without_build = match trimmed.split_once('+') {
-            Some((before, build)) => {
-                if build.is_empty()
-                    || build.split('.').any(|part| {
-                        part.is_empty()
-                            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    })
-                {
-                    return Err(Error::config(format!(
-                        "invalid build metadata in version `{input}`"
-                    )));
-                }
-                before
-            }
-            None => trimmed,
-        };
+        let without_build = strip_build(trimmed, input)?;
         let (core, pre) = match without_build.split_once('-') {
             Some((core, pre_str)) => (core, parse_pre(pre_str, input)?),
             None => (without_build, Vec::new()),
@@ -215,45 +214,51 @@ impl Comparator {
             (None, part)
         };
         let rest = rest.trim();
-        let without_build = rest.split_once('+').map_or(rest, |(before, _)| before);
+        let without_build = strip_build(rest, full)?;
         let (core, pre) = match without_build.split_once('-') {
             Some((core, pre_str)) => (core, parse_pre(pre_str, full)?),
             None => (without_build, Vec::new()),
         };
-        let segments: Vec<&str> = core.split('.').collect();
-        if segments.is_empty() || segments.len() > 3 {
-            return Err(Error::config(format!(
-                "invalid comparator `{part}` in `{full}`"
-            )));
-        }
+        let mut parts = core.split('.');
         let is_star = |s: &str| matches!(s, "*" | "x" | "X");
-        let major = parse_num(segments[0], full)?;
-        let (minor, patch, wildcard) = match segments.as_slice() {
-            [_] => (None, None, false),
-            [_, minor_str] if is_star(minor_str) => (None, None, true),
-            [_, minor_str] => (Some(parse_num(minor_str, full)?), None, false),
-            [_, minor_str, patch_str] if is_star(minor_str) => {
-                if !is_star(patch_str) {
+        let (major, minor, patch, wildcard) =
+            match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                (Some(maj), None, None, None) => (parse_num(maj, full)?, None, None, false),
+                (Some(maj), Some(min), None, None) if is_star(min) => {
+                    (parse_num(maj, full)?, None, None, true)
+                }
+                (Some(maj), Some(min), None, None) => (
+                    parse_num(maj, full)?,
+                    Some(parse_num(min, full)?),
+                    None,
+                    false,
+                ),
+                (Some(maj), Some(min), Some(patch_str), None) if is_star(min) => {
+                    if !is_star(patch_str) {
+                        return Err(Error::config(format!(
+                            "invalid wildcard `{part}` in `{full}`"
+                        )));
+                    }
+                    (parse_num(maj, full)?, None, None, true)
+                }
+                (Some(maj), Some(min), Some(patch_str), None) if is_star(patch_str) => (
+                    parse_num(maj, full)?,
+                    Some(parse_num(min, full)?),
+                    None,
+                    true,
+                ),
+                (Some(maj), Some(min), Some(patch_str), None) => (
+                    parse_num(maj, full)?,
+                    Some(parse_num(min, full)?),
+                    Some(parse_num(patch_str, full)?),
+                    false,
+                ),
+                _ => {
                     return Err(Error::config(format!(
-                        "invalid wildcard `{part}` in `{full}`"
+                        "invalid comparator `{part}` in `{full}`"
                     )));
                 }
-                (None, None, true)
-            }
-            [_, minor_str, patch_str] if is_star(patch_str) => {
-                (Some(parse_num(minor_str, full)?), None, true)
-            }
-            [_, minor_str, patch_str] => (
-                Some(parse_num(minor_str, full)?),
-                Some(parse_num(patch_str, full)?),
-                false,
-            ),
-            _ => {
-                return Err(Error::config(format!(
-                    "invalid comparator `{part}` in `{full}`"
-                )));
-            }
-        };
+            };
         if !pre.is_empty() && patch.is_none() {
             return Err(Error::config(format!(
                 "pre-release tag requires major.minor.patch in `{part}`"
@@ -299,12 +304,10 @@ impl Comparator {
         {
             return false;
         }
-        if let Some(patch) = self.patch
-            && v.patch != patch
-        {
-            return false;
+        if let Some(patch) = self.patch {
+            return v.patch == patch && v.pre == self.pre;
         }
-        v.pre == self.pre
+        true
     }
 
     /// Compares `v` against the version components specified on this comparator, returning
@@ -488,8 +491,18 @@ mod tests {
         assert!(matches(">=0.12.0-alpha.1, <0.13", "0.12.0"));
         assert!(!matches(">=0.12.0-alpha.1, <0.13", "0.12.1-alpha.1"));
 
-        // Build metadata is ignored in comparisons.
+        // Partial upper/exact/wildcard comparators must allow pre-releases when another
+        // comparator opts into pre-releases on that (major, minor, patch), and reject otherwise.
+        assert!(matches(">=1.2.0-alpha.1, <=1.2", "1.2.0-alpha.2"));
+        assert!(matches(">=1.2.0-alpha.1, =1.2", "1.2.0-alpha.2"));
+        assert!(matches(">=1.2.0-alpha.1, 1.2.*", "1.2.0-alpha.2"));
+        assert!(!matches("<=1.2", "1.2.0-alpha.2"));
+        assert!(!matches("=1.2", "1.2.0-alpha.2"));
+        assert!(!matches("1.2.*", "1.2.0-alpha.2"));
+
+        // Build metadata is ignored in comparisons and validated in comparators.
         assert!(matches("=1.0.0", "1.0.0+20130313144700"));
+        assert!(matches(">=1.2.3+build.1", "1.2.3"));
     }
 
     #[test]
@@ -501,5 +514,7 @@ mod tests {
         assert!(VersionReq::parse(">=1.2, ").is_err());
         assert!(VersionReq::parse(">=1.*").is_err());
         assert!(VersionReq::parse(">=1.2-alpha").is_err());
+        assert!(VersionReq::parse(">=1.2.3+").is_err());
+        assert!(VersionReq::parse(">=1.2.3+$$$").is_err());
     }
 }

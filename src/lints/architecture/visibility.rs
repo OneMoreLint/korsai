@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostic::Location;
-use crate::facts::{ItemId, ItemKind, Program, TargetKind, Visibility};
+use crate::facts::{ItemFlags, ItemId, ItemKind, Program, RefFlags, TargetKind, Visibility};
 use crate::lints::report::{
     clickable, handwritten, item_display, item_location, legit, narrow_pub,
 };
@@ -15,10 +15,11 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             return false;
         };
         item.visibility == Visibility::Public
-            && item.exported
+            && item.flags.contains(ItemFlags::EXPORTED)
             && item.in_lib
-            && !item.trait_impl
-            && !item.is_entry_or_ffi
+            && !item
+                .flags
+                .intersects(ItemFlags::TRAIT_IMPL | ItemFlags::ENTRY_OR_FFI)
             && matches!(
                 item.kind,
                 ItemKind::Function | ItemKind::Type | ItemKind::Constant
@@ -38,8 +39,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             && !uses.outside.contains(&id)
     };
     let mut diagnostics = Vec::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    for (id, item) in program.iter_items() {
         if !candidate(id) || item.parent.is_some_and(candidate) {
             continue;
         }
@@ -69,7 +69,7 @@ impl Uses {
             if foreign {
                 uses.mark_outside(program, reference.item);
             } else if let Some(holder) = reference.holder
-                && !reference.test
+                && !reference.flags.contains(RefFlags::TEST)
                 && program.item(holder).is_some_and(|holder| !holder.is_test())
                 && let Some(file) = program.file(reference.file)
             {

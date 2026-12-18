@@ -8,7 +8,7 @@ use super::report::{
     when_it_panics,
 };
 use super::{Diagnostic, Lint};
-use crate::facts::{FileId, ItemId, PanicKind, PanicSite, Program};
+use crate::facts::{FileId, ItemFlags, ItemId, PanicKind, PanicSite, Program};
 use crate::models::normalize_crate_name;
 use crate::settings::{AllowPanic, PanicReachableOptions};
 use locks::{Locks, Row};
@@ -106,13 +106,16 @@ fn reach_from_public_api(program: &Program) -> HashMap<ItemId, Option<ItemId>> {
 
     let mut reached: HashMap<ItemId, Option<ItemId>> = HashMap::new();
     let mut queue: VecDeque<ItemId> = VecDeque::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    for (id, item) in program.iter_items() {
         let skip_package = program.tree.package_of(item.owner).is_some_and(|package| {
             program.dev_only_packages.contains(&package)
                 || program.build_only_packages.contains(&package)
         });
-        if item.in_lib && item.exported && !skip_package && is_production_fn(program, id) {
+        if item.in_lib
+            && item.flags.contains(ItemFlags::EXPORTED)
+            && !skip_package
+            && is_production_fn(program, id)
+        {
             reached.insert(id, None);
             queue.push_back(id);
         }
@@ -472,7 +475,7 @@ mod tests {
         use crate::facts::{FileId, PanicKind, PanicSite};
 
         let site = |call: &str| PanicSite {
-            file: FileId::new(0),
+            file: FileId::for_test(0),
             line: 1,
             column: 1,
             end: (1, 10),

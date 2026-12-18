@@ -6,75 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use super::semver::VersionReq;
 
-/// A parsed model TOML file (`models/*.toml` or a user-supplied `models = ["..."]` file).
-///
-/// A file may use one of three forms:
-/// 1. Single crate pack: `[crate]` header (`name` + optional `version`) plus top-level rule sections.
-/// 2. Multi-crate pack: `[[crates]]` array, each entry with `name`, optional `version`, and rule sections.
-/// 3. Project-local file (no `[crate]` or `[[crates]]`): top-level rule sections, always active.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ModelFile {
-    #[serde(rename = "crate")]
-    pub krate: Option<CrateHeader>,
-    pub crates: Vec<CratePackEntry>,
-    pub time_in_test: TimeInTestModel,
-    pub panics: PanicsModel,
-    pub silent_error: SilentErrorModel,
-    pub blocking: BlockingModel,
-    pub tasks: TasksModel,
-    pub config: ConfigModel,
-    pub passthrough: PassthroughModel,
-    pub held_across_await: HeldAcrossAwaitModel,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CrateHeader {
     pub name: String,
     #[serde(default)]
     pub version: VersionReq,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CratePackEntry {
-    pub name: String,
-    #[serde(default)]
-    pub version: VersionReq,
-    #[serde(default)]
-    pub time_in_test: TimeInTestModel,
-    #[serde(default)]
-    pub panics: PanicsModel,
-    #[serde(default)]
-    pub silent_error: SilentErrorModel,
-    #[serde(default)]
-    pub blocking: BlockingModel,
-    #[serde(default)]
-    pub tasks: TasksModel,
-    #[serde(default)]
-    pub config: ConfigModel,
-    #[serde(default)]
-    pub passthrough: PassthroughModel,
-    #[serde(default)]
-    pub held_across_await: HeldAcrossAwaitModel,
-}
-
-/// Inline `[models]` table in `korsai.toml` / `[workspace.metadata.korsai]`.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct InlineModels {
-    /// Additional model TOML files relative to the workspace root (useful when combining
-    /// external files with inline `[models.*]` tables in one TOML document).
-    pub files: Vec<String>,
-    pub time_in_test: TimeInTestModel,
-    pub panics: PanicsModel,
-    pub silent_error: SilentErrorModel,
-    pub blocking: BlockingModel,
-    pub tasks: TasksModel,
-    pub config: ConfigModel,
-    pub passthrough: PassthroughModel,
-    pub held_across_await: HeldAcrossAwaitModel,
 }
 
 /// User model configuration extracted from `korsai.toml` / `[workspace.metadata.korsai]`.
@@ -192,21 +129,6 @@ pub struct HeldAcrossAwaitModel {
     pub types: BTreeSet<String>,
 }
 
-/// The deterministic, merged set of active crate models passed from Phase 2 (`korsai`)
-/// to Phase 1 (`korsai-driver`) via `models.json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ActiveModels {
-    pub time_in_test: TimeInTestModel,
-    pub panics: PanicsModel,
-    pub silent_error: SilentErrorModel,
-    pub blocking: BlockingModel,
-    pub tasks: TasksModel,
-    pub config: ConfigModel,
-    pub passthrough: PassthroughModel,
-    pub held_across_await: HeldAcrossAwaitModel,
-}
-
 macro_rules! impl_rule_section {
     ($ty:ty { $($field:ident),+ $(,)? }) => {
         impl $ty {
@@ -258,50 +180,93 @@ impl_rule_section!(ConfigModel {
 impl_rule_section!(PassthroughModel { locks });
 impl_rule_section!(HeldAcrossAwaitModel { types });
 
-macro_rules! impl_has_rules {
-    ($ty:ty, $method:ident) => {
-        impl $ty {
+macro_rules! define_model_containers {
+    ($($section:ident : $ty:ty),+ $(,)?) => {
+        /// A parsed model TOML file (`models/*.toml` or a user-supplied `models = ["..."]` file).
+        ///
+        /// A file may use one of three forms:
+        /// 1. Single crate pack: `[crate]` header (`name` + optional `version`) plus top-level rule sections.
+        /// 2. Multi-crate pack: `[[crates]]` array, each entry with `name`, optional `version`, and rule sections.
+        /// 3. Project-local file (no `[crate]` or `[[crates]]`): top-level rule sections, always active.
+        #[derive(Debug, Default, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct ModelFile {
+            #[serde(rename = "crate")]
+            pub krate: Option<CrateHeader>,
+            pub crates: Vec<CratePackEntry>,
+            $(pub $section: $ty,)+
+        }
+
+        #[derive(Debug, Clone, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct CratePackEntry {
+            pub name: String,
+            #[serde(default)]
+            pub version: VersionReq,
+            $(
+                #[serde(default)]
+                pub $section: $ty,
+            )+
+        }
+
+        /// Inline `[models]` table in `korsai.toml` / `[workspace.metadata.korsai]`.
+        #[derive(Debug, Clone, Default, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct InlineModels {
+            /// Additional model TOML files relative to the workspace root (useful when combining
+            /// external files with inline `[models.*]` tables in one TOML document).
+            pub files: Vec<String>,
+            $(pub $section: $ty,)+
+        }
+
+        /// The deterministic, merged set of active crate models passed from Phase 2 (`korsai`)
+        /// to Phase 1 (`korsai-driver`) via `models.json`.
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(default)]
+        pub struct ActiveModels {
+            $(pub $section: $ty,)+
+        }
+
+        impl ModelFile {
+            /// Whether any top-level rule section is non-empty.
+            #[must_use]
+            pub fn has_top_level_rules(&self) -> bool {
+                $(!self.$section.is_empty())||+
+            }
+        }
+
+        #[cfg(test)]
+        impl CratePackEntry {
             /// Whether any rule section is non-empty.
             #[must_use]
-            pub fn $method(&self) -> bool {
-                !self.time_in_test.is_empty()
-                    || !self.panics.is_empty()
-                    || !self.silent_error.is_empty()
-                    || !self.blocking.is_empty()
-                    || !self.tasks.is_empty()
-                    || !self.config.is_empty()
-                    || !self.passthrough.is_empty()
-                    || !self.held_across_await.is_empty()
+            pub fn has_rules(&self) -> bool {
+                $(!self.$section.is_empty())||+
+            }
+        }
+
+        impl ActiveModels {
+            pub fn merge_inline(&mut self, source: &InlineModels) {
+                $(self.$section.merge_from(&source.$section);)+
+            }
+
+            pub fn merge_entry(&mut self, source: &CratePackEntry) {
+                $(self.$section.merge_from(&source.$section);)+
+            }
+
+            pub fn merge_file_top(&mut self, source: &ModelFile) {
+                $(self.$section.merge_from(&source.$section);)+
             }
         }
     };
 }
 
-impl_has_rules!(ModelFile, has_top_level_rules);
-#[cfg(test)]
-impl_has_rules!(CratePackEntry, has_rules);
-
-macro_rules! impl_active_merge {
-    ($($method:ident($ty:ty)),+ $(,)?) => {
-        impl ActiveModels {
-            $(
-                pub fn $method(&mut self, source: &$ty) {
-                    self.time_in_test.merge_from(&source.time_in_test);
-                    self.panics.merge_from(&source.panics);
-                    self.silent_error.merge_from(&source.silent_error);
-                    self.blocking.merge_from(&source.blocking);
-                    self.tasks.merge_from(&source.tasks);
-                    self.config.merge_from(&source.config);
-                    self.passthrough.merge_from(&source.passthrough);
-                    self.held_across_await.merge_from(&source.held_across_await);
-                }
-            )+
-        }
-    };
-}
-
-impl_active_merge!(
-    merge_inline(InlineModels),
-    merge_entry(CratePackEntry),
-    merge_file_top(ModelFile),
+define_model_containers!(
+    time_in_test: TimeInTestModel,
+    panics: PanicsModel,
+    silent_error: SilentErrorModel,
+    blocking: BlockingModel,
+    tasks: TasksModel,
+    config: ConfigModel,
+    passthrough: PassthroughModel,
+    held_across_await: HeldAcrossAwaitModel,
 );

@@ -41,7 +41,6 @@ impl<'tcx> Collector<'tcx> for BlockingCalls {
             holder: scope.holder(),
             call: name,
             in_async: scope.in_async,
-            in_test: scope.test,
             cfg_features: scope.cfg_features.clone(),
         });
     }

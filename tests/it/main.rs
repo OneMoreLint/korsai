@@ -1995,10 +1995,10 @@ fn col_locations_point_at_names_calls_and_arms() {
         for item in &crate_facts.items {
             if ["Mode::", "Shape::", "Config::", "Pair::"]
                 .iter()
-                .any(|prefix| item.name.starts_with(prefix))
+                .any(|prefix| item.key.name.starts_with(prefix))
             {
                 members.insert((
-                    item.name.clone(),
+                    item.key.name.clone(),
                     u64::from(item.line),
                     u64::from(item.column),
                 ));

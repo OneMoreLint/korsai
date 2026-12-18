@@ -186,10 +186,17 @@ fn run_tool(command: &mut Command, context: &str) -> Result<(), Error> {
 }
 
 pub(super) fn find_driver() -> Result<PathBuf, Error> {
-    if let Ok(explicit) = std::env::var("KORSAI_DRIVER")
+    if let Some(explicit) = std::env::var_os("KORSAI_DRIVER")
         && !explicit.is_empty()
     {
-        return Ok(PathBuf::from(explicit));
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(Error::toolchain(format!(
+            "KORSAI_DRIVER `{}` does not exist or is not a file",
+            path.display()
+        )));
     }
     let name = if cfg!(windows) {
         "korsai-driver.exe"
@@ -212,7 +219,7 @@ pub(super) fn find_driver() -> Result<PathBuf, Error> {
 }
 
 pub(super) fn resolve_sysroot() -> Result<PathBuf, Error> {
-    if let Ok(explicit) = std::env::var("KORSAI_SYSROOT")
+    if let Some(explicit) = std::env::var_os("KORSAI_SYSROOT")
         && !explicit.is_empty()
     {
         let path = PathBuf::from(explicit);
@@ -238,7 +245,7 @@ pub(super) fn resolve_sysroot() -> Result<PathBuf, Error> {
 /// Resolves the `rustc` binary using `KORSAI_SYSROOT`, the bundled sysroot next to the
 /// executable, `KORSAI_BUILD_SYSROOT`, `RUSTC`, or a plain `rustc` fallback.
 pub(crate) fn rustc_path() -> PathBuf {
-    if let Ok(explicit) = std::env::var("KORSAI_SYSROOT")
+    if let Some(explicit) = std::env::var_os("KORSAI_SYSROOT")
         && !explicit.is_empty()
     {
         let path = PathBuf::from(explicit);
@@ -249,7 +256,7 @@ pub(crate) fn rustc_path() -> PathBuf {
     if let Some(sysroot) = local_sysroot() {
         return tool_path(&sysroot, "rustc");
     }
-    if let Ok(rustc) = std::env::var("RUSTC")
+    if let Some(rustc) = std::env::var_os("RUSTC")
         && !rustc.is_empty()
     {
         return PathBuf::from(rustc);

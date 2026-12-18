@@ -22,7 +22,8 @@ use rustc_span::{Span, sym};
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{
-    CanonicalKey, ConversionTrait, CrateFacts, RawConversion, RawLayerFn, RawLayerType, WireLayer,
+    CanonicalKey, ConversionTrait, CrateFacts, LayerFnFlags, RawConversion, RawLayerFn,
+    RawLayerType, WireLayer,
 };
 
 use crate::access::{peel_try_or_await, single_name};
@@ -73,19 +74,27 @@ pub fn extract<'tcx>(
             .and_then(|callee| Some((keys.key_for_def(callee)?, target_layer(tcx, keys, callee)?)))
             .filter(|(_, target)| *target != layer);
         let constructor = adt.is_some_and(|adt| is_constructor(tcx, owner, adt));
+        let mut flags = LayerFnFlags::EMPTY;
+        flags.set(LayerFnFlags::VISIBLE, visible(tcx, owner));
+        flags.set(
+            LayerFnFlags::EXPORTED,
+            tcx.effective_visibilities(()).is_reachable(owner),
+        );
+        flags.set(LayerFnFlags::CONSTRUCTOR, constructor);
+        flags.set(
+            LayerFnFlags::VALIDATES,
+            checks_input(tcx, owner) || (constructor && is_fallible(tcx, owner)),
+        );
+        flags.set(LayerFnFlags::OWN_WORK, does_own_work(tcx, owner, adt));
         facts.layer_fns.push(RawLayerFn {
             item,
             layer,
-            visible: visible(tcx, owner),
-            exported: tcx.effective_visibilities(()).is_reachable(owner),
-            constructor,
+            flags,
             target,
             file,
             line,
             column,
             sig_types: keys.fn_sig_types(owner),
-            validates: checks_input(tcx, owner) || (constructor && is_fallible(tcx, owner)),
-            own_work: does_own_work(tcx, owner, adt),
         });
     }
     facts.layer_types = types.into_values().collect();
@@ -188,7 +197,7 @@ impl<'tcx> Visitor<'tcx> for InputCheck<'tcx> {
 }
 
 /// Whether the body is more than one expression over a field of `self`, as in
-/// [`RawLayerFn::own_work`]. `adt` is the type of the inherent impl.
+/// [`LayerFnFlags::OWN_WORK`]. `adt` is the type of the inherent impl.
 fn does_own_work(tcx: TyCtxt<'_>, owner: LocalDefId, adt: Option<DefId>) -> bool {
     let body = tcx.hir_body_owned_by(owner);
     let ExprKind::Block(block, _) = body.value.kind else {

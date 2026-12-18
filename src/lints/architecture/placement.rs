@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::diagnostic::Edit;
-use crate::facts::{Item, ItemId, ItemKind, NodeId, Program, Visibility, Wrapper};
+use crate::facts::{Item, ItemFlags, ItemId, ItemKind, NodeId, Program, Visibility, Wrapper};
 use crate::graph::Graph;
 use crate::lints::architecture::cycles::MoveCycleIndex;
 use crate::lints::report::{
@@ -23,8 +23,7 @@ pub fn impls_away(
         .collect();
     let mut move_index: Option<MoveCycleIndex> = None;
     let mut diagnostics = Vec::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    for (id, item) in program.iter_items() {
         if item.kind != ItemKind::Impl || !handwritten(program, item) {
             continue;
         }
@@ -51,7 +50,8 @@ pub fn impls_away(
         if program.tree.is_within(item.owner, type_home) {
             continue;
         }
-        let trait_item = if item.trait_impl {
+        let is_trait_impl = item.flags.contains(ItemFlags::TRAIT_IMPL);
+        let trait_item = if is_trait_impl {
             let Some(&trait_item) = local_traits.get(&id) else {
                 continue;
             };
@@ -75,12 +75,12 @@ pub fn impls_away(
                     member.parent == Some(self_type)
                         && member.owner == item.owner
                         && member.kind != ItemKind::Impl
-                        && member.trait_impl == item.trait_impl
+                        && member.flags.contains(ItemFlags::TRAIT_IMPL) == is_trait_impl
                         && member
                             .name
                             .strip_prefix(item.name.as_str())
                             .is_some_and(|rest| rest.starts_with("::"))
-                            == item.trait_impl
+                            == is_trait_impl
                 })
             })
             .collect();
@@ -256,7 +256,7 @@ fn diagnostic(
 /// Whether `field` is visible everywhere `accessor` is reachable: same or wider module scope
 /// within the crate, and exported whenever `accessor` is exported.
 fn field_covers_accessor(program: &Program, field: &Item, accessor: &Item) -> bool {
-    if accessor.exported && !field.exported {
+    if accessor.flags.contains(ItemFlags::EXPORTED) && !field.flags.contains(ItemFlags::EXPORTED) {
         return false;
     }
     let Some(mut accessor_scope) = visibility_scope(program, accessor) else {

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use super::report::{key_path, legit};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::Program;
-use crate::wire::{CanonicalKey, ConfigSource};
+use crate::wire::{CanonicalKey, ConfigFieldFlags, ConfigSource};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let generated: BTreeSet<&str> = program
@@ -22,9 +22,9 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         let raw = &config.raw;
         if !loaded.contains(&raw.owner)
             || written.contains(&raw.owner)
-            || raw.skipped
-            || raw.flatten
-            || raw.justified
+            || raw.flags.intersects(
+                ConfigFieldFlags::SKIPPED | ConfigFieldFlags::FLATTEN | ConfigFieldFlags::JUSTIFIED,
+            )
             || config.public_api
         {
             continue;
@@ -62,8 +62,13 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
             "production code {verb} `{}`, but nothing outside derived impls (`{derived}`, `Debug`, `Clone`, ...) reads `{field}`",
             raw.owner_name,
         )];
-        if let Some((file, line, column)) = reads.and_then(|reads| reads.test.as_ref()) {
-            evidence.push(format!("read only by tests, at {file}:{line}:{column}"));
+        if let Some((file_id, line, column)) = reads.and_then(|reads| reads.test)
+            && let Some(file) = program.file(file_id)
+        {
+            evidence.push(format!(
+                "read only by tests, at {}:{line}:{column}",
+                file.path
+            ));
         }
         diagnostics.push(Diagnostic {
             edits: Vec::new(),
@@ -158,7 +163,9 @@ fn reached<'a>(
     loop {
         let before = reached.len();
         for config in &program.config_fields {
-            if reached.contains(&config.raw.owner) && !config.raw.skipped {
+            if reached.contains(&config.raw.owner)
+                && !config.raw.flags.contains(ConfigFieldFlags::SKIPPED)
+            {
                 reached.extend(config.raw.nested.iter());
             }
         }

@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::facts::{ItemId, ItemKind, NodeId, Program};
+use crate::facts::{ItemFlags, ItemId, ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId, Use};
 use crate::lints::report::{HELD_IN_MIND, clickable, counted, item_display, legit, listed};
 use crate::lints::{Diagnostic, Lint, Location};
 
 pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     let mut fields_by_type: BTreeMap<ItemId, (ThingId, Vec<ItemId>)> = BTreeMap::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    for (id, item) in program.iter_items() {
         if item.kind != ItemKind::Field
             || program.field(id).holds_nothing()
             || program.dev_only_gate(id).is_some()
@@ -73,7 +72,10 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
     }
     let mut diagnostics = Vec::new();
     for (owner_type, (thing, type_fields)) in fields_by_type {
-        if program.item(owner_type).is_none_or(|item| item.is_cli_dto) {
+        if program
+            .item(owner_type)
+            .is_none_or(|item| item.flags.contains(ItemFlags::CLI_DTO))
+        {
             continue;
         }
         let kept = type_fields
@@ -147,7 +149,9 @@ fn works(program: &Program, usage: &Use) -> bool {
         .get(usage.reference)
         .and_then(|reference| reference.holder)
         .and_then(|holder| program.item(holder))
-        .is_some_and(|holder| holder.kind == ItemKind::Function && holder.takes_self)
+        .is_some_and(|holder| {
+            holder.kind == ItemKind::Function && holder.flags.contains(ItemFlags::TAKES_SELF)
+        })
 }
 
 fn others(

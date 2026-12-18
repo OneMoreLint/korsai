@@ -1,8 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::wire::{
-    CanonicalKey, CrateFacts, ForwardTarget, WireBoundKind, WireLayer, WireLock, WireParam,
-    WireSection, WireTyArg,
+    CanonicalKey, CrateFacts, ForwardTarget, RawAccessor, RawBlockingCall, RawBodyHash, RawBoolArg,
+    RawBoundSite, RawClock, RawClockContext, RawConfigField, RawConfigUse, RawConversion,
+    RawDetachedTask, RawDispatch, RawEnvGateCall, RawErrorTextMatch, RawFieldRead, RawForwarder,
+    RawGenericParam, RawHeldAcrossAwait, RawImportPath, RawInstantiation, RawItem, RawJsonAccess,
+    RawLayerFn, RawLayerType, RawLockSection, RawLogSwallow, RawPanicSite, RawReexport, RawRef,
+    RawSourceErasure, RawStubFn, RawSwallowedError, RawTraitImpl, RawTraitInfo, RawTupleIndex,
+    WireBoundKind, WireLayer, WireLock, WireSection, WireTyArg,
 };
 
 /// Where an item is defined: file and line.
@@ -27,13 +32,13 @@ fn target_segment(krate: &CrateFacts) -> Option<&str> {
 /// the package so far or already defined at the same file and line, i.e. is the same definition. Targets
 /// are visited in crate order (library first), and all passes of one target (normal and
 /// `--test`) are decided together so they keep agreeing on keys.
-pub fn fold_targets(crates: &mut [CrateFacts]) {
+pub(super) fn fold_targets(crates: &mut [CrateFacts]) {
     // Several definitions can share a key (split `impl Foo` blocks), so a key maps to every place
     // it is defined at.
     let mut namespace: HashMap<String, HashMap<CanonicalKey, HashSet<Defined>>> = HashMap::new();
-    let mut seen_targets: HashSet<(String, String)> = HashSet::new();
-    let mut targets: Vec<(String, String)> = Vec::new();
-    for krate in crates.iter() {
+    let mut target_index: HashMap<(String, String), usize> = HashMap::new();
+    let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
+    for (idx, krate) in crates.iter().enumerate() {
         match target_segment(krate) {
             None => {
                 let pkg_ns = namespace.entry(krate.package.clone()).or_default();
@@ -45,18 +50,25 @@ pub fn fold_targets(crates: &mut [CrateFacts]) {
                 }
             }
             Some(segment) => {
-                let target = (krate.package.clone(), segment.to_owned());
-                if seen_targets.insert(target.clone()) {
-                    targets.push(target);
+                let key = (krate.package.clone(), segment.to_owned());
+                if let Some(&group_idx) = target_index.get(&key) {
+                    if let Some((_, _, indices)) = groups.get_mut(group_idx) {
+                        indices.push(idx);
+                    }
+                } else {
+                    let group_idx = groups.len();
+                    target_index.insert(key, group_idx);
+                    groups.push((krate.package.clone(), segment.to_owned(), vec![idx]));
                 }
             }
         }
     }
-    let mut folded: HashMap<String, HashSet<String>> = HashMap::new();
-    for (package, segment) in targets {
-        let items: Vec<(CanonicalKey, Defined)> = crates
+
+    let mut to_unsegment: Vec<Option<String>> = vec![None; crates.len()];
+    for (package, segment, indices) in groups {
+        let items: Vec<(CanonicalKey, Defined)> = indices
             .iter()
-            .filter(|k| k.package == package && target_segment(k) == Some(segment.as_str()))
+            .filter_map(|&idx| crates.get(idx))
             .flat_map(|k| &k.items)
             .map(|item| {
                 let mut key = item.key.clone();
@@ -71,25 +83,22 @@ pub fn fold_targets(crates: &mut [CrateFacts]) {
                 .is_none_or(|known| known.contains(at))
         });
         if agrees {
-            let pkg_ns = namespace.entry(package.clone()).or_default();
+            let pkg_ns = namespace.entry(package).or_default();
             for (key, at) in items {
                 pkg_ns.entry(key).or_default().insert(at);
             }
-            folded.entry(package).or_default().insert(segment);
+            for idx in indices {
+                if let Some(slot) = to_unsegment.get_mut(idx) {
+                    *slot = Some(segment.clone());
+                }
+            }
         }
     }
-    for krate in crates.iter_mut() {
-        let Some(segment) = target_segment(krate)
-            .filter(|&seg| {
-                folded
-                    .get(&krate.package)
-                    .is_some_and(|segs| segs.contains(seg))
-            })
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        unsegment_crate(krate, &segment);
+
+    for (krate, segment) in crates.iter_mut().zip(to_unsegment) {
+        if let Some(segment) = segment {
+            unsegment_crate(krate, &segment);
+        }
     }
 }
 
@@ -105,209 +114,454 @@ fn unsegment_key(key: &mut CanonicalKey, package: &str, segment: &str) {
     }
 }
 
-/// The facts of the call graph: references, resolved trait calls and panic sites.
-fn unsegment_calls(krate: &mut CrateFacts, package: &str, segment: &str) {
-    let key = |key: &mut CanonicalKey| unsegment_key(key, package, segment);
-    let path = |path: &mut Vec<String>| unsegment_path(path, segment);
-    for raw in &mut krate.references {
-        path(&mut raw.from);
-        raw.holder.iter_mut().for_each(key);
-        key(&mut raw.item);
+struct Unsegmenter<'a> {
+    package: &'a str,
+    segment: &'a str,
+}
+
+impl Unsegmenter<'_> {
+    fn path(&self, path: &mut Vec<String>) {
+        unsegment_path(path, self.segment);
     }
-    for raw in &mut krate.dispatches {
-        key(&mut raw.holder);
-        key(&mut raw.callee);
+
+    fn key(&self, key: &mut CanonicalKey) {
+        unsegment_key(key, self.package, self.segment);
     }
-    for raw in &mut krate.panic_sites {
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-    }
-    for raw in &mut krate.lock_sections {
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-        if let WireLock::Field { field, .. } = &mut raw.lock {
-            key(field);
+
+    fn keys(&self, list: &mut [CanonicalKey]) {
+        for key in list {
+            self.key(key);
         }
-        match &mut raw.verdict {
-            WireSection::Clean { callees } | WireSection::Unknown { callees, .. } => {
-                callees.iter_mut().for_each(key);
+    }
+
+    fn site(&self, module: &mut Vec<String>, holder: &mut Option<CanonicalKey>) {
+        self.path(module);
+        if let Some(holder) = holder {
+            self.key(holder);
+        }
+    }
+
+    fn items(&self, items: &mut [RawItem]) {
+        for RawItem {
+            key: item_key,
+            owner,
+            parent,
+            file: _,
+            line: _,
+            column: _,
+            flags: _,
+            field: _,
+            crate_allow: _,
+            visibility: _,
+            vis_scope,
+            cfg_features: _,
+            pub_at: _,
+            extent: _,
+            sig_types,
+        } in items
+        {
+            self.key(item_key);
+            self.path(owner);
+            if let Some(parent) = parent {
+                self.key(parent);
+            }
+            if let Some(scope) = vis_scope {
+                self.path(scope);
+            }
+            self.keys(sig_types);
+        }
+    }
+
+    fn calls(
+        &self,
+        references: &mut [RawRef],
+        dispatches: &mut [RawDispatch],
+        panic_sites: &mut [RawPanicSite],
+        lock_sections: &mut [RawLockSection],
+    ) {
+        for raw in references {
+            self.site(&mut raw.from, &mut raw.holder);
+            self.key(&mut raw.item);
+        }
+        for raw in dispatches {
+            self.key(&mut raw.holder);
+            self.key(&mut raw.callee);
+        }
+        for raw in panic_sites {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in lock_sections {
+            self.site(&mut raw.module, &mut raw.holder);
+            if let WireLock::Field { field, .. } = &mut raw.lock {
+                self.key(field);
+            }
+            match &mut raw.verdict {
+                WireSection::Clean { callees } | WireSection::Unknown { callees, .. } => {
+                    self.keys(callees);
+                }
             }
         }
     }
-    let param = |param: &mut WireParam| key(&mut param.owner);
-    for raw in &mut krate.generic_params {
-        param(&mut raw.param);
-    }
-    for raw in &mut krate.instantiations {
-        param(&mut raw.param);
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-        match &mut raw.arg {
-            WireTyArg::Type { key: arg, .. } => arg.iter_mut().for_each(key),
-            WireTyArg::Param(source) => param(source),
-            WireTyArg::Opaque => {}
+
+    fn generics(
+        &self,
+        generic_params: &mut [RawGenericParam],
+        instantiations: &mut [RawInstantiation],
+        bound_sites: &mut [RawBoundSite],
+    ) {
+        for raw in generic_params {
+            self.key(&mut raw.param.owner);
+        }
+        for raw in instantiations {
+            self.key(&mut raw.param.owner);
+            self.site(&mut raw.module, &mut raw.holder);
+            match &mut raw.arg {
+                WireTyArg::Type { key: arg, .. } => {
+                    if let Some(arg) = arg {
+                        self.key(arg);
+                    }
+                }
+                WireTyArg::Param(source) => self.key(&mut source.owner),
+                WireTyArg::Opaque => {}
+            }
+        }
+        for raw in bound_sites {
+            self.key(&mut raw.trait_key);
+            self.site(&mut raw.module, &mut raw.holder);
+            match &mut raw.kind {
+                WireBoundKind::Param(bounded) => self.key(&mut bounded.owner),
+                WireBoundKind::Dyn(WireTyArg::Type { key: arg, .. }) => {
+                    if let Some(arg) = arg {
+                        self.key(arg);
+                    }
+                }
+                WireBoundKind::Dyn(WireTyArg::Param(source)) => self.key(&mut source.owner),
+                WireBoundKind::Dyn(WireTyArg::Opaque) | WireBoundKind::Untracked => {}
+            }
         }
     }
-    for raw in &mut krate.bound_sites {
-        key(&mut raw.trait_key);
-        path(&mut raw.module);
-        raw.holder.iter_mut().for_each(key);
-        match &mut raw.kind {
-            WireBoundKind::Param(bounded) => param(bounded),
-            WireBoundKind::Dyn(WireTyArg::Type { key: arg, .. }) => arg.iter_mut().for_each(key),
-            WireBoundKind::Dyn(WireTyArg::Param(source)) => param(source),
-            WireBoundKind::Dyn(WireTyArg::Opaque) | WireBoundKind::Untracked => {}
+
+    fn layer(&self, layer: &mut WireLayer) {
+        match layer {
+            WireLayer::Type(key) | WireLayer::Trait(key) => self.key(key),
+            WireLayer::Module {
+                package: owner,
+                path,
+            } => {
+                if owner == self.package {
+                    self.path(path);
+                }
+            }
+        }
+    }
+
+    fn clocks_and_errors(
+        &self,
+        clocks: &mut [RawClock],
+        clock_contexts: &mut [RawClockContext],
+        env_gate_calls: &mut [RawEnvGateCall],
+        swallowed_errors: &mut [RawSwallowedError],
+        blocking_calls: &mut [RawBlockingCall],
+        log_swallows: &mut [RawLogSwallow],
+    ) {
+        for raw in clocks {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in clock_contexts {
+            self.key(&mut raw.holder);
+        }
+        for raw in env_gate_calls {
+            self.key(&mut raw.test);
+            self.key(&mut raw.helper);
+        }
+        for raw in swallowed_errors {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in blocking_calls {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in log_swallows {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+    }
+
+    fn sites(
+        &self,
+        source_erasures: &mut [RawSourceErasure],
+        detached_tasks: &mut [RawDetachedTask],
+        held_across_await: &mut [RawHeldAcrossAwait],
+        bool_args: &mut [RawBoolArg],
+        error_text_matches: &mut [RawErrorTextMatch],
+        tuple_indexes: &mut [RawTupleIndex],
+    ) {
+        for raw in source_erasures {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in detached_tasks {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in held_across_await {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in bool_args {
+            self.site(&mut raw.module, &mut raw.holder);
+            self.key(&mut raw.callee);
+        }
+        for raw in error_text_matches {
+            self.site(&mut raw.module, &mut raw.holder);
+            self.key(&mut raw.producer);
+        }
+        for raw in tuple_indexes {
+            self.site(&mut raw.module, &mut raw.holder);
+            self.key(&mut raw.callee);
+        }
+    }
+
+    fn wrappers_and_traits(
+        &self,
+        forwarders: &mut [RawForwarder],
+        accessors: &mut [RawAccessor],
+        traits: &mut [RawTraitInfo],
+        trait_impls: &mut [RawTraitImpl],
+        reexports: &mut [RawReexport],
+        import_paths: &mut [RawImportPath],
+    ) {
+        for raw in forwarders {
+            self.key(&mut raw.item);
+            if let ForwardTarget::Workspace(target) = &mut raw.target {
+                self.key(target);
+            }
+            self.keys(&mut raw.fields);
+        }
+        for raw in accessors {
+            self.key(&mut raw.item);
+            self.keys(&mut raw.lent);
+            self.keys(&mut raw.copied);
+            self.keys(&mut raw.stored);
+        }
+        for raw in traits {
+            self.key(&mut raw.key);
+        }
+        for raw in trait_impls {
+            self.key(&mut raw.impl_key);
+            self.key(&mut raw.trait_key);
+            raw.self_key.iter_mut().for_each(|k| self.key(k));
+        }
+        for raw in reexports {
+            self.path(&mut raw.module);
+            raw.alias.iter_mut().for_each(|k| self.key(k));
+            raw.target.iter_mut().for_each(|k| self.key(k));
+        }
+        for raw in import_paths {
+            self.path(&mut raw.module);
+            self.key(&mut raw.target);
+        }
+    }
+
+    fn config_and_layers(
+        &self,
+        config_fields: &mut [RawConfigField],
+        field_reads: &mut [RawFieldRead],
+        config_uses: &mut [RawConfigUse],
+        layer_fns: &mut [RawLayerFn],
+        layer_types: &mut [RawLayerType],
+        conversions: &mut [RawConversion],
+    ) {
+        for raw in config_fields {
+            self.key(&mut raw.field);
+            self.key(&mut raw.owner);
+            self.keys(&mut raw.nested);
+        }
+        for raw in field_reads {
+            self.key(&mut raw.field);
+        }
+        for raw in config_uses {
+            self.key(&mut raw.owner);
+        }
+        for raw in layer_fns {
+            self.key(&mut raw.item);
+            self.layer(&mut raw.layer);
+            if let Some((target, layer)) = &mut raw.target {
+                self.key(target);
+                self.layer(layer);
+            }
+            self.keys(&mut raw.sig_types);
+        }
+        for raw in layer_types {
+            self.key(&mut raw.key);
+        }
+        for raw in conversions {
+            self.key(&mut raw.target);
+        }
+    }
+
+    fn misc(
+        &self,
+        derive_used: &mut [CanonicalKey],
+        json_accesses: &mut [RawJsonAccess],
+        stub_fns: &mut [RawStubFn],
+        body_hashes: &mut [RawBodyHash],
+    ) {
+        self.keys(derive_used);
+        for raw in json_accesses {
+            self.site(&mut raw.module, &mut raw.holder);
+        }
+        for raw in stub_fns {
+            self.path(&mut raw.module);
+            self.key(&mut raw.item);
+        }
+        for raw in body_hashes {
+            self.key(&mut raw.item);
         }
     }
 }
 
 fn unsegment_crate(krate: &mut CrateFacts, segment: &str) {
-    let package = krate.package.clone();
-    let key = |key: &mut CanonicalKey| unsegment_key(key, &package, segment);
-    let keys = |list: &mut Vec<CanonicalKey>| list.iter_mut().for_each(key);
-    let path = |path: &mut Vec<String>| unsegment_path(path, segment);
-    unsegment_sites(krate, &package, segment);
-    for module in &mut krate.modules {
-        path(&mut module.path);
-    }
-    for file in &mut krate.files {
-        path(&mut file.module);
-    }
-    for item in &mut krate.items {
-        key(&mut item.key);
-        path(&mut item.owner);
-        item.parent.iter_mut().for_each(key);
-        keys(&mut item.sig_types);
-    }
-    unsegment_calls(krate, &package, segment);
-    for raw in &mut krate.forwarders {
-        key(&mut raw.item);
-        if let ForwardTarget::Workspace(target) = &mut raw.target {
-            key(target);
-        }
-        keys(&mut raw.fields);
-    }
-    for raw in &mut krate.accessors {
-        key(&mut raw.item);
-        keys(&mut raw.lent);
-        keys(&mut raw.copied);
-        keys(&mut raw.stored);
-    }
-    for raw in &mut krate.traits {
-        key(&mut raw.key);
-    }
-    for raw in &mut krate.trait_impls {
-        key(&mut raw.impl_key);
-        key(&mut raw.trait_key);
-        raw.self_key.iter_mut().for_each(key);
-    }
-    for raw in &mut krate.reexports {
-        path(&mut raw.module);
-        raw.alias.iter_mut().for_each(key);
-        raw.target.iter_mut().for_each(key);
-    }
-    for raw in &mut krate.import_paths {
-        path(&mut raw.module);
-        key(&mut raw.target);
-    }
-    keys(&mut krate.derive_used);
-    for raw in &mut krate.stub_fns {
-        path(&mut raw.module);
-        key(&mut raw.item);
-    }
-    for raw in &mut krate.config_fields {
-        key(&mut raw.field);
-        key(&mut raw.owner);
-        keys(&mut raw.nested);
-    }
-    for raw in &mut krate.field_reads {
-        key(&mut raw.field);
-    }
-    for raw in &mut krate.config_uses {
-        key(&mut raw.owner);
-    }
-    for raw in &mut krate.layer_fns {
-        key(&mut raw.item);
-        unsegment_layer(&mut raw.layer, &package, segment);
-        if let Some((target, layer)) = &mut raw.target {
-            key(target);
-            unsegment_layer(layer, &package, segment);
-        }
-        keys(&mut raw.sig_types);
-    }
-    for raw in &mut krate.layer_types {
-        key(&mut raw.key);
-    }
-    for raw in &mut krate.conversions {
-        key(&mut raw.target);
-    }
-    for raw in &mut krate.body_hashes {
-        key(&mut raw.item);
-    }
-}
-
-/// Facts about a place in code: the module it is in and the item that holds it.
-fn unsegment_sites(krate: &mut CrateFacts, package: &str, segment: &str) {
-    let key = |key: &mut CanonicalKey| unsegment_key(key, package, segment);
-    let site = |module: &mut Vec<String>, holder: &mut Option<CanonicalKey>| {
-        unsegment_path(module, segment);
-        holder.iter_mut().for_each(key);
+    let CrateFacts {
+        wire_version: _,
+        package,
+        target_src: _,
+        role: _,
+        target_kind: _,
+        is_test_harness: _,
+        modules,
+        files,
+        items,
+        references,
+        forwarders,
+        accessors,
+        clocks,
+        clock_contexts,
+        env_gate_calls,
+        swallowed_errors,
+        blocking_calls,
+        error_text_matches,
+        traits,
+        trait_impls,
+        derive_used,
+        log_swallows,
+        source_erasures,
+        detached_tasks,
+        held_across_await,
+        stub_fns,
+        config_fields,
+        field_reads,
+        config_uses,
+        layer_fns,
+        layer_types,
+        conversions,
+        reexports,
+        import_paths,
+        bool_args,
+        body_hashes,
+        tuple_indexes,
+        panic_sites,
+        lock_sections,
+        dispatches,
+        generic_params,
+        instantiations,
+        bound_sites,
+        json_accesses,
+    } = krate;
+    let u = Unsegmenter {
+        package: package.as_str(),
+        segment,
     };
-    for raw in &mut krate.clocks {
-        site(&mut raw.module, &mut raw.holder);
+
+    for module in modules {
+        u.path(&mut module.path);
     }
-    for raw in &mut krate.clock_contexts {
-        key(&mut raw.holder);
+    for file in files {
+        u.path(&mut file.module);
     }
-    for raw in &mut krate.env_gate_calls {
-        key(&mut raw.test);
-        key(&mut raw.helper);
-    }
-    for raw in &mut krate.swallowed_errors {
-        site(&mut raw.module, &mut raw.holder);
-    }
-    for raw in &mut krate.blocking_calls {
-        site(&mut raw.module, &mut raw.holder);
-    }
-    for raw in &mut krate.log_swallows {
-        site(&mut raw.module, &mut raw.holder);
-    }
-    for raw in &mut krate.source_erasures {
-        site(&mut raw.module, &mut raw.holder);
-    }
-    for raw in &mut krate.detached_tasks {
-        site(&mut raw.module, &mut raw.holder);
-    }
-    for raw in &mut krate.held_across_await {
-        site(&mut raw.module, &mut raw.holder);
-    }
-    for raw in &mut krate.bool_args {
-        site(&mut raw.module, &mut raw.holder);
-        key(&mut raw.callee);
-    }
-    for raw in &mut krate.error_text_matches {
-        site(&mut raw.module, &mut raw.holder);
-        key(&mut raw.producer);
-    }
-    for raw in &mut krate.tuple_indexes {
-        site(&mut raw.module, &mut raw.holder);
-        key(&mut raw.callee);
-    }
-    for raw in &mut krate.json_accesses {
-        site(&mut raw.module, &mut raw.holder);
-    }
+    u.items(items);
+    u.calls(references, dispatches, panic_sites, lock_sections);
+    u.generics(generic_params, instantiations, bound_sites);
+    u.clocks_and_errors(
+        clocks,
+        clock_contexts,
+        env_gate_calls,
+        swallowed_errors,
+        blocking_calls,
+        log_swallows,
+    );
+    u.sites(
+        source_erasures,
+        detached_tasks,
+        held_across_await,
+        bool_args,
+        error_text_matches,
+        tuple_indexes,
+    );
+    u.wrappers_and_traits(
+        forwarders,
+        accessors,
+        traits,
+        trait_impls,
+        reexports,
+        import_paths,
+    );
+    u.config_and_layers(
+        config_fields,
+        field_reads,
+        config_uses,
+        layer_fns,
+        layer_types,
+        conversions,
+    );
+    u.misc(derive_used, json_accesses, stub_fns, body_hashes);
 }
 
-fn unsegment_layer(layer: &mut WireLayer, package: &str, segment: &str) {
-    match layer {
-        WireLayer::Type(key) | WireLayer::Trait(key) => unsegment_key(key, package, segment),
-        WireLayer::Module {
-            package: owner,
-            path,
-        } => {
-            if owner == package {
-                unsegment_path(path, segment);
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use super::fold_targets;
+    use crate::wire::{
+        CanonicalKey, CrateFacts, ItemFlags, RawItem, RawModule, TargetKind, WireItemKind, WireVis,
+    };
+
+    #[test]
+    fn fold_targets_unsegments_item_vis_scope() {
+        let mut crates = vec![CrateFacts {
+            package: "app".to_owned(),
+            target_kind: TargetKind::Bin,
+            modules: vec![RawModule {
+                path: vec!["bin:app".to_owned()],
+                file: Some("src/main.rs".to_owned()),
+                lines: 10,
+                generated: false,
+                inline_in_file: None,
+                test_only: false,
+            }],
+            items: vec![RawItem {
+                key: CanonicalKey {
+                    package: "app".to_owned(),
+                    module: vec!["bin:app".to_owned(), "inner".to_owned()],
+                    kind: WireItemKind::Function,
+                    name: "helper".to_owned(),
+                },
+                owner: vec!["bin:app".to_owned(), "inner".to_owned()],
+                parent: None,
+                file: Some("src/inner.rs".to_owned()),
+                line: 3,
+                column: 1,
+                flags: ItemFlags::EMPTY,
+                field: None,
+                crate_allow: None,
+                visibility: WireVis::Restricted,
+                vis_scope: Some(vec!["bin:app".to_owned(), "inner".to_owned()]),
+                cfg_features: Vec::new(),
+                pub_at: None,
+                extent: None,
+                sig_types: Vec::new(),
+            }],
+            ..CrateFacts::default()
+        }];
+
+        fold_targets(&mut crates);
+
+        let item = &crates[0].items[0];
+        assert_eq!(item.key.module, vec!["inner"]);
+        assert_eq!(item.owner, vec!["inner"]);
+        assert_eq!(item.vis_scope, Some(vec!["inner".to_owned()]));
     }
 }

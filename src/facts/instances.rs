@@ -131,8 +131,6 @@ pub(super) fn merge_test_instances(
     key_to_id: &HashMap<CanonicalKey, ItemId>,
     program: &mut Program,
 ) {
-    const MAX_TEST_INSTANCES: usize = 32;
-
     let mut edges: BTreeMap<GenericParam, BTreeSet<GenericParam>> = BTreeMap::new();
     for instantiation in &program.instantiations {
         if let TyArg::Param(source) = instantiation.arg
@@ -166,21 +164,32 @@ pub(super) fn merge_test_instances(
                     key,
                     kind,
                 } => {
-                    let place = TestInstance {
-                        text: text.clone(),
-                        key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
-                        kind: *kind,
-                        path: raw.file.clone(),
-                        line: raw.line,
-                    };
-                    let known = program
+                    match program
                         .test_instances
                         .entry(param)
                         .or_default()
                         .entry(*hash)
-                        .or_insert_with(|| place.clone());
-                    if (&place.path, place.line) < (&known.path, known.line) {
-                        *known = place;
+                    {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(TestInstance {
+                                text: text.clone(),
+                                key: key.as_ref().and_then(|key| key_to_id.get(key).copied()),
+                                kind: *kind,
+                                path: raw.file.clone(),
+                                line: raw.line,
+                            });
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut entry) => {
+                            let known = entry.get_mut();
+                            if (raw.file.as_str(), raw.line) < (known.path.as_str(), known.line) {
+                                known.text.clone_from(text);
+                                known.key =
+                                    key.as_ref().and_then(|key| key_to_id.get(key).copied());
+                                known.kind = *kind;
+                                known.path.clone_from(&raw.file);
+                                known.line = raw.line;
+                            }
+                        }
                     }
                 }
                 WireTyArg::Param(source) => {
@@ -199,18 +208,26 @@ pub(super) fn merge_test_instances(
         }
     }
 
-    let mut work: BTreeSet<GenericParam> = program
-        .test_instances
+    propagate_test_instances(&mut program.test_instances, &edges);
+}
+
+fn propagate_test_instances(
+    test_instances: &mut HashMap<GenericParam, BTreeMap<u64, TestInstance>>,
+    edges: &BTreeMap<GenericParam, BTreeSet<GenericParam>>,
+) {
+    const MAX_TEST_INSTANCES: usize = 32;
+
+    let mut work: BTreeSet<GenericParam> = test_instances
         .keys()
         .copied()
         .filter(|param| edges.contains_key(param))
         .collect();
     while let Some(source) = work.pop_first() {
-        let Some(from) = program.test_instances.get(&source).cloned() else {
+        let Some(from) = test_instances.get(&source).cloned() else {
             continue;
         };
         for &target in edges.get(&source).into_iter().flatten() {
-            let entry = program.test_instances.entry(target).or_default();
+            let entry = test_instances.entry(target).or_default();
             let mut grew = false;
             for (&hash, place) in &from {
                 if let Some(known) = entry.get_mut(&hash) {

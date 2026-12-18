@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use super::{Lint, Location};
 use crate::diagnostic::{Change, Edit};
 use crate::facts::{
-    FileId, Item, ItemId, ItemKind, NodeId, PanicKind, PanicSite, Program, Reference,
+    FileId, Item, ItemFlags, ItemId, ItemKind, NodeId, PanicKind, PanicSite, Program, RefFlags,
+    Reference,
 };
 use crate::graph::{Graph, ThingId};
 use crate::wire::CanonicalKey;
@@ -183,7 +184,7 @@ pub fn legit(lint: Lint, condition: &str) -> String {
 /// Production code written by hand: not a test, not from a macro, not in a generated file.
 pub fn handwritten(program: &Program, item: &Item) -> bool {
     !item.is_test()
-        && !item.from_macro
+        && !item.flags.contains(ItemFlags::FROM_MACRO)
         && item
             .file
             .and_then(|file| program.file(file))
@@ -441,7 +442,11 @@ pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
     let edges = program
         .references
         .iter()
-        .filter(|reference| !reference.test && !reference.debug_only)
+        .filter(|reference| {
+            !reference
+                .flags
+                .intersects(RefFlags::TEST | RefFlags::DEBUG_ONLY)
+        })
         .filter_map(|reference| Some((reference.holder?, reference.item)))
         .chain(program.dispatches.iter().copied());
     for (caller, callee) in edges {
