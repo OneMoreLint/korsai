@@ -106,7 +106,6 @@ fn long_file(file: &File) -> Diagnostic {
 }
 
 fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) -> Diagnostic {
-    const DECLARING: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
     let inside = if directory.is_empty() {
         String::new()
     } else {
@@ -133,7 +132,7 @@ fn wide_directory(program: &Program, directory: &str, members: &BTreeSet<&str>) 
     })
     .collect();
     let beside = format!("{directory}.rs");
-    let declaring = DECLARING
+    let declaring = ROOT_FILES
         .into_iter()
         .map(|name| format!("{inside}{name}"))
         .filter(|path| program.files.iter().any(|file| file.path == *path))

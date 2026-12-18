@@ -34,7 +34,7 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
     for (attr, mut names) in hidden {
         names.sort();
         names.dedup();
-        let file = attr.file.clone().unwrap_or_default();
+        let file = attr.file.as_deref().unwrap_or_default();
         let mut evidence: Vec<String> = names
             .iter()
             .take(SHOWN)

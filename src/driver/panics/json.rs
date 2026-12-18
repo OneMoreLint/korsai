@@ -107,10 +107,16 @@ impl<'tcx> Visitor<'tcx> for Writes<'_, 'tcx> {
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        if self.other {
+            return;
+        }
         if let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind
             && path.res == Res::Local(self.local)
         {
             self.other |= !self.keeps_object(expr);
+            if self.other {
+                return;
+            }
         }
         intravisit::walk_expr(self, expr);
     }

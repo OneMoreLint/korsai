@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::facts::{
     BoundKind, GenericParam, InstanceArg, ItemId, ItemKind, NodeId, ParamDecl, Program,
+    TestInstance,
 };
 use crate::lints::report::{counted, handwritten, item_display, legit};
 use crate::lints::{Diagnostic, Lint, Location};
@@ -99,10 +100,12 @@ fn report(
         origin(program, only)
     )];
     if !ignored.is_empty() {
-        let texts: Vec<String> = ignored
+        let mut texts: Vec<String> = ignored
             .iter()
             .map(|arg| format!("`{}`", arg.text))
             .collect();
+        texts.sort();
+        texts.dedup();
         evidence.push(format!(
             "these types beside it fill the parameter without a use of their own and do not count: {}",
             texts.join(", ")
@@ -181,8 +184,13 @@ fn test_types(
     let Some(uses) = program.test_instances.get(&param) else {
         return Vec::new();
     };
-    uses.values()
+    let mut found: Vec<&TestInstance> = uses
+        .values()
         .filter(|used| used.text != only.text && ignored.iter().all(|arg| arg.text != used.text))
+        .collect();
+    found.sort_by(|a, b| (&a.path, a.line, &a.text).cmp(&(&b.path, b.line, &b.text)));
+    found
+        .into_iter()
         .take(MOST_TEST_TYPES)
         .map(|used| format!("`{}` at {}:{}", used.text, used.path, used.line))
         .collect()

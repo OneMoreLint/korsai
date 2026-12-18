@@ -4,8 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use super::{Lint, Location};
 use crate::diagnostic::{Change, Edit};
 use crate::facts::{
-    FileId, Item, ItemFlags, ItemId, ItemKind, NodeId, PanicKind, PanicSite, Program, RefFlags,
-    Reference,
+    FileId, Item, ItemFlags, ItemId, ItemKind, NodeId, Program, RefFlags, Reference,
 };
 use crate::graph::{Graph, ThingId};
 use crate::wire::CanonicalKey;
@@ -119,12 +118,7 @@ pub fn circle_report(
         .enumerate()
         .map(|(index, (_, names, tie))| tie.note(program, verb, names, index == 0))
         .collect();
-    if ties.len() > HELD_IN_MIND {
-        notes.push(format!(
-            "and {}",
-            counted(ties.len() - HELD_IN_MIND, "more tie")
-        ));
-    }
+    push_overflow(&mut notes, ties.len(), "more tie");
     let circle = shortest_circle(&ties);
     let steps: Vec<String> = circle
         .iter()
@@ -161,6 +155,9 @@ fn shortest_circle(ties: &[(u8, (String, String), &Tie)]) -> Vec<usize> {
                 queue.push_back(to);
             }
         }
+    }
+    if !reached.contains_key(start.as_str()) {
+        return Vec::new();
     }
     let mut circle = vec![];
     let mut at = start.as_str();
@@ -260,12 +257,7 @@ pub fn summarize_sites(path: &str, mut sites: Vec<Site<'_>>, more_noun: &str) ->
             }
         })
         .collect();
-    if sites.len() > HELD_IN_MIND {
-        notes.push(format!(
-            "and {}",
-            counted(sites.len() - HELD_IN_MIND, more_noun)
-        ));
-    }
+    push_overflow(&mut notes, sites.len(), more_noun);
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for site in &sites {
         *counts.entry(site.label).or_default() += 1;
@@ -318,25 +310,51 @@ pub fn counted(count: usize, noun: &str) -> String {
     }
 }
 
+/// Appends `"and N more <noun>(s)"` when `total` exceeds [`HELD_IN_MIND`].
+pub fn push_overflow(evidence: &mut Vec<String>, total: usize, more_noun: &str) {
+    if let Some(more) = total.checked_sub(HELD_IN_MIND).filter(|&more| more > 0) {
+        evidence.push(format!("and {}", counted(more, more_noun)));
+    }
+}
+
+/// `id` followed by its enclosing items, bounded against malformed parent cycles.
+pub fn ancestors(program: &Program, id: ItemId) -> impl Iterator<Item = ItemId> + '_ {
+    std::iter::successors(Some(id), |&current| program.item(current)?.parent).take(16)
+}
+
+/// The trailing segment of a `::`-separated item name.
+pub fn leaf_name(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
+}
+
+/// The trailing segment of an item's name (without any `Type::` prefix).
+pub fn bare_name(program: &Program, id: ItemId) -> Option<&str> {
+    Some(leaf_name(&program.item(id)?.name))
+}
+
 pub fn module_location(program: &Program, module: NodeId) -> Option<Location> {
     program
         .files
         .iter()
         .filter(|file| !file.test && file.module == module)
-        .min_by_key(|file| {
-            let path = file.path.as_str();
-            let rank = if path == "src/lib.rs" || path.ends_with("/src/lib.rs") {
-                0
-            } else if path.ends_with("/mod.rs") || path.ends_with("src/main.rs") {
-                1
-            } else if path.contains("/examples/") {
-                3
-            } else {
-                2
-            };
-            (rank, path)
-        })
+        .min_by_key(|file| (module_file_rank(&file.path), file.path.as_str()))
         .map(|file| Location::file_start(file.path.clone()))
+}
+
+fn is_entry_file(path: &str) -> bool {
+    path == "src/main.rs" || path.ends_with("/src/main.rs")
+}
+
+fn module_file_rank(path: &str) -> u8 {
+    if path == "src/lib.rs" || path.ends_with("/src/lib.rs") {
+        0
+    } else if path == "mod.rs" || path.ends_with("/mod.rs") || is_entry_file(path) {
+        1
+    } else if path.starts_with("examples/") || path.contains("/examples/") {
+        3
+    } else {
+        2
+    }
 }
 
 /// The edit that rewrites the bare `pub` of `id` as `to`: `pub(crate)`, or nothing for a
@@ -389,7 +407,8 @@ pub fn delete_items(program: &Program, ids: &[ItemId]) -> Vec<Edit> {
         // An `impl` block sits beside its type in the source, not inside it; a method of a
         // type that goes, inside one of its blocks.
         let inside = item.kind != ItemKind::Impl
-            && std::iter::successors(item.parent, |&up| program.item(up).and_then(|up| up.parent))
+            && ancestors(program, id)
+                .skip(1)
                 .any(|up| id_set.contains(&up));
         if inside {
             continue;
@@ -436,23 +455,24 @@ pub fn is_production_site(program: &Program, file: FileId, holder: Option<ItemId
     })
 }
 
-/// The production functions each production function calls, sorted and without repeats.
-pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
+/// Production call edges filtered by `skip_ref_flags` and `allow_callee`, sorted and without repeats.
+pub fn production_call_graph(
+    program: &Program,
+    skip_ref_flags: RefFlags,
+    allow_callee: impl Fn(&Item) -> bool,
+) -> HashMap<ItemId, Vec<ItemId>> {
     let mut callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
     let edges = program
         .references
         .iter()
-        .filter(|reference| {
-            !reference
-                .flags
-                .intersects(RefFlags::TEST | RefFlags::DEBUG_ONLY)
-        })
+        .filter(|reference| !reference.flags.intersects(skip_ref_flags))
         .filter_map(|reference| Some((reference.holder?, reference.item)))
         .chain(program.dispatches.iter().copied());
     for (caller, callee) in edges {
         if caller != callee
             && is_production_fn(program, caller)
             && is_production_fn(program, callee)
+            && program.item(callee).is_some_and(&allow_callee)
         {
             callees.entry(caller).or_default().push(callee);
         }
@@ -464,24 +484,47 @@ pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
     callees
 }
 
-pub fn when_it_panics(site: &PanicSite) -> &'static str {
-    if site.kind == PanicKind::Call {
-        if site.call.starts_with("RefCell::borrow_mut") {
-            return "panics if the `RefCell` is already borrowed";
-        }
-        if site.call.starts_with("RefCell::borrow") {
-            return "panics if the `RefCell` is already mutably borrowed";
-        }
-        if site.call.starts_with("Duration::from_secs_f") {
-            return "panics if the seconds are negative, NaN, infinite, or overflow `Duration`";
-        }
+/// The production functions each production function calls, sorted and without repeats.
+pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
+    production_call_graph(program, RefFlags::TEST | RefFlags::DEBUG_ONLY, |_| true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tie, is_entry_file, module_file_rank, shortest_circle};
+
+    #[test]
+    fn shortest_circle_returns_empty_when_start_is_unreachable() {
+        let tie = Tie::default();
+        let ties = vec![
+            (0, ("a".to_owned(), "b".to_owned()), &tie),
+            (0, ("b".to_owned(), "c".to_owned()), &tie),
+        ];
+        assert_eq!(shortest_circle(&ties), Vec::<usize>::new());
+
+        let cyclic = vec![
+            (0, ("a".to_owned(), "b".to_owned()), &tie),
+            (0, ("b".to_owned(), "c".to_owned()), &tie),
+            (0, ("c".to_owned(), "a".to_owned()), &tie),
+        ];
+        assert_eq!(shortest_circle(&cyclic), vec![0, 1, 2]);
     }
-    match site.kind {
-        PanicKind::Unwrap => "panics on `None` or `Err`",
-        PanicKind::Poisoned => "panics when an earlier holder of the lock panicked",
-        PanicKind::Indexing => "panics when the index is out of bounds or the key is missing",
-        PanicKind::Macro => "panics whenever this code runs",
-        PanicKind::Assert => "panics when the condition does not hold",
-        PanicKind::Call => "panics on some arguments",
+
+    #[test]
+    fn entry_file_and_examples_respect_path_boundaries() {
+        assert!(is_entry_file("src/main.rs"));
+        assert!(is_entry_file("crates/app/src/main.rs"));
+        assert!(!is_entry_file("foosrc/main.rs"));
+        assert!(!is_entry_file("crates/foosrc/main.rs"));
+
+        assert_eq!(module_file_rank("src/lib.rs"), 0);
+        assert_eq!(module_file_rank("crates/app/src/lib.rs"), 0);
+        assert_eq!(module_file_rank("src/main.rs"), 1);
+        assert_eq!(module_file_rank("mod.rs"), 1);
+        assert_eq!(module_file_rank("src/foo/mod.rs"), 1);
+        assert_eq!(module_file_rank("foosrc/main.rs"), 2);
+        assert_eq!(module_file_rank("src/foo.rs"), 2);
+        assert_eq!(module_file_rank("examples/a.rs"), 3);
+        assert_eq!(module_file_rank("crates/app/examples/a.rs"), 3);
     }
 }

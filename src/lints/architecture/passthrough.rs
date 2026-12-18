@@ -18,7 +18,6 @@ const MIN_FUNCTIONS: usize = 3;
 /// Share of the public functions, in percent, that forward to the same layer.
 const FORWARDING_PERCENT: usize = 70;
 
-#[allow(clippy::too_many_lines)]
 pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
     let generated: BTreeSet<&str> = program
         .files
@@ -28,10 +27,21 @@ pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
         .collect();
     let in_generated =
         |file: &Option<String>| file.as_deref().is_some_and(|file| generated.contains(file));
-    let wrapper_diagnostics = forwarding_wrappers(program, &in_generated);
+    let want_wrappers = selected.contains(&Lint::ForwardingWrapper);
+    let (wrapper_keys, mut diagnostics) =
+        forwarding_wrappers(program, &in_generated, want_wrappers);
     if !selected.contains(&Lint::PassThroughLayer) {
-        return wrapper_diagnostics;
+        return diagnostics;
     }
+    diagnostics.extend(pass_through_layers(program, &in_generated, &wrapper_keys));
+    diagnostics
+}
+
+fn pass_through_layers(
+    program: &Program,
+    in_generated: &impl Fn(&Option<String>) -> bool,
+    wrapper_keys: &BTreeSet<&CanonicalKey>,
+) -> Vec<Diagnostic> {
     let mut layers: BTreeMap<&WireLayer, Vec<&RawLayerFn>> = BTreeMap::new();
     for function in &program.layer_fns {
         if function.flags.contains(LayerFnFlags::VISIBLE)
@@ -41,102 +51,114 @@ pub fn check(program: &Program, selected: &BTreeSet<Lint>) -> Vec<Diagnostic> {
             layers.entry(&function.layer).or_default().push(function);
         }
     }
-    let wrappers: BTreeSet<String> = wrapper_diagnostics
+    layers
         .iter()
-        .map(|diagnostic| diagnostic.key.clone())
-        .collect();
-    let mut diagnostics = if selected.contains(&Lint::ForwardingWrapper) {
-        wrapper_diagnostics
-    } else {
-        Vec::new()
-    };
-    for (&layer, functions) in &layers {
-        if functions.len() < MIN_FUNCTIONS {
-            continue;
-        }
-        if let WireLayer::Type(key) = layer
-            && wrappers.contains(&key_path(key))
-        {
-            continue;
-        }
-        let mut by_target: BTreeMap<&WireLayer, Vec<&RawLayerFn>> = BTreeMap::new();
-        for &function in functions {
-            if let Some((_, target)) = &function.target {
-                by_target.entry(target).or_default().push(function);
-            }
-        }
-        let Some((&target, forwarders)) = by_target
-            .iter()
-            .max_by(|(a, x), (b, y)| x.len().cmp(&y.len()).then_with(|| b.cmp(a)))
-        else {
-            continue;
-        };
-        if forwarders.len() * 100 < functions.len() * FORWARDING_PERCENT {
-            continue;
-        }
-        if let WireLayer::Type(key) = layer
-            && let Some(own) = program.layer_types.get(key)
-        {
-            let api = layers.get(target).map_or(0, Vec::len);
-            let forwarded: BTreeSet<&CanonicalKey> = forwarders
-                .iter()
-                .filter_map(|function| function.target.as_ref().map(|(callee, _)| callee))
-                .collect();
-            // `Deref` adapters, and newtypes that expose a subset of a larger API on purpose.
-            if own.deref
-                || (own.newtype && matches!(target, WireLayer::Type(_)) && api > forwarded.len())
-            {
-                continue;
-            }
-        }
-        if is_facade(program, forwarders) {
-            continue;
-        }
-        let name = display(layer);
-        let target_name = display(target);
-        let pairs: Vec<String> = forwarders
-            .iter()
-            .filter_map(|function| {
-                let (callee, _) = function.target.as_ref()?;
-                Some(format!("`{}` → `{}`", function.item.name, callee.name))
-            })
-            .collect();
-        diagnostics.push(Diagnostic {
-            edits: Vec::new(),
-            lint: Lint::PassThroughLayer,
-            key: name.clone(),
-            message: format!("`{name}` is a pass-through layer over `{target_name}`"),
-            location: location(program, layer, functions),
-            fix: format!(
-                "have callers use `{target_name}` directly and delete the forwarding functions of `{name}`, or give `{name}` real work such as validation, caching or error mapping"
-            ),
-            legit_if: legit(
-                Lint::PassThroughLayer,
-                &format!(
-                    "`{name}` is a boundary callers must go through, such as the stable API over an internal `{target_name}`"
-                ),
-            ),
-            evidence: vec![
-                format!(
-                    "{} of its {} only forward to `{target_name}`, passing their arguments unchanged",
-                    forwarders.len(),
-                    counted(functions.len(), "public function")
-                ),
-                format!("forwards {}", listed(&pairs)),
-            ],
-        });
+        .filter_map(|(&layer, functions)| {
+            check_layer(program, &layers, wrapper_keys, layer, functions)
+        })
+        .collect()
+}
+
+fn check_layer(
+    program: &Program,
+    layers: &BTreeMap<&WireLayer, Vec<&RawLayerFn>>,
+    wrapper_keys: &BTreeSet<&CanonicalKey>,
+    layer: &WireLayer,
+    functions: &[&RawLayerFn],
+) -> Option<Diagnostic> {
+    if functions.len() < MIN_FUNCTIONS {
+        return None;
     }
-    diagnostics
+    if let WireLayer::Type(key) = layer
+        && wrapper_keys.contains(key)
+    {
+        return None;
+    }
+    let mut by_target: BTreeMap<&WireLayer, Vec<&RawLayerFn>> = BTreeMap::new();
+    for &function in functions {
+        if let Some((_, target)) = &function.target {
+            by_target.entry(target).or_default().push(function);
+        }
+    }
+    let (&target, forwarders) = by_target
+        .iter()
+        .max_by(|(a, x), (b, y)| x.len().cmp(&y.len()).then_with(|| b.cmp(a)))?;
+    if forwarders.len() * 100 < functions.len() * FORWARDING_PERCENT {
+        return None;
+    }
+    if let WireLayer::Type(key) = layer
+        && let Some(own) = program.layer_types.get(key)
+    {
+        let api = layers.get(target).map_or(0, Vec::len);
+        let forwarded: BTreeSet<&CanonicalKey> = forwarders
+            .iter()
+            .filter_map(|function| function.target.as_ref().map(|(callee, _)| callee))
+            .collect();
+        // `Deref` adapters, and newtypes that expose a subset of a larger API on purpose.
+        if own.deref
+            || (own.newtype && matches!(target, WireLayer::Type(_)) && api > forwarded.len())
+        {
+            return None;
+        }
+    }
+    if is_facade(program, forwarders) {
+        return None;
+    }
+    Some(layer_diagnostic(
+        program, layer, target, functions, forwarders,
+    ))
+}
+
+fn layer_diagnostic(
+    program: &Program,
+    layer: &WireLayer,
+    target: &WireLayer,
+    functions: &[&RawLayerFn],
+    forwarders: &[&RawLayerFn],
+) -> Diagnostic {
+    let name = display(layer);
+    let target_name = display(target);
+    let pairs: Vec<String> = forwarders
+        .iter()
+        .filter_map(|function| {
+            let (callee, _) = function.target.as_ref()?;
+            Some(format!("`{}` → `{}`", function.item.name, callee.name))
+        })
+        .collect();
+    Diagnostic {
+        edits: Vec::new(),
+        lint: Lint::PassThroughLayer,
+        key: name.clone(),
+        message: format!("`{name}` is a pass-through layer over `{target_name}`"),
+        location: location(program, layer, functions),
+        fix: format!(
+            "have callers use `{target_name}` directly and delete the forwarding functions of `{name}`, or give `{name}` real work such as validation, caching or error mapping"
+        ),
+        legit_if: legit(
+            Lint::PassThroughLayer,
+            &format!(
+                "`{name}` is a boundary callers must go through, such as the stable API over an internal `{target_name}`"
+            ),
+        ),
+        evidence: vec![
+            format!(
+                "{} of its {} only forward to `{target_name}`, passing their arguments unchanged",
+                forwarders.len(),
+                counted(functions.len(), "public function")
+            ),
+            format!("forwards {}", listed(&pairs)),
+        ],
+    }
 }
 
 /// One-field tuple structs whose visible methods forward to the field or do no work of their
-/// own (`LayerFnFlags::OWN_WORK`), with at
-/// least one forwarder; that some construction builds without a check; and that no function
-/// of theirs checks its input.
-fn forwarding_wrappers(
-    program: &Program,
+/// own (`LayerFnFlags::OWN_WORK`), with at least one forwarder; that some construction builds
+/// without a check; and that no function of theirs checks its input.
+fn forwarding_wrappers<'a>(
+    program: &'a Program,
     in_generated: &impl Fn(&Option<String>) -> bool,
-) -> Vec<Diagnostic> {
+    want_diagnostics: bool,
+) -> (BTreeSet<&'a CanonicalKey>, Vec<Diagnostic>) {
     let mut functions: BTreeMap<&CanonicalKey, Vec<&RawLayerFn>> = BTreeMap::new();
     for function in &program.layer_fns {
         if let WireLayer::Type(key) = &function.layer {
@@ -151,6 +173,7 @@ fn forwarding_wrappers(
             .push(conversion);
     }
     let methods = Methods::new(program);
+    let mut keys = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for (&key, functions) in &functions {
         let Some(own) = program.layer_types.get(key) else {
@@ -181,33 +204,41 @@ fn forwarding_wrappers(
         let Some(forwarded) = methods.forwarded(program, functions, field) else {
             continue;
         };
-        let mut built: Vec<String> = functions
+        let has_ctor = functions.iter().any(|function| {
+            function
+                .flags
+                .contains(LayerFnFlags::VISIBLE | LayerFnFlags::CONSTRUCTOR)
+        });
+        let has_from = conversions
             .iter()
-            .filter(|function| {
-                function
-                    .flags
-                    .contains(LayerFnFlags::VISIBLE | LayerFnFlags::CONSTRUCTOR)
-            })
-            .map(|function| format!("`{}`", function.item.name))
-            .collect();
-        if conversions
-            .iter()
-            .any(|conversion| conversion.via == ConversionTrait::From)
-        {
-            built.push("`From`".to_owned());
-        }
-        if program
+            .any(|conversion| conversion.via == ConversionTrait::From);
+        let visible_field = program
             .item(field)
-            .is_some_and(|field| field.visibility != Visibility::Private)
-        {
-            built.push("the visible field".to_owned());
-        }
-        if built.is_empty() {
+            .is_some_and(|field| field.visibility != Visibility::Private);
+        if !has_ctor && !has_from && !visible_field {
             continue;
         }
-        diagnostics.push(wrapper_diagnostic(own, &forwarded, &built));
+        keys.insert(key);
+        if want_diagnostics {
+            let mut built: Vec<String> = functions
+                .iter()
+                .filter(|function| {
+                    function
+                        .flags
+                        .contains(LayerFnFlags::VISIBLE | LayerFnFlags::CONSTRUCTOR)
+                })
+                .map(|function| format!("`{}`", function.item.name))
+                .collect();
+            if has_from {
+                built.push("`From`".to_owned());
+            }
+            if visible_field {
+                built.push("the visible field".to_owned());
+            }
+            diagnostics.push(wrapper_diagnostic(own, &forwarded, &built));
+        }
     }
-    diagnostics
+    (keys, diagnostics)
 }
 
 /// What `forwarding-wrapper` reads about methods.

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::facts::{BoolArg, BoolArgVia, ItemId, Program, TupleIndex};
 use crate::lints::report::{
-    HELD_IN_MIND, counted, handwritten, item_display, item_location, legit, listed,
+    HELD_IN_MIND, handwritten, item_display, item_location, legit, listed, push_overflow,
 };
 use crate::lints::{Diagnostic, Lint};
 
@@ -33,7 +33,7 @@ fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagno
     }
     let location = item_location(program, callee)?;
     let name = item_display(program, callee)?;
-    let param = first.param_name.clone();
+    let param = first.param_name.as_str();
     args.sort_by(|a, b| {
         let at = |arg: &BoolArg| {
             (
@@ -65,12 +65,7 @@ fn report_bool_args(program: &Program, mut args: Vec<&BoolArg>) -> Option<Diagno
             ))
         })
         .collect();
-    if args.len() > HELD_IN_MIND {
-        evidence.push(format!(
-            "and {}",
-            counted(args.len() - HELD_IN_MIND, "more call")
-        ));
-    }
+    push_overflow(&mut evidence, args.len(), "more call");
     Some(Diagnostic {
         edits: Vec::new(),
         lint: Lint::BoolLiteralArgument,
@@ -140,23 +135,20 @@ fn report_tuple_indexes(program: &Program, mut reads: Vec<&TupleIndex>) -> Optio
             ))
         })
         .collect();
-    if reads.len() > HELD_IN_MIND {
-        evidence.push(format!(
-            "and {}",
-            counted(reads.len() - HELD_IN_MIND, "more read")
-        ));
-    }
+    push_overflow(&mut evidence, reads.len(), "more read");
+    let message = format!(
+        "calls of `{name}` read {} of the returned tuple by position",
+        listed(&fields)
+    );
+    let fix = format!("return a struct from `{name}` whose fields name the parts of the tuple");
     Some(Diagnostic {
         edits: Vec::new(),
         lint: Lint::TupleReturnIndexed,
-        key: name.clone(),
-        message: format!(
-            "calls of `{name}` read {} of the returned tuple by position",
-            listed(&fields)
-        ),
+        key: name,
+        message,
         location: Some(location),
         evidence,
-        fix: format!("return a struct from `{name}` whose fields name the parts of the tuple"),
+        fix,
         legit_if: legit(
             Lint::TupleReturnIndexed,
             "the tuple is a pair by nature, such as a key and its value, whose positions need no names",

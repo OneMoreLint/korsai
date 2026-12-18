@@ -178,14 +178,20 @@ struct Uses<'p> {
     prod_impls: HashMap<ItemId, Vec<Option<ItemId>>>,
 }
 
+/// The type text and optional workspace item id of a bound-site instantiation.
+struct FilledArg {
+    text: String,
+    key: Option<ItemId>,
+}
+
 /// The types that the bound sites of one trait take, when every site is known.
 #[derive(Default)]
 struct Filled {
     sites: usize,
     first: Option<(String, u32, u32)>,
-    selves: BTreeMap<u64, InstanceArg>,
+    selves: BTreeMap<u64, FilledArg>,
     /// Fieldless types that fill only this trait's bound sites and `Self`: no use of their own.
-    fillers: BTreeMap<u64, InstanceArg>,
+    fillers: BTreeMap<u64, FilledArg>,
     reached: HashSet<ItemId>,
 }
 
@@ -262,15 +268,11 @@ impl<'p> Uses<'p> {
             .filter(|parent| program.trait_ids.contains(parent))
             .collect();
         let fieldless = program
-            .item_ids
-            .values()
-            .copied()
-            .filter(|id| {
-                !program.with_members.contains(id)
-                    && program
-                        .item(*id)
-                        .is_some_and(|item| item.kind == ItemKind::Type)
+            .iter_items()
+            .filter(|&(id, item)| {
+                item.kind == ItemKind::Type && !program.with_members.contains(&id)
             })
+            .map(|(id, _)| id)
             .collect();
         Uses {
             sites,
@@ -329,11 +331,9 @@ impl<'p> Uses<'p> {
                     text, hash, key, ..
                 }) => {
                     filled.reached.extend(*key);
-                    filled.selves.entry(*hash).or_insert_with(|| InstanceArg {
+                    filled.selves.entry(*hash).or_insert_with(|| FilledArg {
                         text: text.clone(),
                         key: *key,
-                        site: Some((site.file, site.line, site.column)),
-                        via: None,
                     });
                     filled.add_site(program, site);
                     continue;
@@ -454,6 +454,7 @@ impl<'p> Uses<'p> {
         );
         if live.len() <= 1 && !unreached.is_empty() {
             unreached.sort();
+            unreached.dedup();
             let reached = live
                 .first()
                 .map_or_else(|| "none of them".to_owned(), |only| format!("only {only}"));
@@ -489,11 +490,13 @@ impl<'p> Uses<'p> {
             only.text
         )];
         if !filled.fillers.is_empty() {
-            let texts: Vec<String> = filled
+            let mut texts: Vec<String> = filled
                 .fillers
                 .values()
                 .map(|arg| format!("`{}`", arg.text))
                 .collect();
+            texts.sort();
+            texts.dedup();
             evidence.push(format!(
                 "these types beside it fill the sites too, but have no fields and fill no parameter other than the bound sites of `{name}`, so they do not count: {}",
                 texts.join(", ")
@@ -518,18 +521,19 @@ impl Filled {
     fn add<'a>(&mut self, args: impl IntoIterator<Item = (&'a u64, &'a InstanceArg)>) {
         for (&hash, arg) in args {
             self.reached.extend(arg.key);
-            self.selves.entry(hash).or_insert_with(|| arg.clone());
+            self.selves.entry(hash).or_insert_with(|| FilledArg {
+                text: arg.text.clone(),
+                key: arg.key,
+            });
         }
     }
 
     fn add_tests(&mut self, tests: Option<&BTreeMap<u64, TestInstance>>) {
         for (&hash, test) in tests.into_iter().flatten() {
             self.reached.extend(test.key);
-            self.selves.entry(hash).or_insert_with(|| InstanceArg {
+            self.selves.entry(hash).or_insert_with(|| FilledArg {
                 text: test.text.clone(),
                 key: test.key,
-                site: None,
-                via: None,
             });
         }
     }

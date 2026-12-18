@@ -22,33 +22,43 @@ use crate::graph::Graph;
 use crate::settings::RuleOptions;
 pub use report::counted;
 
-type Task = fn(&Context<'_>) -> Vec<Diagnostic>;
+enum Task {
+    Plain(fn(&Context<'_>) -> Vec<Diagnostic>),
+    WithGraph(fn(&Context<'_>, &Graph) -> Vec<Diagnostic>),
+    WithLiveness {
+        crate_allow: bool,
+        run: fn(&Context<'_>, &unwired::Liveness) -> Vec<Diagnostic>,
+    },
+}
 
 struct Context<'a> {
     program: &'a Program,
-    graph: Option<&'a Graph>,
-    liveness: Option<&'a unwired::Liveness>,
     selected: &'a BTreeSet<Lint>,
     options: &'a RuleOptions,
-    generated: &'a (dyn Fn(&str) -> bool + Sync),
 }
 
 pub fn check(
     program: &Program,
     selected: &BTreeSet<Lint>,
     options: &RuleOptions,
-    generated: &(dyn Fn(&str) -> bool + Sync),
 ) -> Vec<Diagnostic> {
     let tasks = collect_tasks(selected);
     if tasks.is_empty() {
         return Vec::new();
     }
-    let need_graph = [Lint::Tangle, Lint::FieldLeak, Lint::ImplAwayFromType]
+    let need_graph = tasks.iter().any(|task| matches!(task, Task::WithGraph(_)));
+    let need_liveness = tasks
         .iter()
-        .any(|lint| selected.contains(lint));
-    let need_liveness = [Lint::UnwiredCode, Lint::FakeImplementation]
-        .iter()
-        .any(|lint| selected.contains(lint));
+        .any(|task| matches!(task, Task::WithLiveness { .. }));
+    let need_crate_allow = tasks.iter().any(|task| {
+        matches!(
+            task,
+            Task::WithLiveness {
+                crate_allow: true,
+                ..
+            }
+        )
+    });
     let (graph, liveness) = match (need_graph, need_liveness) {
         (true, true) => {
             let mut graph = None;
@@ -58,26 +68,32 @@ pub fn check(
                 scope.spawn(move || {
                     *graph_slot = Some(Graph::new(program));
                 });
-                liveness = Some(unwired::Liveness::new(program));
+                liveness = Some(unwired::Liveness::new(program, need_crate_allow));
             });
             (graph, liveness)
         }
         (true, false) => (Some(Graph::new(program)), None),
-        (false, true) => (None, Some(unwired::Liveness::new(program))),
+        (false, true) => (
+            None,
+            Some(unwired::Liveness::new(program, need_crate_allow)),
+        ),
         (false, false) => (None, None),
     };
     let context = Context {
         program,
-        graph: graph.as_ref(),
-        liveness: liveness.as_ref(),
         selected,
         options,
-        generated,
     };
-    let mut diagnostics: Vec<Diagnostic> = crate::parallel_map(&tasks, |task| task(&context))
-        .into_iter()
-        .flatten()
-        .collect();
+    let mut diagnostics: Vec<Diagnostic> = crate::parallel_map(&tasks, |task| match task {
+        Task::Plain(run) => run(&context),
+        Task::WithGraph(run) => graph.as_ref().map_or_else(Vec::new, |g| run(&context, g)),
+        Task::WithLiveness { run, .. } => liveness
+            .as_ref()
+            .map_or_else(Vec::new, |live| run(&context, live)),
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     diagnostics.sort_by(|a, b| {
         (&a.lint, &a.key, &a.location, &a.message).cmp(&(&b.lint, &b.key, &b.location, &b.message))
     });
@@ -88,72 +104,70 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
     let mut tasks: Vec<Task> = Vec::new();
     let has = |lint| selected.contains(&lint);
     if has(Lint::PanicReachableFromPub) {
-        tasks.push(|ctx| {
-            panics::check(
-                ctx.program,
-                ctx.generated,
-                &ctx.options.panic_reachable_from_pub,
-            )
-        });
+        tasks.push(Task::Plain(|ctx| {
+            panics::check(ctx.program, &ctx.options.panic_reachable_from_pub)
+        }));
     }
     if has(Lint::SingleImplTrait) {
-        tasks.push(|ctx| traits::check(ctx.program, ctx.options.single_impl_trait));
+        tasks.push(Task::Plain(|ctx| {
+            traits::check(ctx.program, ctx.options.single_impl_trait)
+        }));
     }
     if has(Lint::TimeInTest) {
-        tasks.push(|ctx| clocks::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| clocks::check(ctx.program)));
     }
     if has(Lint::UnwiredCode) {
-        tasks.push(|ctx| {
-            ctx.liveness
-                .map_or_else(Vec::new, |live| unwired::check(ctx.program, live))
+        tasks.push(Task::WithLiveness {
+            crate_allow: true,
+            run: |ctx, live| unwired::check(ctx.program, live),
         });
-        tasks.push(|ctx| {
-            ctx.liveness
-                .map_or_else(Vec::new, |live| crate_allow::check(ctx.program, live))
+        tasks.push(Task::WithLiveness {
+            crate_allow: true,
+            run: |ctx, live| crate_allow::check(ctx.program, live),
         });
     }
     if has(Lint::BlockingInAsync) {
-        tasks.push(|ctx| blocking::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| blocking::check(ctx.program)));
     }
     architecture::push_tasks(&mut tasks, selected);
     if has(Lint::SynonymFunction) {
-        tasks.push(|ctx| duplicates::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| duplicates::check(ctx.program)));
     }
     if has(Lint::DuplicateBody) {
-        tasks.push(|ctx| duplicates::bodies(ctx.program));
+        tasks.push(Task::Plain(|ctx| duplicates::bodies(ctx.program)));
     }
     if has(Lint::TestOnlyApi) {
-        tasks.push(|ctx| test_api::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| test_api::check(ctx.program)));
     }
     if has(Lint::SilentError) {
-        tasks.push(|ctx| errors::silent_errors(ctx.program));
+        tasks.push(Task::Plain(|ctx| errors::silent_errors(ctx.program)));
     }
     if has(Lint::StringlyError) {
-        tasks.push(|ctx| errors::stringly_errors(ctx.program));
+        tasks.push(Task::Plain(|ctx| errors::stringly_errors(ctx.program)));
     }
     if has(Lint::StringlyMatchedError) {
-        tasks.push(|ctx| errors::matched_texts(ctx.program));
+        tasks.push(Task::Plain(|ctx| errors::matched_texts(ctx.program)));
     }
     if has(Lint::LogAndSwallow) {
-        tasks.push(|ctx| swallow::log_swallows(ctx.program));
+        tasks.push(Task::Plain(|ctx| swallow::log_swallows(ctx.program)));
     }
     if has(Lint::ErrorSourceErasure) {
-        tasks.push(|ctx| swallow::source_erasures(ctx.program));
+        tasks.push(Task::Plain(|ctx| swallow::source_erasures(ctx.program)));
     }
     if has(Lint::DetachedFallibleTask) {
-        tasks.push(|ctx| tasks::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| tasks::check(ctx.program)));
     }
     if has(Lint::HeldAcrossAwait) {
-        tasks.push(|ctx| tasks::held_across_await(ctx.program));
+        tasks.push(Task::Plain(|ctx| tasks::held_across_await(ctx.program)));
     }
     if has(Lint::FakeImplementation) {
-        tasks.push(|ctx| {
-            ctx.liveness
-                .map_or_else(Vec::new, |live| stubs::check(ctx.program, live))
+        tasks.push(Task::WithLiveness {
+            crate_allow: false,
+            run: |ctx, live| stubs::check(ctx.program, live),
         });
     }
     if has(Lint::InertConfigField) {
-        tasks.push(|ctx| config_fields::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| config_fields::check(ctx.program)));
     }
     tasks
 }

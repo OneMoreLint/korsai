@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::diagnostic::Location;
 use crate::facts::{FileId, ItemFlags, ItemId, ItemKind, NodeId, Program, ReexportKind, RefFlags};
-use crate::lints::report::{clickable, item_display, item_location, legit};
+use crate::lints::report::{ancestors, clickable, item_display, item_location, legit};
 use crate::lints::{Diagnostic, Lint};
 
 /// A normal dependency on another workspace package of which production code uses one item.
@@ -49,12 +49,7 @@ impl Uses {
         let mut uses = Uses::default();
         let tree = &program.tree;
         let at = |file: FileId, line: u32, column: u32| {
-            Some(Location {
-                file: program.file(file)?.path.clone(),
-                line,
-                column,
-                end: None,
-            })
+            Some(Location::at(program.file(file)?.path.clone(), line, column))
         };
         for reference in &program.references {
             if reference.flags.contains(RefFlags::TEST) || tree.is_test(reference.from) {
@@ -212,10 +207,5 @@ impl Reach {
 }
 
 fn root(program: &Program, item: ItemId) -> ItemId {
-    std::iter::successors(Some(item), |&id| {
-        program.item(id).and_then(|item| item.parent)
-    })
-    .take(16)
-    .last()
-    .unwrap_or(item)
+    ancestors(program, item).last().unwrap_or(item)
 }

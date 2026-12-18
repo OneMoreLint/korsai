@@ -30,12 +30,10 @@ impl LockSections {
                     end: other.end,
                 })
         };
-        let unwrapped_at = outcome
-            .unwrapped
-            .and_then(|(method, call)| same_file(cx, method.to(call)));
-        let scope = outcome.scope.and_then(|(first, last)| {
-            let from = same_file(cx, first)?;
-            let to = same_file(cx, last)?;
+        let unwrapped_at = outcome.unwrapped.and_then(|span| same_file(cx, span));
+        let scope = outcome.scope.and_then(|lock_scope| {
+            let from = same_file(cx, lock_scope.start)?;
+            let to = same_file(cx, lock_scope.end)?;
             Some(WireSpan {
                 line: from.line,
                 column: from.column,
@@ -50,8 +48,8 @@ impl LockSections {
             });
         }
         let mut callees = BTreeSet::new();
-        for did in outcome.callees {
-            match cx.keys.key_for_def(did) {
+        for def_id in outcome.callees {
+            match cx.keys.key_for_def(def_id) {
                 Some(key) => {
                     callees.insert(key);
                 }
@@ -119,7 +117,7 @@ impl LockSections {
 
 impl<'tcx> Collector<'tcx> for LockSections {
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
-        if cx.scope.test || paths::lookup(cx.tcx, call.def_id, &ACQUIRING, |path| *path).is_none() {
+        if cx.scope.test || !paths::matches(cx.tcx, call.def_id, &ACQUIRING) {
             return;
         }
         let span = call.span.to(call.expr.span);

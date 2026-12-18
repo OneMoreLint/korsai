@@ -15,63 +15,106 @@ mod visibility;
 
 use std::collections::BTreeSet;
 
+use crate::facts::{NodeId, Program};
 use crate::lints::{Lint, Task};
 
 pub(super) fn push_tasks(tasks: &mut Vec<Task>, selected: &BTreeSet<Lint>) {
     let has = |lint| selected.contains(&lint);
     if has(Lint::ImplAwayFromType) {
-        tasks.push(|ctx| {
-            ctx.graph.map_or_else(Vec::new, |graph| {
-                placement::impls_away(ctx.program, graph, ctx.generated)
-            })
-        });
+        tasks.push(Task::WithGraph(|ctx, graph| {
+            placement::impls_away(ctx.program, graph)
+        }));
     }
     if has(Lint::ModuleCycle) {
-        tasks.push(|ctx| cycles::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| cycles::check(ctx.program)));
     }
     if has(Lint::PubWithoutWorkspaceUser) {
-        tasks.push(|ctx| visibility::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| visibility::check(ctx.program)));
     }
     if has(Lint::DependencyForOneItem) {
-        tasks.push(|ctx| deps::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| deps::check(ctx.program)));
     }
     if has(Lint::ShimReexport) {
-        tasks.push(|ctx| reexports::check(ctx.program, &ctx.options.shim_reexport));
+        tasks.push(Task::Plain(|ctx| {
+            reexports::check(ctx.program, &ctx.options.shim_reexport)
+        }));
     }
     if has(Lint::Tangle) {
-        tasks.push(|ctx| {
-            ctx.graph
-                .map_or_else(Vec::new, |graph| tangles::check(ctx.program, graph))
-        });
+        tasks.push(Task::WithGraph(|ctx, graph| {
+            tangles::check(ctx.program, graph)
+        }));
     }
     if has(Lint::FieldLeak) {
-        tasks.push(|ctx| {
-            ctx.graph
-                .map_or_else(Vec::new, |graph| leaks::check(ctx.program, graph))
-        });
+        tasks.push(Task::WithGraph(|ctx, graph| {
+            leaks::check(ctx.program, graph)
+        }));
     }
     if has(Lint::PassThroughLayer) || has(Lint::ForwardingWrapper) {
-        tasks.push(|ctx| passthrough::check(ctx.program, ctx.selected));
+        tasks.push(Task::Plain(|ctx| {
+            passthrough::check(ctx.program, ctx.selected)
+        }));
     }
     if has(Lint::SingleInstantiationGeneric) {
-        tasks.push(|ctx| generics::check(ctx.program));
+        tasks.push(Task::Plain(|ctx| generics::check(ctx.program)));
     }
     if has(Lint::BoolLiteralArgument) {
-        tasks.push(|ctx| calls::bool_literal_arguments(ctx.program));
+        tasks.push(Task::Plain(|ctx| {
+            calls::bool_literal_arguments(ctx.program)
+        }));
     }
     if has(Lint::TupleReturnIndexed) {
-        tasks.push(|ctx| calls::tuple_returns_indexed(ctx.program));
+        tasks.push(Task::Plain(|ctx| calls::tuple_returns_indexed(ctx.program)));
     }
     if has(Lint::LongFile) {
-        tasks.push(|ctx| layout::long_files(ctx.program));
+        tasks.push(Task::Plain(|ctx| layout::long_files(ctx.program)));
     }
     if has(Lint::WideDirectory) {
-        tasks.push(|ctx| layout::wide_directories(ctx.program));
+        tasks.push(Task::Plain(|ctx| layout::wide_directories(ctx.program)));
     }
     if has(Lint::AccessorBesidePubField) {
-        tasks.push(|ctx| placement::accessors_beside_pub_fields(ctx.program));
+        tasks.push(Task::Plain(|ctx| {
+            placement::accessors_beside_pub_fields(ctx.program)
+        }));
     }
     if has(Lint::UntypedJson) {
-        tasks.push(|ctx| json::untyped_json(ctx.program));
+        tasks.push(Task::Plain(|ctx| json::untyped_json(ctx.program)));
     }
+}
+
+/// Which module files to inspect when checking whether a group of modules is generated.
+#[derive(Clone, Copy)]
+pub(super) enum GeneratedScope {
+    /// Only files directly in each listed module.
+    Direct,
+    /// Files in each listed module and any of its submodules.
+    WithSubmodules,
+}
+
+/// Whether every non-test file belonging to `modules` is generated.
+pub(super) fn is_all_generated<'a>(
+    program: &Program,
+    modules: impl IntoIterator<Item = &'a NodeId>,
+    scope: GeneratedScope,
+) -> bool {
+    let mut any = false;
+    for &module in modules {
+        any = true;
+        let mut files = program
+            .files
+            .iter()
+            .filter(|file| {
+                !file.test
+                    && match scope {
+                        GeneratedScope::WithSubmodules => {
+                            program.tree.is_within(file.module, module)
+                        }
+                        GeneratedScope::Direct => file.module == module,
+                    }
+            })
+            .peekable();
+        if files.peek().is_none() || !files.all(|file| file.generated) {
+            return false;
+        }
+    }
+    any
 }

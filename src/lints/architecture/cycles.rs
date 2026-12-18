@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use super::{GeneratedScope, is_all_generated};
 use crate::facts::{
     ItemFlags, ItemId, ItemKind, NodeId, NodeKind, Program, RefFlags, Reference, Tree,
 };
@@ -51,24 +52,12 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
                 .into_iter()
                 .filter_map(|at| children.get(at).copied())
                 .collect();
-            if !is_all_generated(program, &members) {
+            if !is_all_generated(program, &members, GeneratedScope::WithSubmodules) {
                 diagnostics.push(diagnostic(program, parent, &members, &ties));
             }
         }
     }
     diagnostics
-}
-
-fn is_all_generated(program: &Program, members: &[NodeId]) -> bool {
-    !members.is_empty()
-        && members.iter().all(|&member| {
-            let mut files = program
-                .files
-                .iter()
-                .filter(|file| !file.test && program.tree.is_within(file.module, member))
-                .peekable();
-            files.peek().is_some() && files.all(|file| file.generated)
-        })
 }
 
 fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) -> bool {
@@ -95,7 +84,7 @@ fn is_split_inherent_method(program: &Program, item_id: ItemId, user: NodeId) ->
 /// checking whether moving an `impl` block closes a cycle of sibling modules.
 pub(super) struct MoveCycleIndex {
     refs_by_holder: HashMap<ItemId, Vec<usize>>,
-    edge_counts: HashMap<NodeId, HashMap<NodeId, BTreeMap<NodeId, usize>>>,
+    edge_counts: HashMap<(NodeId, NodeId), BTreeMap<NodeId, usize>>,
 }
 
 pub(super) struct BlockRefs {
@@ -106,8 +95,7 @@ pub(super) struct BlockRefs {
 impl MoveCycleIndex {
     pub(super) fn new(program: &Program) -> Self {
         let mut refs_by_holder: HashMap<ItemId, Vec<usize>> = HashMap::new();
-        let mut edge_counts: HashMap<NodeId, HashMap<NodeId, BTreeMap<NodeId, usize>>> =
-            HashMap::new();
+        let mut edge_counts: HashMap<(NodeId, NodeId), BTreeMap<NodeId, usize>> = HashMap::new();
         for (index, reference) in program.references.iter().enumerate() {
             if reference.flags.contains(RefFlags::TEST) {
                 continue;
@@ -123,9 +111,7 @@ impl MoveCycleIndex {
                 && let Some((common, from, to)) = siblings(&program.tree, from, to)
             {
                 *edge_counts
-                    .entry(common)
-                    .or_default()
-                    .entry(from)
+                    .entry((common, from))
                     .or_default()
                     .entry(to)
                     .or_default() += 1;
@@ -186,13 +172,10 @@ impl MoveCycleIndex {
             if !tried.insert((parent, start)) {
                 continue;
             }
-            let Some(parent_edges) = self.edge_counts.get(&parent) else {
-                continue;
-            };
             let mut came_from: BTreeMap<NodeId, NodeId> = BTreeMap::new();
             let mut seen = BTreeSet::from([start]);
-            let mut queue = vec![start];
-            while let Some(at) = queue.pop() {
+            let mut queue = VecDeque::from([start]);
+            while let Some(at) = queue.pop_front() {
                 if at == target {
                     let mut circle = vec![target];
                     let mut back = at;
@@ -200,15 +183,15 @@ impl MoveCycleIndex {
                         circle.push(previous);
                         back = previous;
                     }
+                    circle.push(target);
                     circle.reverse();
-                    circle.insert(0, target);
                     return Some(circle);
                 }
-                for (&next, &total) in parent_edges.get(&at).into_iter().flatten() {
+                for (&next, &total) in self.edge_counts.get(&(parent, at)).into_iter().flatten() {
                     let excluded = block.counts.get(&(parent, at, next)).copied().unwrap_or(0);
                     if total > excluded && seen.insert(next) {
                         came_from.insert(next, at);
-                        queue.push(next);
+                        queue.push_back(next);
                     }
                 }
             }
@@ -297,5 +280,46 @@ fn diagnostic(
             Lint::ModuleCycle,
             "the modules are one unit split into files for size, and neither is used on its own",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    use super::{BlockRefs, MoveCycleIndex};
+    use crate::facts::{NodeKind, Tree};
+
+    #[test]
+    fn move_closes_circle_finds_shortest_cycle_via_bfs() {
+        let mut tree = Tree::new();
+        let pkg = tree.child(Tree::root(), NodeKind::Package, "pkg");
+        let a = tree.child(pkg, NodeKind::Module, "a");
+        let b = tree.child(pkg, NodeKind::Module, "b");
+        let c = tree.child(pkg, NodeKind::Module, "c");
+        let d = tree.child(pkg, NodeKind::Module, "d");
+
+        // Moving an impl into `a` that reaches `b`:
+        // `b` has both a direct edge `b -> a` AND a longer detour `b -> d -> c -> a`.
+        // DFS (`Vec::pop`) pops `d` first (larger NodeId) and returns `[a, b, d, c, a]`;
+        // BFS (`VecDeque::pop_front`) must return the shortest cycle `[a, b, a]`.
+        let mut edge_counts = HashMap::new();
+        edge_counts.insert((pkg, b), BTreeMap::from([(a, 1), (d, 1)]));
+        edge_counts.insert((pkg, d), BTreeMap::from([(c, 1)]));
+        edge_counts.insert((pkg, c), BTreeMap::from([(a, 1)]));
+
+        let index = MoveCycleIndex {
+            refs_by_holder: HashMap::new(),
+            edge_counts,
+        };
+        let block = BlockRefs {
+            reached: BTreeSet::from([b]),
+            counts: HashMap::new(),
+        };
+
+        assert_eq!(
+            index.move_closes_circle(&tree, a, &block),
+            Some(vec![a, b, a])
+        );
     }
 }

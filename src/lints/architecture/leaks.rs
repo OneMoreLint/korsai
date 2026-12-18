@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::facts::{ItemFlags, ItemId, ItemKind, NodeId, Program};
 use crate::graph::{Graph, ThingId, Use};
-use crate::lints::report::{HELD_IN_MIND, clickable, counted, item_display, legit, listed};
+use crate::lints::report::{
+    HELD_IN_MIND, bare_name, clickable, counted, item_display, legit, listed, push_overflow,
+};
 use crate::lints::{Diagnostic, Lint, Location};
 
 pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
@@ -127,10 +129,7 @@ fn is_benign_access(
 
 fn is_wrapper_adapter(program: &Program, usage: &Use) -> bool {
     usage.through.is_some_and(|wrapper| {
-        matches!(
-            bare_name(program, wrapper).as_deref(),
-            Some("get_mut" | "into_inner")
-        )
+        matches!(bare_name(program, wrapper), Some("get_mut" | "into_inner"))
     })
 }
 
@@ -163,9 +162,11 @@ fn others(
     let (mut known, mut kept) = (Vec::new(), Vec::new());
     for &other in fields.iter().filter(|&&other| other != field) {
         match outside.get(&other) {
-            None if !program.field(other).may_escape => kept.extend(bare_name(program, other)),
+            None if !program.field(other).may_escape => {
+                kept.extend(bare_name(program, other).map(str::to_owned));
+            }
             Some(uses) if uses.iter().any(|usage| !usage.copies) => {
-                known.extend(bare_name(program, other));
+                known.extend(bare_name(program, other).map(str::to_owned));
             }
             None | Some(_) => {}
         }
@@ -178,11 +179,6 @@ fn others(
         others.push(format!("kept: {}", listed(&kept)));
     }
     others
-}
-
-fn bare_name(program: &Program, field: ItemId) -> Option<String> {
-    let name = &program.item(field)?.name;
-    Some(name.rsplit("::").next().unwrap_or(name).to_owned())
 }
 
 fn is_type(program: &Program, id: ItemId) -> bool {
@@ -201,7 +197,7 @@ fn diagnostic(
     others: &[String],
 ) -> Option<Diagnostic> {
     let tree = &program.tree;
-    let mut sites: BTreeMap<(String, u32), (u32, String)> = BTreeMap::new();
+    let mut sites: BTreeMap<(String, u32), (u32, String, Option<String>)> = BTreeMap::new();
     let mut places: BTreeMap<NodeId, BTreeSet<(String, u32)>> = BTreeMap::new();
     for usage in uses {
         let Some(reference) = program.references.get(usage.reference) else {
@@ -219,9 +215,9 @@ fn diagnostic(
                 let Some(wrapper) = program.item(wrapper) else {
                     continue;
                 };
-                format!(", through `{}`", wrapper.name)
+                Some(wrapper.name.clone())
             }
-            None => String::new(),
+            None => None,
         };
         let Some(file) = program.file(reference.file) else {
             continue;
@@ -234,7 +230,7 @@ fn diagnostic(
             .insert(site_key.clone());
         sites
             .entry(site_key)
-            .or_insert((reference.column, format!("`{from}`{through}")));
+            .or_insert((reference.column, from, through));
     }
     let home = tree.display(graph.thing(thing)?.home);
     let type_name = &program.item(owner_type)?.name;
@@ -244,25 +240,23 @@ fn diagnostic(
         .iter()
         .take(HELD_IN_MIND)
         .enumerate()
-        .map(|(index, ((file, line), (column, user)))| {
+        .map(|(index, ((file, line), (column, from, through)))| {
+            let caller = match through {
+                Some(wrapper) => format!("`{from}`, through `{wrapper}`"),
+                None => format!("`{from}`"),
+            };
             if index == 0 {
-                return format!("used here by {user}");
+                return format!("used here by {caller}");
             }
             let at = Location::at(file.clone(), *line, *column);
-            format!("{}: used by {user}", clickable(&at))
+            format!("{}: used by {caller}", clickable(&at))
         })
         .collect();
-    if sites.len() > HELD_IN_MIND {
-        evidence.push(format!(
-            "and {}",
-            counted(sites.len() - HELD_IN_MIND, "more place")
-        ));
-    }
+    push_overflow(&mut evidence, sites.len(), "more place");
     evidence.extend(others.iter().cloned());
     let mut outsiders: Vec<String> = sites
         .values()
-        .filter_map(|(_, user)| user.split(", through").next())
-        .map(str::to_owned)
+        .map(|(_, from, _)| format!("`{from}`"))
         .collect();
     outsiders.sort_unstable();
     outsiders.dedup();
@@ -277,7 +271,7 @@ fn diagnostic(
         ),
         location: sites
             .first_key_value()
-            .map(|((file, line), (column, _))| Location::at(file.clone(), *line, *column)),
+            .map(|((file, line), (column, _, _))| Location::at(file.clone(), *line, *column)),
         evidence,
         fix: format!(
             "make `{field_name}` private and move the code in {} that uses it into methods of `{type_name}`",

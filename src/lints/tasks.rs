@@ -1,4 +1,4 @@
-use super::report::{HELD_IN_MIND, counted, legit, subject};
+use super::report::{HELD_IN_MIND, is_production_site, legit, push_overflow, subject};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{DetachedTask, HeldAcrossAwait, Program};
 
@@ -7,11 +7,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     program
         .detached_tasks
         .iter()
-        .filter(|task| {
-            program
-                .file(task.file)
-                .is_some_and(|file| !file.generated && !file.test)
-        })
+        .filter(|task| is_production_site(program, task.file, task.holder))
         .filter_map(|task| report(program, task))
         .collect()
 }
@@ -79,14 +75,7 @@ pub fn held_across_await(program: &Program) -> Vec<Diagnostic> {
     program
         .held_across_await
         .iter()
-        .filter(|held| {
-            program
-                .file(held.file)
-                .is_some_and(|file| !file.generated && !file.test)
-                && held
-                    .holder
-                    .is_none_or(|holder| program.dev_only_gate(holder).is_none())
-        })
+        .filter(|held| is_production_site(program, held.file, held.holder))
         .filter_map(|held| report_held(program, held))
         .collect()
 }
@@ -103,12 +92,7 @@ fn report_held(program: &Program, held: &HeldAcrossAwait) -> Option<Diagnostic> 
             site.file, site.line, site.column
         ));
     }
-    if held.await_sites.len() > HELD_IN_MIND {
-        evidence.push(format!(
-            "and {}",
-            counted(held.await_sites.len() - HELD_IN_MIND, "more `.await` site")
-        ));
-    }
+    push_overflow(&mut evidence, held.await_sites.len(), "more `.await` site");
 
     Some(Diagnostic {
         edits: Vec::new(),

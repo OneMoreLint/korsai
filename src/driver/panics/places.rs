@@ -1,10 +1,11 @@
+use rustc_ast::LitKind;
 use rustc_attr_ir::LangItem;
-use rustc_hir::def::Res;
+use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    BinOpKind, BindingMode, BorrowKind, ByRef, Expr, ExprKind, HirId, Mutability, Node, PatKind,
-    QPath, UnOp,
+    BinOpKind, BindingMode, BorrowKind, ByRef, Expr, ExprKind, HirId, LoopSource, MatchSource,
+    Mutability, Node, Pat, PatKind, QPath, UnOp,
 };
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::adjustment::{Adjust, DerefAdjustKind};
@@ -15,23 +16,40 @@ use korsai::models::schema::ActiveModels;
 
 use crate::paths;
 
+/// Whether `local` is bound by value without `mut` (allowing `@` subpatterns).
+pub(crate) fn is_immutable_binding(tcx: TyCtxt<'_>, local: HirId) -> bool {
+    matches!(
+        tcx.hir_node(local),
+        Node::Pat(Pat {
+            kind: PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), ..),
+            ..
+        })
+    )
+}
+
+/// The `Pat` of a plain immutable by-value binding (no `ref`, no `mut`, no `@` subpattern).
+pub(crate) fn plain_immutable_binding(tcx: TyCtxt<'_>, local: HirId) -> Option<&Pat<'_>> {
+    let Node::Pat(binding) = tcx.hir_node(local) else {
+        return None;
+    };
+    matches!(
+        binding.kind,
+        PatKind::Binding(BindingMode(ByRef::No, Mutability::Not), _, _, None)
+    )
+    .then_some(binding)
+}
+
 /// The initializer of an immutable local that a `let` statement binds by name.
-pub fn immutable_let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
-    match tcx.hir_node(local) {
-        Node::Pat(binding)
-            if matches!(
-                binding.kind,
-                PatKind::Binding(BindingMode(_, Mutability::Not), ..)
-            ) =>
-        {
-            let_init(tcx, local)
-        }
+pub(crate) fn immutable_let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
+    let binding = plain_immutable_binding(tcx, local)?;
+    match tcx.parent_hir_node(binding.hir_id) {
+        Node::LetStmt(statement) => statement.init,
         _ => None,
     }
 }
 
 /// The initializer of a local that a `let` statement binds by name, `mut` or not.
-pub fn let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
+pub(crate) fn let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
     let Node::Pat(binding) = tcx.hir_node(local) else {
         return None;
     };
@@ -44,16 +62,78 @@ pub fn let_init(tcx: TyCtxt<'_>, local: HirId) -> Option<&Expr<'_>> {
     }
 }
 
+/// The integer value of an integer literal expression.
+pub(crate) fn int_literal(expr: &Expr<'_>) -> Option<u128> {
+    match expr.kind {
+        ExprKind::Lit(lit) => match lit.node {
+            LitKind::Int(value, _) => Some(value.get()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The inner expression of a `?` operator (`TryDesugar`).
+pub(crate) fn peel_try_desugar<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    let ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) = expr.kind else {
+        return None;
+    };
+    match scrutinee.kind {
+        ExprKind::Call(_, [inner]) => Some(inner),
+        _ => None,
+    }
+}
+
+/// A single-field tuple-struct variant pattern matching `item` (e.g. `Some(..)` or `Ok(..)`).
+pub(crate) fn is_variant_pattern(
+    tcx: TyCtxt<'_>,
+    typeck: &TypeckResults<'_>,
+    pat: &Pat<'_>,
+    item: LangItem,
+) -> bool {
+    let PatKind::TupleStruct(qpath, [_], _) = pat.kind else {
+        return false;
+    };
+    matches!(
+        typeck.qpath_res(&qpath, pat.hir_id),
+        Res::Def(DefKind::Ctor(..), ctor) if tcx.is_lang_item(tcx.parent(ctor), item)
+    )
+}
+
+/// The initializer or scrutinee matched by a top-level pattern in a `let` statement,
+/// `if let` / `while let`, or `match` arm.
+pub(crate) fn pattern_init(tcx: TyCtxt<'_>, pat_id: HirId) -> Option<&Expr<'_>> {
+    match tcx.parent_hir_node(pat_id) {
+        Node::LetStmt(statement) => statement.init,
+        Node::Expr(Expr {
+            kind: ExprKind::Let(let_expr),
+            ..
+        }) => Some(let_expr.init),
+        Node::Arm(_) => match tcx.parent_hir_node(tcx.parent_hir_id(pat_id)) {
+            Node::Expr(Expr {
+                kind: ExprKind::Match(scrutinee, _, MatchSource::Normal),
+                ..
+            }) => Some(scrutinee),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// `expr` is a method call of one of `paths`.
-pub fn calls(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, expr: &Expr<'_>, paths: &[&str]) -> bool {
+pub(crate) fn calls(
+    tcx: TyCtxt<'_>,
+    typeck: &TypeckResults<'_>,
+    expr: &Expr<'_>,
+    table: &[&str],
+) -> bool {
     typeck
         .type_dependent_def_id(expr.hir_id)
-        .and_then(|def_id| paths::lookup(tcx, def_id, paths, |path| path))
-        .is_some()
+        .is_some_and(|def_id| paths::matches(tcx, def_id, table))
 }
 
 /// The function or constructor that the path `callee` of a call names.
-pub fn callee(typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> Option<DefId> {
+pub(crate) fn callee(typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> Option<DefId> {
     let ExprKind::Path(qpath) = &callee.kind else {
         return None;
     };
@@ -65,7 +145,7 @@ pub fn callee(typeck: &TypeckResults<'_>, callee: &Expr<'_>) -> Option<DefId> {
 
 /// The methods that return an `Option` or a `Result` that holds a value exactly when the
 /// receiver holds one.
-pub const CHECK_VIEWS: &[&str] = &[
+pub(crate) const CHECK_VIEWS: &[&str] = &[
     "core::option::Option::as_ref",
     "core::option::Option::as_mut",
     "core::result::Result::as_ref",
@@ -73,7 +153,7 @@ pub const CHECK_VIEWS: &[&str] = &[
 ];
 
 /// The methods that return what the receiver held, as [`CHECK_VIEWS`] do or by taking it.
-pub const UNWRAP_VIEWS: &[&str] = &[
+pub(crate) const UNWRAP_VIEWS: &[&str] = &[
     "core::option::Option::as_ref",
     "core::option::Option::as_mut",
     "core::option::Option::take",
@@ -81,8 +161,140 @@ pub const UNWRAP_VIEWS: &[&str] = &[
     "core::result::Result::as_mut",
 ];
 
+/// The iterators whose elements are those of the receiver in order.
+pub(crate) const ITERS: &[&str] = &[
+    "core::slice::iter",
+    "core::slice::iter_mut",
+    "alloc::collections::VecDeque::iter",
+    "alloc::collections::VecDeque::iter_mut",
+];
+
+/// [`ITERS`] plus `IntoIterator::into_iter`.
+pub(crate) const ELEMENTS: &[&str] = &[
+    "core::slice::iter",
+    "core::slice::iter_mut",
+    "alloc::collections::VecDeque::iter",
+    "alloc::collections::VecDeque::iter_mut",
+    "core::iter::IntoIterator::into_iter",
+];
+
+/// The receiver of `receiver.<iter>().enumerate()`, when `<iter>` is in `iters`.
+pub(crate) fn enumerated_receiver<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &'tcx Expr<'tcx>,
+    iters: &[&str],
+) -> Option<&'tcx Expr<'tcx>> {
+    let ExprKind::MethodCall(_, iter, [], _) = expr.kind else {
+        return None;
+    };
+    if !calls(tcx, typeck, expr, &["core::iter::Iterator::enumerate"]) {
+        return None;
+    }
+    let ExprKind::MethodCall(_, receiver, [], _) = iter.kind else {
+        return None;
+    };
+    calls(tcx, typeck, iter, iters).then_some(receiver)
+}
+
+/// The pattern that holds a pattern, also as a field of a struct pattern such as `Some(..)`.
+fn outer_pattern(tcx: TyCtxt<'_>, pattern: HirId) -> Option<&Pat<'_>> {
+    match tcx.parent_hir_node(pattern) {
+        Node::Pat(outer) => Some(outer),
+        Node::PatField(field) => match tcx.parent_hir_node(field.hir_id) {
+            Node::Pat(outer) => Some(outer),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Peels an enclosing tuple pattern (recording the element index) and `&` pattern around a
+/// plain immutable by-value binding `local`.
+pub(crate) fn peel_binding_pattern(
+    tcx: TyCtxt<'_>,
+    local: HirId,
+) -> Option<(&Pat<'_>, Option<usize>)> {
+    let mut pattern = plain_immutable_binding(tcx, local)?;
+    let mut position = None;
+    if let Some(outer) = outer_pattern(tcx, pattern.hir_id)
+        && let PatKind::Tuple(items, dots) = outer.kind
+        && dots.as_opt_usize().is_none()
+    {
+        position = items.iter().position(|item| item.hir_id == pattern.hir_id);
+        pattern = outer;
+    }
+    if let Node::Pat(outer) = tcx.parent_hir_node(pattern.hir_id)
+        && let PatKind::Ref(..) = outer.kind
+    {
+        pattern = outer;
+    }
+    Some((pattern, position))
+}
+
+/// The `for` loop whose pattern binds an immutable local.
+pub(crate) struct ForLoop<'tcx> {
+    /// What the loop head iterates over.
+    pub iterable: &'tcx Expr<'tcx>,
+    /// The desugared loop.
+    pub looped: &'tcx Expr<'tcx>,
+    /// Position of the local in a destructured tuple pattern (e.g. `Some(0)` for `for (i, _)`).
+    pub position: Option<usize>,
+}
+
+/// Given the peeled binding pattern inside a `for` loop's `Some(pat)` arm, returns the
+/// iterable expression and the desugared `loop`.
+pub(crate) fn for_loop_of_pattern(
+    tcx: TyCtxt<'_>,
+    pattern_id: HirId,
+) -> Option<(&Expr<'_>, &Expr<'_>)> {
+    let some = outer_pattern(tcx, pattern_id)?;
+    let Node::Arm(arm) = tcx.parent_hir_node(some.hir_id) else {
+        return None;
+    };
+    let Node::Expr(Expr {
+        kind: ExprKind::Match(_, _, MatchSource::ForLoopDesugar),
+        ..
+    }) = tcx.parent_hir_node(arm.hir_id)
+    else {
+        return None;
+    };
+    let mut ancestors = tcx.hir_parent_iter(arm.hir_id);
+    let looped = ancestors.find_map(|(_, node)| match node {
+        Node::Expr(
+            looped @ Expr {
+                kind: ExprKind::Loop(_, _, LoopSource::ForLoop, _),
+                ..
+            },
+        ) => Some(looped),
+        _ => None,
+    })?;
+    let iterable = ancestors.find_map(|(_, node)| match node {
+        Node::Expr(Expr {
+            kind: ExprKind::Match(scrutinee, _, MatchSource::ForLoopDesugar),
+            ..
+        }) => match scrutinee.kind {
+            ExprKind::Call(_, [iterable]) => Some(iterable),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    Some((iterable, looped))
+}
+
+/// The `for` loop whose pattern binds `local` by value and immutably.
+pub(crate) fn for_loop(tcx: TyCtxt<'_>, local: HirId) -> Option<ForLoop<'_>> {
+    let (pattern, position) = peel_binding_pattern(tcx, local)?;
+    let (iterable, looped) = for_loop_of_pattern(tcx, pattern.hir_id)?;
+    Some(ForLoop {
+        iterable,
+        looped,
+        position,
+    })
+}
+
 /// The receiver under a chain of the methods `views` on `expr`.
-pub fn viewed<'tcx>(
+pub(crate) fn viewed<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     mut expr: &'tcx Expr<'tcx>,
@@ -104,8 +316,8 @@ const STD_OK_OR: &[&str] = &[
 
 /// Whether `def_id` is `Option::ok_or`, `Option::ok_or_else`, or a modeled context method
 /// (`anyhow::Context::context`, `eyre::WrapErr::wrap_err`, ...).
-pub fn is_ok_or(tcx: TyCtxt<'_>, def_id: DefId, models: &ActiveModels) -> bool {
-    paths::lookup(tcx, def_id, STD_OK_OR, |path| path).is_some()
+pub(crate) fn is_ok_or(tcx: TyCtxt<'_>, def_id: DefId, models: &ActiveModels) -> bool {
+    paths::matches(tcx, def_id, STD_OK_OR)
         || paths::lookup_set(tcx, def_id, &models.panics.context_methods).is_some()
 }
 
@@ -161,18 +373,21 @@ impl Place {
     }
 }
 
-/// A slice or a `Vec`, behind any references. A `str` is left out: a cut after
-/// its first byte can still fall inside a character.
-pub fn is_sequence(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
+/// A slice, an array, a `Vec`, a `VecDeque`, or a modeled slice-like type, behind any references.
+pub(crate) fn is_indexable_sequence(tcx: TyCtxt<'_>, ty: Ty<'_>, models: &ActiveModels) -> bool {
     match ty.peel_refs().kind() {
-        ty::Slice(_) => true,
-        ty::Adt(adt, _) => tcx.is_diagnostic_item(sym::Vec, adt.did()),
+        ty::Slice(_) | ty::Array(..) => true,
+        ty::Adt(adt, _) => {
+            tcx.get_diagnostic_name(adt.did())
+                .is_some_and(|name| matches!(name.as_str(), "Vec" | "VecDeque"))
+                || paths::lookup_set(tcx, adt.did(), &models.panics.slice_types).is_some()
+        }
         _ => false,
     }
 }
 
 /// The place of `place.len()`.
-pub fn length_of<'tcx>(
+pub(crate) fn length_of<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
@@ -182,7 +397,7 @@ pub fn length_of<'tcx>(
         return None;
     };
     let def_id = typeck.type_dependent_def_id(expr.hir_id)?;
-    if paths::lookup(tcx, def_id, STD_LENS, |path| path).is_none()
+    if !paths::matches(tcx, def_id, STD_LENS)
         && paths::lookup_call(tcx, Some(typeck), def_id, expr, &models.panics.len_methods).is_none()
     {
         return None;
@@ -201,17 +416,13 @@ const VIEWS: &[&str] = &[
 /// The place whose elements `expr` reads: through `as_bytes()` or `as_slice()` or an
 /// immutable local bound to one, and through `Deref` of a one-field wrapper to what its field
 /// holds (`params.len()` reads `params.0`).
-pub fn seen<'tcx>(
+pub(crate) fn seen<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
 ) -> Option<Place> {
     let view = |expr: &'tcx Expr<'tcx>| match expr.kind {
-        ExprKind::MethodCall(_, receiver, [], _)
-            if typeck
-                .type_dependent_def_id(expr.hir_id)
-                .is_some_and(|def_id| paths::lookup(tcx, def_id, VIEWS, |path| path).is_some()) =>
-        {
+        ExprKind::MethodCall(_, receiver, [], _) if calls(tcx, typeck, expr, VIEWS) => {
             Some(receiver)
         }
         _ => None,
@@ -283,14 +494,14 @@ fn repeating_scope(tcx: TyCtxt<'_>, hir_id: HirId) -> Option<HirId> {
     })
 }
 
-pub fn same_loop(tcx: TyCtxt<'_>, search: HirId, call: HirId) -> bool {
+pub(crate) fn same_loop(tcx: TyCtxt<'_>, search: HirId, call: HirId) -> bool {
     repeating_scope(tcx, search) == repeating_scope(tcx, call)
 }
 
 /// No code written between the end of `search` and the start of `call` uses `place`, or a
 /// place that contains it or that it contains, other than through a shared borrow or in a way
 /// that keeps the length of a slice, an array or a `Vec`: indexing, or a method of a slice.
-pub fn unchanged_between<'tcx>(
+pub(crate) fn unchanged_between<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     place: &Place,
@@ -311,7 +522,7 @@ pub fn unchanged_between<'tcx>(
 
 /// No code written between `from` and `to` changes `place`, by the rules of
 /// [`unchanged_between`].
-pub fn unchanged_in<'tcx>(
+pub(crate) fn unchanged_in<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     place: &Place,
@@ -325,8 +536,11 @@ fn unchanged_in_body<'tcx>(
     typeck: &TypeckResults<'tcx>,
     place: &Place,
     (from, to): (BytePos, BytePos),
-    call_branches: Vec<(HirId, HirId)>,
+    call_branches: Vec<Branch>,
 ) -> bool {
+    if from > to {
+        return false;
+    }
     let owner = tcx.hir_enclosing_body_owner(place.local);
     let Some(root) = tcx.typeck_root_def_id(owner.to_def_id()).as_local() else {
         return false;
@@ -348,7 +562,7 @@ fn unchanged_in_body<'tcx>(
 /// `place` holds at `at` what it held when `read` ran: by the rules of [`unchanged_between`],
 /// no code between them changes it, and no code changes it in a loop or a closure that holds
 /// `at` but not `read`, which can run `at` again after such a change.
-pub fn stable_between<'tcx>(
+pub(crate) fn stable_between<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     place: &Place,
@@ -393,12 +607,16 @@ fn unchanged_within<'tcx>(
     from: BytePos,
     scope: &'tcx Expr<'tcx>,
 ) -> bool {
+    let to = scope.span.source_callsite().hi();
+    if from > to {
+        return false;
+    }
     let mut uses = PlaceUses {
         tcx,
         typeck,
         place,
         from,
-        to: scope.span.source_callsite().hi(),
+        to,
         call_branches: Vec::new(),
         changed: false,
     };
@@ -410,7 +628,7 @@ fn unchanged_within<'tcx>(
 /// that `expr` is on the right of (`true` for `&&`), and the condition of an `if` that `expr`
 /// is a branch of (`true` for the `then` branch). The walk stops at the enclosing closure or
 /// item.
-pub fn dominating(tcx: TyCtxt<'_>, expr: HirId) -> impl Iterator<Item = (&Expr<'_>, bool)> {
+pub(crate) fn dominating(tcx: TyCtxt<'_>, expr: HirId) -> impl Iterator<Item = (&Expr<'_>, bool)> {
     let mut child = expr;
     tcx.hir_parent_iter(expr)
         .take_while(|(_, node)| {
@@ -452,6 +670,13 @@ pub fn dominating(tcx: TyCtxt<'_>, expr: HirId) -> impl Iterator<Item = (&Expr<'
         })
 }
 
+/// One `match` arm or `if` branch, identified by its enclosing `match`/`if` and the branch node.
+#[derive(Clone, Copy)]
+struct Branch {
+    owner: HirId,
+    arm: HirId,
+}
+
 struct PlaceUses<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     typeck: &'a TypeckResults<'tcx>,
@@ -459,7 +684,7 @@ struct PlaceUses<'a, 'tcx> {
     from: BytePos,
     to: BytePos,
     /// The match arms and `if` branches the call sits in, by the expression they belong to.
-    call_branches: Vec<(HirId, HirId)>,
+    call_branches: Vec<Branch>,
     changed: bool,
 }
 
@@ -521,25 +746,31 @@ impl PlaceUses<'_, '_> {
     /// `hir_id` sits in another arm or branch of a `match` or an `if` than the call, so the
     /// two never run in one pass.
     fn other_branch(&self, hir_id: HirId) -> bool {
-        branches(self.tcx, hir_id).any(|(owner, branch)| {
+        branches(self.tcx, hir_id).any(|branch| {
             self.call_branches
                 .iter()
-                .any(|&(call_owner, call_branch)| call_owner == owner && call_branch != branch)
+                .any(|call| call.owner == branch.owner && call.arm != branch.arm)
         })
     }
 }
 
 /// For each `match` arm and `if` branch around a node, the `match` or `if` and the branch.
-fn branches(tcx: TyCtxt<'_>, hir_id: HirId) -> impl Iterator<Item = (HirId, HirId)> + '_ {
+fn branches(tcx: TyCtxt<'_>, hir_id: HirId) -> impl Iterator<Item = Branch> + '_ {
     let mut child = hir_id;
     tcx.hir_parent_iter(hir_id).filter_map(move |(id, node)| {
         let below = std::mem::replace(&mut child, id);
         match node {
-            Node::Arm(_) => Some((tcx.parent_hir_id(id), id)),
+            Node::Arm(_) => Some(Branch {
+                owner: tcx.parent_hir_id(id),
+                arm: id,
+            }),
             Node::Expr(Expr {
                 kind: ExprKind::If(_, then, Some(otherwise)),
                 ..
-            }) if below == then.hir_id || below == otherwise.hir_id => Some((id, below)),
+            }) if below == then.hir_id || below == otherwise.hir_id => Some(Branch {
+                owner: id,
+                arm: below,
+            }),
             _ => None,
         }
     })
@@ -568,7 +799,11 @@ fn widest_place<'tcx>(
 
 /// A shared borrow of `expr`: `&expr`, or a method that takes `&self`. An integer or a shared
 /// reference is also read by a copy of its value.
-pub fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &Expr<'_>) -> bool {
+pub(crate) fn shared_use<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    expr: &Expr<'_>,
+) -> bool {
     let parent = tcx.parent_hir_node(expr.hir_id);
     let ty = typeck.expr_ty(expr);
     if ty.is_integral() || matches!(ty.kind(), ty::Ref(_, _, Mutability::Not)) {
@@ -613,7 +848,7 @@ pub fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &
                 matches!(
                     first_input(tcx, def_id).map(Ty::kind),
                     Some(ty::Ref(_, _, Mutability::Not))
-                ) || paths::lookup(tcx, def_id, KEEPS_LENGTH, |path| path).is_some()
+                ) || paths::matches(tcx, def_id, KEEPS_LENGTH)
                     || tcx.inherent_impl_of_assoc(def_id).is_some_and(|block| {
                         matches!(
                             tcx.type_of(block)
@@ -627,10 +862,13 @@ pub fn shared_use<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, expr: &
         Node::Expr(Expr {
             kind: ExprKind::Index(base, ..),
             ..
-        }) if base.hir_id == expr.hir_id => {
-            let ty = typeck.expr_ty(expr).peel_refs();
-            is_sequence(tcx, ty) || matches!(ty.kind(), ty::Array(..))
-        }
+        }) if base.hir_id == expr.hir_id => match typeck.expr_ty(expr).peel_refs().kind() {
+            ty::Slice(_) | ty::Array(..) => true,
+            ty::Adt(adt, _) => tcx
+                .get_diagnostic_name(adt.did())
+                .is_some_and(|name| matches!(name.as_str(), "Vec" | "VecDeque")),
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -648,7 +886,7 @@ fn first_input(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Ty<'_>> {
 
 /// The ends of a range expression, as written.
 #[derive(Clone, Copy)]
-pub enum Range<'tcx> {
+pub(crate) enum Range<'tcx> {
     Full,
     /// `start..`
     From(&'tcx Expr<'tcx>),
@@ -663,7 +901,7 @@ pub enum Range<'tcx> {
 }
 
 /// The range that `expr` builds, when it is a range literal.
-pub fn range<'tcx>(
+pub(crate) fn range<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,

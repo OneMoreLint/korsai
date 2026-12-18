@@ -72,11 +72,13 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
     };
-    let program = facts::analyze(located, configuration, settings.models())?;
-    let mut diagnostics =
-        lints::check(&program, settings.selected(), settings.options(), &|file| {
-            settings.generated(file)
-        });
+    let mut program = facts::analyze(located, configuration, settings.models())?;
+    for file in &mut program.files {
+        if settings.generated(&file.path) {
+            file.generated = true;
+        }
+    }
+    let mut diagnostics = lints::check(&program, settings.selected(), settings.options());
     diagnostics.retain(|diagnostic| {
         settings.selected().contains(&diagnostic.lint)
             && !diagnostic

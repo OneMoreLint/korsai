@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostic::Location;
 use crate::facts::{ItemFlags, ItemId, ItemKind, Program, RefFlags, TargetKind, Visibility};
 use crate::lints::report::{
-    clickable, handwritten, item_display, item_location, legit, narrow_pub,
+    ancestors, clickable, handwritten, item_display, item_location, legit, narrow_pub,
 };
 use crate::lints::{Diagnostic, Lint};
 
@@ -73,18 +73,14 @@ impl Uses {
                 && program.item(holder).is_some_and(|holder| !holder.is_test())
                 && let Some(file) = program.file(reference.file)
             {
-                for id in lineage(program, reference.item) {
-                    if uses.inside.contains_key(&id) || lineage(program, holder).any(|h| h == id) {
+                for id in ancestors(program, reference.item) {
+                    if uses.inside.contains_key(&id) || ancestors(program, holder).any(|h| h == id)
+                    {
                         continue;
                     }
                     uses.inside.insert(
                         id,
-                        Location {
-                            file: file.path.clone(),
-                            line: reference.line,
-                            column: reference.column,
-                            end: None,
-                        },
+                        Location::at(file.path.clone(), reference.line, reference.column),
                     );
                 }
             }
@@ -128,7 +124,7 @@ impl Uses {
             changed = false;
             for &(field, target) in &field_types {
                 if !self.outside.contains(&target)
-                    && lineage(program, field).any(|id| self.outside.contains(&id))
+                    && ancestors(program, field).any(|id| self.outside.contains(&id))
                 {
                     self.mark_outside(program, target);
                     changed = true;
@@ -138,13 +134,8 @@ impl Uses {
     }
 
     fn mark_outside(&mut self, program: &Program, id: ItemId) {
-        self.outside.extend(lineage(program, id));
+        self.outside.extend(ancestors(program, id));
     }
-}
-
-/// The item and the items it is a member of.
-fn lineage(program: &Program, id: ItemId) -> impl Iterator<Item = ItemId> + '_ {
-    std::iter::successors(Some(id), |&id| program.item(id)?.parent)
 }
 
 fn diagnostic(program: &Program, id: ItemId, first_use: Option<&Location>) -> Option<Diagnostic> {

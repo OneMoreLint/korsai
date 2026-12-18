@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use super::report::{
-    HELD_IN_MIND, Site, clickable, item_display, item_location, legit, listed, subject,
-    summarize_sites,
+    HELD_IN_MIND, Site, clickable, is_production_site, item_display, item_location, legit, listed,
+    production_call_graph, subject, summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{BlockingCall, FileId, Item, ItemFlags, ItemId, ItemKind, Program, RefFlags};
+use crate::facts::{BlockingCall, FileId, ItemFlags, ItemId, ItemKind, Program, RefFlags};
 
 const MAX_TRANSITIVE_DEPTH: usize = 4;
 
@@ -15,16 +15,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let mut sync_blocking: HashMap<ItemId, Vec<&BlockingCall>> = HashMap::new();
 
     for call in &program.blocking_calls {
-        let Some(file) = program.file(call.file) else {
-            continue;
-        };
-        if file.generated || file.test {
-            continue;
-        }
-        if call.holder.is_some_and(|holder| {
-            program.item(holder).is_some_and(Item::is_test)
-                || program.dev_only_gate(holder).is_some()
-        }) {
+        if !is_production_site(program, call.file, call.holder) {
             continue;
         }
         if call.in_async {
@@ -49,7 +40,11 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         return diagnostics;
     }
 
-    let callees_of = build_sync_call_graph(program);
+    let callees_of = production_call_graph(
+        program,
+        RefFlags::TEST | RefFlags::DEBUG_ONLY | RefFlags::OFFLOADED,
+        |target| !target.flags.contains(ItemFlags::ASYNC),
+    );
     let can_reach_blocking = reverse_reach(&callees_of, &sync_blocking);
     for (id, item) in program.iter_items() {
         if item.is_test()
@@ -83,44 +78,6 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     }
 
     diagnostics
-}
-
-fn build_sync_call_graph(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
-    let mut callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
-    for reference in &program.references {
-        if reference
-            .flags
-            .intersects(RefFlags::TEST | RefFlags::OFFLOADED)
-        {
-            continue;
-        }
-        let Some(holder) = reference.holder else {
-            continue;
-        };
-        if holder == reference.item {
-            continue;
-        }
-        let (Some(source), Some(target)) = (program.item(holder), program.item(reference.item))
-        else {
-            continue;
-        };
-        if source.is_test()
-            || target.is_test()
-            || source.kind != ItemKind::Function
-            || target.kind != ItemKind::Function
-            || target.flags.contains(ItemFlags::ASYNC)
-            || program.dev_only_gate(holder).is_some()
-            || program.dev_only_gate(reference.item).is_some()
-        {
-            continue;
-        }
-        callees.entry(holder).or_default().push(reference.item);
-    }
-    for list in callees.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
-    callees
 }
 
 /// Reverse multi-source BFS from `sync_blocking` up to `MAX_TRANSITIVE_DEPTH` to prefilter
@@ -196,7 +153,7 @@ fn report_direct(
     let path = &program.file(file)?.path;
     let subject = subject(program, file, holder)?;
     let runs = match holder {
-        Some(id) => runs_async(program, id)?,
+        Some(id) => runs_async(program, id, &subject)?,
         None => format!("async code in `{subject}`"),
     };
     let fix = format!(
@@ -282,7 +239,7 @@ fn report_transitive(
         key: subject.clone(),
         message: format!(
             "{} transitively calls blocking operations: {}",
-            runs_async(program, async_fn)?,
+            runs_async(program, async_fn, &subject)?,
             listed(&unique_calls)
         ),
         location,
@@ -315,15 +272,19 @@ fn offload<'a>(calls: impl Iterator<Item = &'a str>) -> String {
 
 /// The Tokio counterpart of a blocking std call.
 fn async_version(call: &str) -> Option<String> {
+    const PREFIXES: [(&str, &str); 4] = [
+        ("std::fs::", "tokio::fs::"),
+        ("std::process::", "tokio::process::"),
+        ("std::net::", "tokio::net::"),
+        ("std::sync::mpsc::", "tokio::sync::mpsc::"),
+    ];
     if call == "std::thread::sleep" {
         return Some("tokio::time::sleep".to_owned());
     }
-    ["fs", "process", "net", "sync::mpsc"]
-        .into_iter()
-        .find_map(|module| {
-            call.strip_prefix(&format!("std::{module}::"))
-                .map(|rest| format!("tokio::{module}::{rest}"))
-        })
+    PREFIXES.into_iter().find_map(|(std_prefix, tokio_prefix)| {
+        call.strip_prefix(std_prefix)
+            .map(|rest| format!("{tokio_prefix}{rest}"))
+    })
 }
 
 fn legit_if(program: &Program, holder: Option<ItemId>) -> String {
@@ -338,9 +299,8 @@ fn legit_if(program: &Program, holder: Option<ItemId>) -> String {
 
 /// How the subject runs on the executor: an `async fn`, a function returning a future
 /// built from an `async` block, or a plain function holding async blocks.
-fn runs_async(program: &Program, id: ItemId) -> Option<String> {
+fn runs_async(program: &Program, id: ItemId, name: &str) -> Option<String> {
     let item = program.item(id)?;
-    let name = item_display(program, id)?;
     Some(if item.flags.contains(ItemFlags::ASYNC) {
         format!("async `{name}`")
     } else if item.flags.contains(ItemFlags::ASYNC_LIKE) {

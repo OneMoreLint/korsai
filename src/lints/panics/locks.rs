@@ -2,12 +2,13 @@
 //! under every guard of the lock selects one of four rows. It never removes a finding.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::facts::{FileId, ItemId, LockSection, PanicKind, PanicSite, Program};
 use crate::wire::{CanonicalKey, WireLock, WireLockData};
 
-use crate::lints::report::{item_display, production_callees, when_it_panics};
+use super::when_it_panics;
+use crate::lints::report::{counted, item_display, subject};
 
 /// The widest word that one atomic operation changes.
 const ATOMIC_BITS: u64 = 64;
@@ -19,7 +20,6 @@ fn key_of(site: &PanicSite) -> SiteKey {
 }
 
 /// A panic that runs under the guard of a lock.
-#[derive(Clone)]
 pub struct Panicking {
     pub holder: String,
     pub at: String,
@@ -32,7 +32,6 @@ enum Under {
     Unclear { reason: String, at: String },
 }
 
-#[derive(Clone)]
 pub enum Row {
     Panics(Panicking),
     Atomic { fields: Vec<String> },
@@ -95,11 +94,10 @@ pub struct Selected {
 
 impl Selected {
     pub fn evidence(&self) -> String {
-        let plural = if self.sections == 1 { "" } else { "s" };
         format!(
-            "{}: {} critical section{plural}; {}",
+            "{}: {}; {}",
             self.label,
-            self.sections,
+            counted(self.sections, "critical section"),
             self.row.outcome()
         )
     }
@@ -111,7 +109,7 @@ pub struct Locks {
 }
 
 impl Locks {
-    pub fn build(program: &Program) -> Locks {
+    pub fn build(program: &Program, callees: &HashMap<ItemId, Vec<ItemId>>) -> Locks {
         let poisoned: HashSet<SiteKey> = program
             .panic_sites
             .iter()
@@ -121,42 +119,37 @@ impl Locks {
         if poisoned.is_empty() || program.lock_sections.is_empty() {
             return Locks::default();
         }
-        let matches_site = |section: &LockSection| {
-            section.unwrapped_at.is_some_and(|at| {
-                poisoned.contains(&(section.file, at.line, at.column, at.end, section.holder))
-            })
-        };
         let mut shared: BTreeMap<&CanonicalKey, Vec<&LockSection>> = BTreeMap::new();
         for section in &program.lock_sections {
             if let WireLock::Field { field, .. } = &section.lock {
                 shared.entry(field).or_default().push(section);
             }
         }
-        let mut finder = Finder::new(program);
+        let finder = Finder::new(program, callees);
         let mut by_site = HashMap::new();
         for section in &program.lock_sections {
-            if !matches_site(section) {
-                continue;
-            }
             let Some(at) = section.unwrapped_at else {
                 continue;
             };
+            let key = (section.file, at.line, at.column, at.end, section.holder);
+            if !poisoned.contains(&key) {
+                continue;
+            }
             let selected = match &section.lock {
                 WireLock::Field { field, name, data } => {
                     let sections = shared.get(field).map_or(&[][..], Vec::as_slice);
                     Selected {
                         label: format!("lock `{name}`"),
-                        row: finder.row(program, sections, Some(data)),
+                        row: finder.row(sections, Some(data)),
                         sections: sections.len(),
                     }
                 }
                 WireLock::Opaque { .. } => Selected {
                     label: format!("the lock taken at `{}`", place(program, section)),
-                    row: finder.row(program, &[section], None),
+                    row: finder.row(&[section], None),
                     sections: 1,
                 },
             };
-            let key = (section.file, at.line, at.column, at.end, section.holder);
             match by_site.entry(key) {
                 Entry::Vacant(slot) => {
                     slot.insert(selected);
@@ -192,13 +185,13 @@ fn place(program: &Program, section: &LockSection) -> String {
 
 struct Finder<'p> {
     program: &'p Program,
-    callees: HashMap<ItemId, Vec<ItemId>>,
+    callees: &'p HashMap<ItemId, Vec<ItemId>>,
     by_holder: HashMap<ItemId, Vec<&'p PanicSite>>,
     by_file: HashMap<FileId, Vec<&'p PanicSite>>,
 }
 
 impl<'p> Finder<'p> {
-    fn new(program: &'p Program) -> Finder<'p> {
+    fn new(program: &'p Program, callees: &'p HashMap<ItemId, Vec<ItemId>>) -> Finder<'p> {
         let mut by_holder: HashMap<ItemId, Vec<&PanicSite>> = HashMap::new();
         let mut by_file: HashMap<FileId, Vec<&PanicSite>> = HashMap::new();
         for site in program
@@ -213,18 +206,14 @@ impl<'p> Finder<'p> {
         }
         Finder {
             program,
-            callees: production_callees(program),
+            callees,
             by_holder,
             by_file,
         }
     }
 
-    fn row(
-        &mut self,
-        program: &Program,
-        sections: &[&LockSection],
-        data: Option<&WireLockData>,
-    ) -> Row {
+    fn row(&self, sections: &[&LockSection], data: Option<&WireLockData>) -> Row {
+        let program = self.program;
         let mut panicking: Vec<(String, u32, u32, Panicking)> = Vec::new();
         let mut unclear: Vec<(String, u32, u32, String, String)> = Vec::new();
         for section in sections.iter().filter(|_| data.is_some()) {
@@ -300,14 +289,7 @@ impl<'p> Finder<'p> {
     /// A panic that runs while the guard of `section` is live: in its code, or in a
     /// function that code calls, directly or through other functions.
     fn panic_under(&self, section: &LockSection) -> Option<Under> {
-        let holder = section
-            .holder
-            .and_then(|holder| item_display(self.program, holder))
-            .or_else(|| {
-                self.program
-                    .file(section.file)
-                    .map(|file| file.path.clone())
-            })?;
+        let holder = subject(self.program, section.file, section.holder)?;
         let mut unclear: Option<Under> = None;
         let in_scope: Vec<&PanicSite> = section
             .scope
@@ -341,18 +323,20 @@ impl<'p> Finder<'p> {
         {
             return Some(Under::Panics(self.panicking(holder, site, None)));
         }
-        if let Some(site) = in_scope.first() {
+        if let Some(site) = in_scope
+            .iter()
+            .min_by_key(|site| (site.file, site.line, site.column))
+        {
             unclear = Some(self.unclear(site));
         }
-        let mut seen: BTreeSet<ItemId> = BTreeSet::new();
+        let mut seen: HashSet<ItemId> = HashSet::new();
         let mut queue: VecDeque<ItemId> = VecDeque::new();
         for &callee in &section.callees {
             if seen.insert(callee) {
                 queue.push_back(callee);
             }
         }
-        let mut best: Option<(usize, &PanicSite)> = None;
-        let mut depth = 0;
+        let mut best: Option<&PanicSite> = None;
         while !queue.is_empty() && best.is_none() {
             let mut reached: Vec<&PanicSite> = Vec::new();
             let mut hidden: Vec<&PanicSite> = Vec::new();
@@ -377,15 +361,16 @@ impl<'p> Finder<'p> {
                 .into_iter()
                 .min_by_key(|site| (site.file, site.line, site.column))
             {
-                best = Some((depth, site));
+                best = Some(site);
             } else if unclear.is_none()
-                && let Some(site) = hidden.into_iter().next()
+                && let Some(site) = hidden
+                    .into_iter()
+                    .min_by_key(|site| (site.file, site.line, site.column))
             {
                 unclear = Some(self.unclear(site));
             }
-            depth += 1;
         }
-        let Some((_, site)) = best else {
+        let Some(site) = best else {
             return unclear;
         };
         let through = site

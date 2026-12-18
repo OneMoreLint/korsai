@@ -66,12 +66,9 @@ fn reached_from_other_modules(program: &Program) -> HashMap<ItemId, Location> {
         let Some(file) = program.file(reference.file) else {
             continue;
         };
-        reached.entry(reference.item).or_insert_with(|| Location {
-            file: file.path.clone(),
-            line: reference.line,
-            column: reference.column,
-            end: None,
-        });
+        reached
+            .entry(reference.item)
+            .or_insert_with(|| Location::at(file.path.clone(), reference.line, reference.column));
     }
     reached
 }
