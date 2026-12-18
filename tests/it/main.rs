@@ -1551,6 +1551,18 @@ fn ident_impls_keep_generic_arguments_apart() {
     )]);
 }
 
+/// One type implements two traits of one name (`alpha::Config`, `beta::Config`) in one module,
+/// in production and in a test: each trait has its own implementation and its own double.
+#[test]
+fn single_impl_trait_tells_traits_of_one_name_apart() {
+    let found = reports(
+        workspace("single_impl_same_name", None),
+        "single-impl-trait",
+    );
+    let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(keys, ["app::gamma::Lonely"]);
+}
+
 #[test]
 fn single_impl_trait_skips_extension_traits_and_generic_impls() {
     let found = reports(workspace("prec_traits", None), "single-impl-trait");

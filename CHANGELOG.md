@@ -22,6 +22,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Fixed
 
+- `single-impl-trait`: implementations of two traits of one name (`alpha::Config` and `beta::Config`, `fmt::Write` and `io::Write`) for one type in one module are no longer merged into one, which reported the second trait as having no implementation or no test double. `impl-away-from-type` and `single-instantiation-generic` see both implementations too.
 - Code that build scripts generate under `OUT_DIR` and that the workspace `include!`s is treated as generated: no finding is located in it any more (before, `silent-error`, `impl-away-from-type`, `tangle`, `unwired-code` and others reported in `target/korsai/debug/build/.../out/*.rs`), while what it calls still counts as used.
 - The errors korsai prints for a failed `cargo check` no longer include the `help:` suggestions of Cargo's warnings.
 - `shim-reexport`: a `pub use` in an `include!`d file that holds nothing else no longer comes out without a location, or merged with another such `pub use` on the same line and column; it points at the `pub use`, and is not reported when the file is build script output.
