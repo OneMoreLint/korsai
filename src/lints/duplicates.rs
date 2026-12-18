@@ -170,7 +170,13 @@ fn forwarders(program: &Program) -> Vec<Diagnostic> {
         let Some(item) = program.item(forwarder.item) else {
             continue;
         };
-        if getter_reading(program, forwarder.item).is_some() || !handwritten(program, item) {
+        // An entry point goes by its name (a proc macro, an exported symbol), and a body that
+        // only panics is a stub, not a second name for what it calls.
+        if getter_reading(program, forwarder.item).is_some()
+            || !handwritten(program, item)
+            || item.flags.contains(ItemFlags::ENTRY_OR_FFI)
+            || panics(&forwarder.target)
+        {
             continue;
         }
         calls
@@ -224,6 +230,12 @@ fn forwarders(program: &Program) -> Vec<Diagnostic> {
             diagnostic(program, &shared, callers)
         })
         .collect()
+}
+
+/// A call of what `panic!`, `todo!` and `unimplemented!` expand to.
+fn panics(target: &Callee) -> bool {
+    matches!(target, Callee::External(path)
+        if path.starts_with("core::panicking::") || path.starts_with("std::panicking::"))
 }
 
 /// How far apart the members of a group can be, which decides how the key names them.

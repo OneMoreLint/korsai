@@ -2816,6 +2816,15 @@ fn synonym_function_getters() {
     ]);
 }
 
+/// Proc-macro entry points go by their names, and functions whose body only panics are stubs:
+/// neither is a synonym of another. Two plain functions that make one call still are.
+#[test]
+fn synonym_function_skips_entry_points_and_panic_stubs() {
+    let found = reports(workspace("synonym_fwd_stubs", None), "synonym-function");
+    let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(keys, ["app::double::app::doubled,app::twice"]);
+}
+
 #[test]
 fn synonym_function_forwarders() {
     check(&[
