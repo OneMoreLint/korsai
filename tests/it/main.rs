@@ -2870,6 +2870,32 @@ fn shim_reexport() {
     ]);
 }
 
+/// A package that gathers the API of three or more workspace packages and defines next to
+/// nothing itself (one item per ten re-exports at most) is a facade, and a `prelude` module
+/// gathers names on purpose: neither is reported. Re-exports in other modules, of a package
+/// that re-exports one package only, or beside code of its own are still reported.
+#[test]
+fn shim_reexport_skips_facades_and_preludes() {
+    let found: BTreeSet<String> = reports(workspace("shim_reexport_gather", None), "shim-reexport")
+        .into_iter()
+        .map(|diagnostic| diagnostic.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from(
+            [
+                "mixed::compat::A2",
+                "shim::A3",
+                "shim::A4",
+                "toolkit::A1",
+                "toolkit::B1",
+                "toolkit::G1",
+            ]
+            .map(str::to_owned)
+        )
+    );
+}
+
 #[test]
 fn pub_without_workspace_user() {
     check(&[

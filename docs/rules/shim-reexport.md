@@ -44,12 +44,14 @@ warning[shim-reexport]: `facade::Compression` re-exports `core_lib::model::Compr
 
 ```toml
 [workspace.metadata.korsai.rules.shim-reexport]
-# Packages that intentionally aggregate dependencies (e.g., preludes or umbrella crates).
-facades = ["prelude"]
+# Packages that intentionally aggregate dependencies, beyond the umbrella crates and
+# `prelude` modules korsai recognizes by itself.
+facades = ["my-facade"]
 ```
 
 ## Exemptions & limitations
 
+- **Facades & preludes:** Re-exports in a module named `prelude` or ending in `_prelude` (`testing_prelude`), and all re-exports of a package whose library gathers the API of other workspace packages (it re-exports items of at least three of them and defines at most one type, function or constant of its own per ten re-exports), are deliberate API, as if the package were listed under `facades`. A package that re-exports one package only, or that re-exports beside code of its own, is still checked.
 - **Intentional aliases & macro support:** Generic/const-applied `pub type` aliases (`pub type DimWorld = World<Dim>`), `#[cfg(...)]`-gated siblings of the same name in one module, and `#[doc(hidden)]` or `__`-prefixed items/modules are exempt.
 - **Macro-written re-exports:** A `pub use` or alias that a macro writes is not reported, including one a proc macro gives the span of a token of its input (`quote_spanned!`), recognized by a name that is not written where its span points.
 - **Unchecked re-exports & inline paths:** Glob re-exports (`pub use other::*`) and module/crate re-exports are not checked; only `use` paths starting at a workspace crate count (inline paths like `facade::Compression::new(1)` do not).
