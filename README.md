@@ -34,8 +34,8 @@ brew install PfauLabs/tap/korsai
 Then run it from any Cargo workspace root:
 
 ```bash
-korsai check                  # lint the whole workspace (all 33 rules)
-korsai check --profile slop   # only the 14 high-precision anti-slop rules
+korsai check                  # lint the whole workspace (every rule)
+korsai check --profile slop   # only the high-precision anti-slop rules
 korsai fix --dry-run          # preview mechanical fixes
 korsai fix                    # apply fixes, verified with cargo check
 ```
@@ -72,7 +72,7 @@ korsai check . --write-baseline korsai-baseline.json
 korsai check . --baseline korsai-baseline.json
 ```
 
-Also supports `--target <triple>`, `-F`/`--features`, `--no-default-features`, `--color` (`auto`, `always`, `never`), and `--allow-dirty` on `korsai fix`. Exit codes: `0` clean, `1` findings, `2` compiler or config error. Pin installer versions with `KORSAI_VERSION=0.9.2`.
+Also supports `--target <triple>`, `-F`/`--features`, `--no-default-features`, `--color` (`auto`, `always`, `never`), and `--allow-dirty` on `korsai fix`. Exit codes: `0` clean, `1` findings, `2` compiler or config error. Pin installer versions with `KORSAI_VERSION=<version>`.
 
 </details>
 
@@ -111,12 +111,12 @@ Without the plugin, add one line to your `AGENTS.md` or `CLAUDE.md`:
 ### Honest about real Rust builds
 
 - **Published libraries stay safe.** Reachable public APIs in publishable crates keep their exports, while binaries and `publish = false` workspace crates get full closed-world checks.
-- **Macros, frameworks, and Crate Models.** Tracks `#[derive(Parser/Deserialize)]`, `#[async_trait]`, `#[tokio::main]`, `#[wasm_bindgen]`, `#[uniffi::export]`, skips `@generated` / `OUT_DIR` code, and ships 41 versioned [Crate Models](models/) (`tokio`, `sqlx`, `axum`, `serde`, `alloy`, `rusqlite`, ...).
+- **Macros, frameworks, and Crate Models.** Tracks `#[derive(Parser/Deserialize)]`, `#[async_trait]`, `#[tokio::main]`, `#[wasm_bindgen]`, `#[uniffi::export]`, skips `@generated` / `OUT_DIR` code, and ships versioned [Crate Models](models/) (`tokio`, `sqlx`, `axum`, `serde`, `alloy`, `rusqlite`, ...).
 - **No partial results.** If the workspace does not compile, `korsai` prints `rustc`'s errors and aborts with exit code `2`.
 
 ## What it checks
 
-All **33 rules** run by default (`slop` as errors, `architecture` as warnings). Run `--profile slop` for the **14 high-precision anti-slop rules**:
+All rules run by default (`slop` as errors, `architecture` as warnings). Run `--profile slop` for the high-precision anti-slop rules only:
 
 | Rule (`slop`) | Autofix | Catches |
 |---|:---:|---|
@@ -135,7 +135,7 @@ All **33 rules** run by default (`slop` as errors, `architecture` as warnings). 
 | [`fake-implementation`](docs/rules/fake-implementation.md) | — | Reachable placeholder bodies returning constant success under a `TODO` / stub comment |
 | [`duplicate-body`](docs/rules/duplicate-body.md) | — | Functions in different crates with identical normalized bodies after renaming locals |
 
-Plus **19 `architecture`** rules (design opinions; see every rule page under [`docs/rules/`](docs/rules/)):
+Plus the `architecture` rules (design opinions; see every rule page under [`docs/rules/`](docs/rules/)):
 
 | Group | Rules |
 |---|---|
@@ -154,6 +154,8 @@ Plus **19 `architecture`** rules (design opinions; see every rule page under [`d
 </p>
 
 Measured with **`korsai 0.9.2`** across **12 pinned Rust repositories** (**1,020 KLOC**, [`scripts/corpus/manifest.csv`](scripts/corpus/manifest.csv)). Reproduce with `python3 scripts/corpus/corpus.py run`; methodology and precision labeling rules live in [`docs/benchmarks.md`](docs/benchmarks.md).
+
+These are raw finding counts from a preliminary run. No finding is labeled yet, the two reference apps are synchronous CLIs while four of the five agent-written repos are async, and the async reference workspaces in the manifest (`uv`, `nushell`, `helix`, `atuin`, `lemmy`, `vector`) are not measured yet. Read the numbers as a signal, not as precision.
 
 <details>
 <summary><b>Full 12-repository corpus table &amp; per-rule breakdown (korsai 0.9.2)</b></summary>
@@ -175,21 +177,21 @@ Measured with **`korsai 0.9.2`** across **12 pinned Rust repositories** (**1,020
 
 `slop` findings by rule across the 12 repositories (raw finding counts, not human-labeled precision — see [`docs/benchmarks.md`](docs/benchmarks.md)):
 
-| Rule (`slop`) | Agent-written (5 repos, 858 KLOC) | Reference (7 repos, 162 KLOC) | Agent share |
-|---|---:|---:|---:|
-| `silent-error` | 399 | 7 | 98.3% |
-| `unwired-code` | 388 | 5 | 98.7% |
-| `error-source-erasure` | 225 | 13 | 94.5% |
-| `blocking-in-async` | 219 | 0 | 100.0% |
-| `stringly-error` | 127 | 0 | 100.0% |
-| `time-in-test` | 63 | 3 | 95.5% |
-| `duplicate-body` | 35 | 0 | 100.0% |
-| `inert-config-field` | 22 | 9 | 71.0% |
-| `stringly-matched-error` | 5 | 0 | 100.0% |
-| `single-impl-trait` | 4 | 1 | 80.0% |
-| `test-only-api` | 3 | 35 | 7.9% |
-| `fake-implementation` | 1 | 0 | 100.0% |
-| `detached-fallible-task` | 0 | 0 | — |
+| Rule (`slop`) | Agent-written (5 repos, 858 KLOC) | Reference (7 repos, 162 KLOC) |
+|---|---:|---:|
+| `silent-error` | 399 | 7 |
+| `unwired-code` | 388 | 5 |
+| `error-source-erasure` | 225 | 13 |
+| `blocking-in-async` | 219 | 0 |
+| `stringly-error` | 127 | 0 |
+| `time-in-test` | 63 | 3 |
+| `duplicate-body` | 35 | 0 |
+| `inert-config-field` | 22 | 9 |
+| `stringly-matched-error` | 5 | 0 |
+| `single-impl-trait` | 4 | 1 |
+| `test-only-api` | 3 | 35 |
+| `fake-implementation` | 1 | 0 |
+| `detached-fallible-task` | 0 | 0 |
 
 </details>
 
@@ -219,7 +221,7 @@ self_scope = "workspace"                      # trait-crate (default) or workspa
 [workspace.metadata.korsai.rules.shim-reexport]
 facades = ["my-facade-crate"]
 
-# Extend or override built-in Crate Models (41 crates in models/)
+# Extend or override built-in Crate Models (see models/)
 [workspace.metadata.korsai.models]
 files = ["korsai-models/*.toml"]
 blocking_calls = ["my_ffi::blocking_read"]

@@ -27,11 +27,8 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
 DEFAULT_MANIFEST = HERE / "manifest.csv"
 
-# korsai's rule profiles (src/rules.rs). Rules a newer korsai reports that are not listed here
-# get their own columns after these, in name order.
-SLOP = ["blocking-in-async", "silent-error", "single-impl-trait", "stringly-error", "time-in-test", "unwired-code"]
-ARCHITECTURE = ["field-leak", "long-file", "module-cycle", "pass-through-layer", "tangle", "wide-directory"]
-KNOWN_RULES = SLOP + ARCHITECTURE
+# Each finding names its rule's profile; korsai 0.1.0 did not, and these were its slop rules.
+LEGACY_SLOP = {"blocking-in-async", "silent-error", "single-impl-trait", "stringly-error", "time-in-test", "unwired-code"}
 
 LABEL_COLUMNS = ["fingerprint", "repo", "corpus", "rule", "location", "key", "message", "label", "annotator", "note"]
 LABELS = {"tp": "TP", "fp": "FP", "unsure": "unsure"}
@@ -260,6 +257,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     results = []
     findings = []
     seen_rules: set[str] = set()
+    slop_rules: set[str] = set()
     for row in rows:
         name = row["name"]
         if name in locals_:
@@ -284,6 +282,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             for diagnostic in diagnostics:
                 rule = rule_of(diagnostic)
                 counts[rule] += 1
+                profile = diagnostic.get("profile")
+                if profile == "slop" or (profile is None and rule in LEGACY_SLOP):
+                    slop_rules.add(rule)
                 file, line = location_of(diagnostic)
                 findings.append({
                     "fingerprint": fingerprint(name, diagnostic),
@@ -307,14 +308,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             "total": sum(counts.values()), "counts": counts,
         })
 
-    rules = KNOWN_RULES + sorted(seen_rules - set(KNOWN_RULES))
+    # Slop rules first, then architecture, each in name order.
+    rules = sorted(seen_rules, key=lambda rule: (rule not in slop_rules, rule))
     write_results_csv(out_dir / "results.csv", results, rules)
     findings.sort(key=lambda f: (f["corpus"], f["repo"], f["rule"], f["location"], f["fingerprint"]))
     with (out_dir / "findings.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=LABEL_COLUMNS, lineterminator="\n")
         writer.writeheader()
         writer.writerows(findings)
-    (out_dir / "summary.md").write_text(summary_markdown(results, rules, version, flags), encoding="utf-8")
+    (out_dir / "summary.md").write_text(summary_markdown(results, rules, slop_rules, version, flags), encoding="utf-8")
     log(f"wrote {out_dir}/results.csv, summary.md, findings.csv (labeling sheet) and raw/")
     print((out_dir / "summary.md").read_text(encoding="utf-8"))
     return 0 if all(r["status"] in ("ok", "findings") for r in results) else 1
@@ -330,9 +332,10 @@ def write_results_csv(path: Path, results: list[dict], rules: list[str]) -> None
             writer.writerow([r[c] for c in base] + [r["counts"].get(rule, 0) for rule in rules])
 
 
-def summary_markdown(results: list[dict], rules: list[str], version: str, flags: list[str]) -> str:
-    anti = [r for r in rules if r in SLOP]
-    arch = [r for r in rules if r not in SLOP]
+def summary_markdown(results: list[dict], rules: list[str], slop_rules: set[str], version: str,
+                     flags: list[str]) -> str:
+    anti = [r for r in rules if r in slop_rules]
+    arch = [r for r in rules if r not in slop_rules]
     lines = [
         f"Measured with `{version}` (`korsai check <workspace> {' '.join(flags)}`).",
         "",
