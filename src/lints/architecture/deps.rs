@@ -2,8 +2,8 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::diagnostic::Location;
-use crate::facts::{FileId, ItemId, ItemKind, NodeId, Program, ReexportKind};
-use crate::lints::report::{clickable, item_display, item_location, legit};
+use crate::facts::{FileId, ItemFlags, ItemId, ItemKind, NodeId, Program, ReexportKind, RefFlags};
+use crate::lints::report::{ancestors, clickable, item_display, item_location, legit};
 use crate::lints::{Diagnostic, Lint};
 
 /// A normal dependency on another workspace package of which production code uses one item.
@@ -49,15 +49,10 @@ impl Uses {
         let mut uses = Uses::default();
         let tree = &program.tree;
         let at = |file: FileId, line: u32, column: u32| {
-            Some(Location {
-                file: program.file(file)?.path.clone(),
-                line,
-                column,
-                end: None,
-            })
+            Some(Location::at(program.file(file)?.path.clone(), line, column))
         };
         for reference in &program.references {
-            if reference.test || tree.is_test(reference.from) {
+            if reference.flags.contains(RefFlags::TEST) || tree.is_test(reference.from) {
                 continue;
             }
             if let (Some(from), Some(dep)) = (
@@ -161,14 +156,14 @@ struct Reach {
 impl Reach {
     fn collect(program: &Program) -> Reach {
         let mut edges: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
-        for (index, item) in program.items.iter().enumerate() {
+        for (id, item) in program.iter_items() {
             if let Some(parent) = item.parent {
-                edges.entry(parent).or_default().push(ItemId::new(index));
+                edges.entry(parent).or_default().push(id);
             }
         }
         for reference in &program.references {
             if let Some(holder) = reference.holder
-                && !reference.test
+                && !reference.flags.contains(RefFlags::TEST)
             {
                 edges.entry(holder).or_default().push(reference.item);
             }
@@ -200,10 +195,9 @@ impl Reach {
                 }
             }
         }
-        program.items.iter().enumerate().all(|(index, candidate)| {
-            let id = ItemId::new(index);
+        program.iter_items().all(|(id, candidate)| {
             candidate.parent.is_some()
-                || !candidate.exported
+                || !candidate.flags.contains(ItemFlags::EXPORTED)
                 || candidate.is_test()
                 || candidate.kind == ItemKind::Impl
                 || !in_dep(id)
@@ -213,10 +207,5 @@ impl Reach {
 }
 
 fn root(program: &Program, item: ItemId) -> ItemId {
-    std::iter::successors(Some(item), |&id| {
-        program.item(id).and_then(|item| item.parent)
-    })
-    .take(16)
-    .last()
-    .unwrap_or(item)
+    ancestors(program, item).last().unwrap_or(item)
 }

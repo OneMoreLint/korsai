@@ -1995,10 +1995,10 @@ fn col_locations_point_at_names_calls_and_arms() {
         for item in &crate_facts.items {
             if ["Mode::", "Shape::", "Config::", "Pair::"]
                 .iter()
-                .any(|prefix| item.name.starts_with(prefix))
+                .any(|prefix| item.key.name.starts_with(prefix))
             {
                 members.insert((
-                    item.name.clone(),
+                    item.key.name.clone(),
                     u64::from(item.line),
                     u64::from(item.column),
                 ));
@@ -5653,7 +5653,7 @@ fn tab_indented_lines_align_diagnostic_columns_and_underlines() {
     assert_eq!(bool_loc.line, 6);
     assert_eq!(bool_loc.column, 5);
 
-    let rendered = korsai::render(&cfg, &report);
+    let rendered = korsai::render(&cfg, &report).unwrap();
     let lines: Vec<&str> = rendered.lines().collect();
 
     let assert_underlined = |code_substr: &str, expected_span: &str| {

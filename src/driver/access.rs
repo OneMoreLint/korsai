@@ -61,7 +61,7 @@ const MUTATES: [&str; 24] = [
     "swap_remove",
 ];
 
-fn method_self_mutability(tcx: TyCtxt<'_>, def_id: DefId) -> Option<rustc_ast::Mutability> {
+fn method_self_mutability(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Mutability> {
     if !matches!(tcx.def_kind(def_id), DefKind::AssocFn) {
         return None;
     }
@@ -78,32 +78,33 @@ fn method_self_mutability(tcx: TyCtxt<'_>, def_id: DefId) -> Option<rustc_ast::M
 
 /// Whether the method call directly wrapping the place `start` takes `&self` (not `&mut self`
 /// or by-value `self`).
-pub fn place_method_takes_shared_self<'tcx>(
+fn place_method_takes_shared_self<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &TypeckResults<'tcx>,
     start: HirId,
 ) -> bool {
-    let chain = places(tcx, start, Borrows::Stop);
-    for id in chain {
-        if let Node::Expr(expr) = tcx.hir_node(id)
+    let mut at = start;
+    loop {
+        if let Node::Expr(expr) = tcx.hir_node(at)
             && matches!(expr.kind, ExprKind::Index(..))
         {
             return false;
         }
-        let Some(parent) = enclosing_expr(tcx, id) else {
-            break;
+        let Some(parent) = enclosing_expr(tcx, at) else {
+            return false;
         };
         if let ExprKind::MethodCall(_, receiver, _, _) = parent.kind
-            && receiver.hir_id == id
+            && receiver.hir_id == at
         {
             return typeck
                 .type_dependent_def_id(parent.hir_id)
-                .is_some_and(|did| {
-                    method_self_mutability(tcx, did) == Some(rustc_ast::Mutability::Not)
-                });
+                .is_some_and(|did| method_self_mutability(tcx, did) == Some(Mutability::Not));
         }
+        let Some(next) = step_projection(tcx, parent, at, Borrows::Stop) else {
+            return false;
+        };
+        at = next;
     }
-    false
 }
 
 pub fn method_call(
@@ -112,9 +113,7 @@ pub fn method_call(
     name: &str,
     arguments: usize,
 ) -> WireAccess {
-    if def_id
-        .is_some_and(|did| method_self_mutability(tcx, did) == Some(rustc_ast::Mutability::Mut))
-    {
+    if def_id.is_some_and(|did| method_self_mutability(tcx, did) == Some(Mutability::Mut)) {
         return WireAccess::Work;
     }
     if COPIES.contains(&name) || (arguments == 0 && name == "get") {
@@ -159,21 +158,6 @@ fn is_try_or_await_match(expr: &Expr<'_>) -> bool {
 enum Borrows {
     Stop,
     Follow,
-}
-
-/// Walks up the HIR parent chain from `start`, collecting enclosing place expressions.
-/// Handles `?` and `.await` desugars transparently.
-fn places(tcx: TyCtxt<'_>, start: HirId, borrows: Borrows) -> Vec<HirId> {
-    let mut chain = vec![start];
-    let mut at = start;
-    while let Some(parent_expr) = enclosing_expr(tcx, at) {
-        let Some(new_at) = step_projection(tcx, parent_expr, at, borrows) else {
-            break;
-        };
-        chain.push(new_at);
-        at = new_at;
-    }
-    chain
 }
 
 fn enclosing_expr(tcx: TyCtxt<'_>, id: HirId) -> Option<&Expr<'_>> {
@@ -221,7 +205,12 @@ pub enum Assignment<'tcx> {
 }
 
 pub fn assignment(tcx: TyCtxt<'_>, start: HirId) -> Option<Assignment<'_>> {
-    let top = *places(tcx, start, Borrows::Stop).last()?;
+    let mut top = start;
+    while let Some(parent) = enclosing_expr(tcx, top)
+        && let Some(next) = step_projection(tcx, parent, top, Borrows::Stop)
+    {
+        top = next;
+    }
     assignment_at(tcx, top)
 }
 
@@ -235,17 +224,20 @@ fn assignment_at(tcx: TyCtxt<'_>, top: HirId) -> Option<Assignment<'_>> {
 }
 
 pub fn reaches_inside(tcx: TyCtxt<'_>, start: HirId) -> bool {
-    places(tcx, start, Borrows::Follow)
-        .iter()
-        .skip(1)
-        .any(|&id| match tcx.hir_node(id) {
-            Node::Expr(expr) => match expr.kind {
-                ExprKind::Index(..) => true,
-                ExprKind::Field(..) => !is_called(tcx, id),
-                _ => false,
-            },
-            _ => false,
-        })
+    let mut at = start;
+    while let Some(parent) = enclosing_expr(tcx, at)
+        && let Some(next) = step_projection(tcx, parent, at, Borrows::Follow)
+    {
+        at = next;
+        if let Node::Expr(expr) = tcx.hir_node(at) {
+            match expr.kind {
+                ExprKind::Index(..) => return true,
+                ExprKind::Field(..) if !is_called(tcx, at) => return true,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 pub(crate) fn is_called(tcx: TyCtxt<'_>, id: HirId) -> bool {
@@ -259,23 +251,20 @@ pub fn place<'tcx>(
     typeck: Option<&TypeckResults<'tcx>>,
     start: HirId,
 ) -> Option<WireAccess> {
-    let chain = places(tcx, start, Borrows::Stop);
-    if chain
-        .last()
-        .is_some_and(|&top| assignment_at(tcx, top).is_some())
-    {
-        return Some(WireAccess::Work);
-    }
+    let mut at = start;
     let mut indexed = false;
-    for id in chain {
-        if let Node::Expr(expr) = tcx.hir_node(id) {
+    loop {
+        if let Node::Expr(expr) = tcx.hir_node(at) {
             indexed |= matches!(expr.kind, ExprKind::Index(..));
         }
-        let Some(parent) = enclosing_expr(tcx, id) else {
+        let Some(parent) = enclosing_expr(tcx, at) else {
             break;
         };
         match parent.kind {
-            ExprKind::AddrOf(kind, mutbl, inner) if inner.hir_id == id => {
+            ExprKind::Assign(lhs, _, _) | ExprKind::AssignOp(_, lhs, _) if lhs.hir_id == at => {
+                return Some(WireAccess::Work);
+            }
+            ExprKind::AddrOf(kind, mutbl, inner) if inner.hir_id == at => {
                 let writes = mutbl.is_mut() || matches!(kind, hir::BorrowKind::Raw);
                 return Some(if writes {
                     WireAccess::Work
@@ -284,13 +273,17 @@ pub fn place<'tcx>(
                 });
             }
             ExprKind::MethodCall(segment, receiver, args, _)
-                if !indexed && receiver.hir_id == id =>
+                if !indexed && receiver.hir_id == at =>
             {
                 let did = typeck.and_then(|t| t.type_dependent_def_id(parent.hir_id));
                 return Some(method_call(tcx, did, segment.ident.as_str(), args.len()));
             }
             _ => {}
         }
+        let Some(next) = step_projection(tcx, parent, at, Borrows::Stop) else {
+            break;
+        };
+        at = next;
     }
     indexed.then_some(WireAccess::Work)
 }
@@ -326,9 +319,59 @@ pub struct TypeQueries<'tcx> {
 }
 
 impl<'tcx> TypeQueries<'tcx> {
+    /// Refines the result access of a method call: a borrow or method call on a value returned
+    /// through a shared receiver without interior mutability is a read-only access.
+    pub fn refine_method_result(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        typeck: &TypeckResults<'tcx>,
+        expr: &'tcx Expr<'tcx>,
+        receiver: &'tcx Expr<'tcx>,
+    ) -> WireAccess {
+        let mut access = result(tcx, Some(typeck), expr.hir_id);
+        let returned = typeck.expr_ty(expr).peel_refs();
+        if matches!(access, WireAccess::SharedBorrow | WireAccess::MethodCall)
+            && self.reached_shared(tcx, typeck, receiver)
+            && !self.has_interior_mutability(tcx, typeck.hir_owner.def_id.to_def_id(), returned)
+        {
+            access = WireAccess::CopyOrRead;
+        }
+        access
+    }
+
+    /// Computes the access mode of a struct/union field read `expr` (`base.field`), downgrading
+    /// read-only borrows/method calls to `CopyOrRead` when neither the path nor the field type
+    /// allows mutation.
+    pub fn field_access(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        typeck: &TypeckResults<'tcx>,
+        expr: &'tcx Expr<'tcx>,
+        base: &'tcx Expr<'tcx>,
+    ) -> WireAccess {
+        let mut access = place(tcx, Some(typeck), expr.hir_id).unwrap_or(WireAccess::CopyOrRead);
+        let owner = typeck.hir_owner.def_id.to_def_id();
+        let field_ty = typeck.expr_ty(expr);
+        let reached_shared = self.reached_shared(tcx, typeck, base);
+        let read_only = match access {
+            WireAccess::SharedBorrow => true,
+            WireAccess::MethodCall => {
+                reached_shared || place_method_takes_shared_self(tcx, typeck, expr.hir_id)
+            }
+            WireAccess::CopyOrRead | WireAccess::Work => false,
+        };
+        let via_shared_or_copy = reached_shared
+            || matches!(base.kind, ExprKind::Field(..))
+            || self.is_copy_or_shared_ref(tcx, owner, field_ty);
+        if read_only && via_shared_or_copy && !self.has_interior_mutability(tcx, owner, field_ty) {
+            access = WireAccess::CopyOrRead;
+        }
+        access
+    }
+
     /// Whether the place that `base` names is reached only through shared access: a `&T`, or a
     /// smart pointer with `Deref` and no `DerefMut`. Anything unproven is not shared.
-    pub fn reached_shared(
+    fn reached_shared(
         &mut self,
         tcx: TyCtxt<'tcx>,
         typeck: &TypeckResults<'tcx>,
@@ -370,7 +413,7 @@ impl<'tcx> TypeQueries<'tcx> {
         result
     }
 
-    pub fn is_copy_or_shared_ref(&mut self, tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
+    fn is_copy_or_shared_ref(&mut self, tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
         if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
             return false;
         }
@@ -383,12 +426,7 @@ impl<'tcx> TypeQueries<'tcx> {
         })
     }
 
-    pub fn has_interior_mutability(
-        &mut self,
-        tcx: TyCtxt<'tcx>,
-        owner: DefId,
-        ty: Ty<'tcx>,
-    ) -> bool {
+    fn has_interior_mutability(&mut self, tcx: TyCtxt<'tcx>, owner: DefId, ty: Ty<'tcx>) -> bool {
         if ty.has_infer() || ty.references_error() || ty.has_escaping_bound_vars() {
             return true;
         }

@@ -1,10 +1,16 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::diagnostic::{Change, Edit, Location};
-use crate::facts::{ImportPath, Item, ItemId, NodeId, Program, Reexport, ReexportKind, TargetKind};
-use crate::lints::report::{clickable, item_display, item_location, key_path, legit};
+use crate::facts::{
+    ImportPath, Item, ItemFlags, ItemId, NodeId, Program, Reexport, ReexportKind, RefFlags,
+    TargetKind,
+};
+use crate::lints::report::{ancestors, clickable, item_display, item_location, key_path, legit};
 use crate::lints::{Diagnostic, Lint};
+use crate::models::normalize_crate_name;
 use crate::settings::ShimReexportOptions;
+use crate::wire::LayerFnFlags;
 
 /// `pub use` and `pub type` names for another workspace package's item that the re-exporting
 /// package's own API does not need, or that leave callers two paths to one item.
@@ -12,7 +18,7 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
     let facades: HashSet<String> = options
         .facades
         .iter()
-        .map(|name| name.replace('-', "_"))
+        .map(|name| normalize_crate_name(name))
         .collect();
     let named = named_by_signatures(program);
     let mut imports_by_target: HashMap<ItemId, Vec<&ImportPath>> = HashMap::new();
@@ -161,7 +167,7 @@ impl Shim<'_> {
             .iter()
             .copied()
             .filter(|import| import.via == self.reexport.target_package)
-            .min_by_key(|import| (import.test, import.written.len()))
+            .min_by_key(|import| (import.test, import.written.len(), &import.written))
             .map(|import| import.written.join("::"))
             .or_else(|| item_display(program, self.target));
         let Some(direct) = direct else {
@@ -177,7 +183,9 @@ impl Shim<'_> {
                 return Vec::new();
             };
             let written = import.written.join("::");
-            let before = width(&written) - width(name);
+            let Some(before) = width(&written).checked_sub(width(name)) else {
+                return Vec::new();
+            };
             let Some(start) = import.column.checked_sub(before) else {
                 return Vec::new();
             };
@@ -198,12 +206,11 @@ impl Shim<'_> {
 
     fn location(&self, program: &Program) -> Option<Location> {
         self.reexport.file.and_then(|file| {
-            Some(Location {
-                file: program.file(file)?.path.clone(),
-                line: self.reexport.line,
-                column: self.reexport.column,
-                end: None,
-            })
+            Some(Location::at(
+                program.file(file)?.path.clone(),
+                self.reexport.line,
+                self.reexport.column,
+            ))
         })
     }
 }
@@ -213,7 +220,11 @@ impl Shim<'_> {
 /// that production code outside the package's library uses.
 fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
     let mut called_outside: HashSet<ItemId> = HashSet::new();
-    for reference in program.references.iter().filter(|r| !r.test) {
+    for reference in program
+        .references
+        .iter()
+        .filter(|r| !r.flags.contains(RefFlags::TEST))
+    {
         let Some(owner) = program.item(reference.item).map(|item| item.owner) else {
             continue;
         };
@@ -223,20 +234,14 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
             called_outside.insert(reference.item);
         }
     }
-    let is_used_outside = |mut id: ItemId| -> bool {
-        for _ in 0..8 {
-            if called_outside.contains(&id) {
-                return true;
-            }
-            let Some(parent) = program.item(id).and_then(|item| item.parent) else {
-                break;
-            };
-            id = parent;
-        }
-        false
-    };
+    let is_used_outside =
+        |id: ItemId| ancestors(program, id).any(|up| called_outside.contains(&up));
     let mut named = HashSet::new();
-    for function in program.layer_fns.iter().filter(|f| f.exported) {
+    for function in program
+        .layer_fns
+        .iter()
+        .filter(|f| f.flags.contains(LayerFnFlags::EXPORTED))
+    {
         let Some(&id) = program.item_ids.get(&function.item) else {
             continue;
         };
@@ -256,7 +261,10 @@ fn named_by_signatures(program: &Program) -> HashSet<(NodeId, ItemId)> {
         }
     }
     for (&id, sig_types) in &program.item_sig_types {
-        let Some(item) = program.item(id).filter(|item| item.exported) else {
+        let Some(item) = program
+            .item(id)
+            .filter(|item| item.flags.contains(ItemFlags::EXPORTED))
+        else {
             continue;
         };
         if !is_used_outside(id) {
@@ -291,15 +299,23 @@ fn import_paths(
         let Some(file) = import.file.and_then(|file| program.file(file)) else {
             continue;
         };
-        paths.entry(import.via).or_insert_with(|| Site {
-            written: import.written.join("::"),
-            location: Location {
-                file: file.path.clone(),
-                line: import.line,
-                column: import.column,
-                end: None,
-            },
-        });
+        let location = Location::at(file.path.clone(), import.line, import.column);
+        match paths.entry(import.via) {
+            Entry::Vacant(slot) => {
+                slot.insert(Site {
+                    written: import.written.join("::"),
+                    location,
+                });
+            }
+            Entry::Occupied(mut slot) => {
+                if location < slot.get().location {
+                    slot.insert(Site {
+                        written: import.written.join("::"),
+                        location,
+                    });
+                }
+            }
+        }
     }
     paths
 }

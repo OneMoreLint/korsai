@@ -1,0 +1,470 @@
+use std::collections::{BTreeSet, HashSet};
+
+use super::Merger;
+use crate::facts::program::{
+    BlockingCall, BoolArg, DetachedTask, ErrorTextMatch, FileId, HeldAcrossAwait, Item, ItemId,
+    JsonAccess, LockSection, LogSwallow, PanicSite, SourceErasure, StubFn, SwallowedError,
+    TupleIndex,
+};
+use crate::wire::{CrateFacts, TargetKind, WireLock, WireSection};
+
+type JsonSeen<'a> = (FileId, u32, u32, Option<ItemId>, &'a [String]);
+type LockSeen<'a> = (FileId, u32, u32, (u32, u32), Option<ItemId>, &'a WireLock);
+
+impl Merger {
+    pub(super) fn merge_anti_slop_facts(&mut self, crates: &[CrateFacts]) {
+        self.merge_errors_and_blocking(crates);
+        self.merge_json_accesses(crates);
+        self.merge_swallows(crates);
+        self.merge_tasks_and_stubs(crates);
+        self.merge_bool_args(crates);
+        self.merge_tuple_indexes(crates);
+        self.merge_panics(crates);
+        self.merge_locks(crates);
+    }
+
+    /// Production reads of a returned tuple's field by position, one per place.
+    fn merge_tuple_indexes(&mut self, crates: &[CrateFacts]) {
+        let mut seen: HashSet<(FileId, u32, u32)> = HashSet::new();
+        for krate in crates {
+            if !krate.is_production_unit() {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.tuple_indexes {
+                if raw.test {
+                    continue;
+                }
+                let Some(callee) = self.item_id(&raw.callee) else {
+                    continue;
+                };
+                let Some((file, _)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen.insert((file, raw.line, raw.column)) {
+                    self.program.tuple_indexes.push(TupleIndex {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        callee,
+                        index: raw.index,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Production calls that pass a `bool` written in the code to a `bool` parameter of a
+    /// workspace function whose name does not say what the parameter means.
+    fn merge_bool_args(&mut self, crates: &[CrateFacts]) {
+        let mut seen: HashSet<(FileId, u32, u32, u32)> = HashSet::new();
+        for krate in crates {
+            if !krate.is_production_unit() {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.bool_args {
+                if raw.test {
+                    continue;
+                }
+                let Some(callee) = self.item_id(&raw.callee) else {
+                    continue;
+                };
+                let param_name = raw.param_name.trim_start_matches('_');
+                let stem = ["is_", "has_"]
+                    .iter()
+                    .find_map(|prefix| param_name.strip_prefix(prefix))
+                    .filter(|stem| !stem.is_empty())
+                    .unwrap_or(param_name);
+                if param_name.is_empty()
+                    || self
+                        .program
+                        .item(callee)
+                        .is_none_or(|item| item.name.contains(stem))
+                {
+                    continue;
+                }
+                let Some((file, _)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen.insert((file, raw.line, raw.column, raw.param_index)) {
+                    self.program.bool_args.push(BoolArg {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        callee,
+                        param_index: raw.param_index,
+                        param_name: param_name.to_owned(),
+                        code: raw.code.clone(),
+                        via: raw.via,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Panic sites and resolved trait calls of production code, one per place.
+    fn merge_panics(&mut self, crates: &[CrateFacts]) {
+        let mut seen_sites: HashSet<(FileId, u32, u32, Option<ItemId>)> = HashSet::new();
+        let mut dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
+        let mut test_dispatches: BTreeSet<(ItemId, ItemId)> = BTreeSet::new();
+        for krate in crates {
+            if !krate.is_production_unit() {
+                for raw in &krate.dispatches {
+                    if let (Some(holder), Some(callee)) =
+                        (self.item_id(&raw.holder), self.item_id(&raw.callee))
+                    {
+                        test_dispatches.insert((holder, callee));
+                    }
+                }
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.panic_sites {
+                if self.has_dev_only_feature(package, &raw.cfg_features) {
+                    continue;
+                }
+                let Some((file_id, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                let (file_id, line, column, end, macro_body) = match &raw.written_in {
+                    Some(body) if let Some(&body_file) = self.file_ids.get(&body.file) => (
+                        body_file,
+                        body.line,
+                        body.column,
+                        body.end,
+                        Some(body.name.clone()),
+                    ),
+                    _ => (file_id, raw.line, raw.column, raw.end, None),
+                };
+                if seen_sites.insert((file_id, line, column, holder)) {
+                    self.program.panic_sites.push(PanicSite {
+                        file: file_id,
+                        line,
+                        column,
+                        end,
+                        holder,
+                        kind: raw.kind,
+                        call: raw.call.clone(),
+                        error_type: raw.error_type.clone(),
+                        expect_with_reason: raw.expect_with_reason,
+                        macro_body,
+                        closure: raw.closure,
+                    });
+                }
+            }
+            for raw in &krate.dispatches {
+                if let (Some(holder), Some(callee)) =
+                    (self.item_id(&raw.holder), self.item_id(&raw.callee))
+                {
+                    dispatches.insert((holder, callee));
+                }
+            }
+        }
+        self.program.dispatches = dispatches.into_iter().collect();
+        self.program.test_dispatches = test_dispatches.into_iter().collect();
+    }
+
+    fn merge_errors_and_blocking(&mut self, crates: &[CrateFacts]) {
+        let mut seen_errors: HashSet<(FileId, u32, Option<ItemId>, &str)> = HashSet::new();
+        let mut seen_blocking: HashSet<(FileId, u32, Option<ItemId>, &str, bool)> = HashSet::new();
+        let mut seen_text_matches: HashSet<(FileId, u32, u32, ItemId)> = HashSet::new();
+
+        for krate in crates {
+            if !krate.is_production_unit() {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.swallowed_errors {
+                if self.has_dev_only_feature(package, &raw.cfg_features) {
+                    continue;
+                }
+                let Some((file_id, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen_errors.insert((file_id, raw.line, holder, raw.code.as_str())) {
+                    self.program.swallowed_errors.push(SwallowedError {
+                        file: file_id,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        code: raw.code.clone(),
+                        error: raw.error.clone(),
+                    });
+                }
+            }
+            for raw in &krate.blocking_calls {
+                if self.has_dev_only_feature(package, &raw.cfg_features) {
+                    continue;
+                }
+                let Some((file_id, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen_blocking.insert((
+                    file_id,
+                    raw.line,
+                    holder,
+                    raw.call.as_str(),
+                    raw.in_async,
+                )) {
+                    self.program.blocking_calls.push(BlockingCall {
+                        file: file_id,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        call: raw.call.clone(),
+                        in_async: raw.in_async,
+                    });
+                }
+            }
+            for raw in &krate.error_text_matches {
+                let Some(producer) = self.item_id(&raw.producer) else {
+                    continue;
+                };
+                let Some((file_id, _)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if self.program.item(producer).is_none_or(Item::is_test) {
+                    continue;
+                }
+                if seen_text_matches.insert((file_id, raw.line, raw.column, producer)) {
+                    self.program.error_text_matches.push(ErrorTextMatch {
+                        file: file_id,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        producer,
+                        method: raw.method.clone(),
+                        code: raw.code.clone(),
+                        error: raw.error.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn merge_json_accesses(&mut self, crates: &[CrateFacts]) {
+        let mut seen: HashSet<JsonSeen<'_>> = HashSet::new();
+        for krate in crates {
+            if !krate.is_production_unit() {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.json_accesses {
+                if self.has_dev_only_feature(package, &raw.cfg_features) {
+                    continue;
+                }
+                let Some((file_id, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen.insert((file_id, raw.line, raw.column, holder, raw.keys.as_slice())) {
+                    self.program.json_accesses.push(JsonAccess {
+                        file: file_id,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        keys: raw.keys.clone(),
+                        code: raw.code.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// `log-and-swallow` and `error-source-erasure` sites of production code, one per place.
+    fn merge_swallows(&mut self, crates: &[CrateFacts]) {
+        let mut seen_swallows: HashSet<(FileId, u32, u32)> = HashSet::new();
+        let mut seen_erasures: HashSet<(FileId, u32, u32)> = HashSet::new();
+        for krate in crates {
+            if !krate.is_production_unit() {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.log_swallows {
+                let Some((file, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen_swallows.insert((file, raw.line, raw.column)) {
+                    self.program.log_swallows.push(LogSwallow {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        shape: raw.shape.clone(),
+                        error: raw.error.clone(),
+                        call: raw.call.clone(),
+                        logger: raw.logger.clone(),
+                        outcome: raw.outcome.clone(),
+                        returns: raw.returns.clone(),
+                    });
+                }
+            }
+            for raw in &krate.source_erasures {
+                let Some((file, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen_erasures.insert((file, raw.line, raw.column)) {
+                    self.program.source_erasures.push(SourceErasure {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        error: raw.error.clone(),
+                        call: raw.call.clone(),
+                        target: raw.target.clone(),
+                        via: raw.via.clone(),
+                        holds: raw.holds.clone(),
+                        shape: raw.shape.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Detached tasks and stub functions of production targets (not tests, benches or examples).
+    fn merge_tasks_and_stubs(&mut self, crates: &[CrateFacts]) {
+        let mut seen_tasks: HashSet<(FileId, u32, u32)> = HashSet::new();
+        let mut seen_held: HashSet<(FileId, u32, u32, &str)> = HashSet::new();
+        let mut seen_stubs: HashSet<ItemId> = HashSet::new();
+        for krate in crates {
+            if !krate.is_production_unit() || krate.target_kind == TargetKind::Example {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.detached_tasks {
+                let Some((file, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen_tasks.insert((file, raw.line, raw.column)) {
+                    self.program.detached_tasks.push(DetachedTask {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        spawner: raw.spawner.clone(),
+                        output: raw.output.clone(),
+                        dropped: raw.dropped.clone(),
+                        runs: raw.runs.clone(),
+                        option_failure: raw.option_failure,
+                    });
+                }
+            }
+            for raw in &krate.held_across_await {
+                let Some((file, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if seen_held.insert((file, raw.line, raw.column, raw.guard_type.as_str())) {
+                    self.program.held_across_await.push(HeldAcrossAwait {
+                        file,
+                        line: raw.line,
+                        column: raw.column,
+                        end: raw.end,
+                        holder,
+                        guard_type: raw.guard_type.clone(),
+                        await_sites: raw.await_sites.clone(),
+                    });
+                }
+            }
+            for raw in &krate.stub_fns {
+                let (Some(&file), Some(item)) =
+                    (self.file_ids.get(&raw.file), self.item_id(&raw.item))
+                else {
+                    continue;
+                };
+                let module = self.ensure_module(package, &raw.module);
+                if self.program.tree.is_test(module)
+                    || self.program.item(item).is_none_or(Item::is_test)
+                    || !seen_stubs.insert(item)
+                {
+                    continue;
+                }
+                self.program.stub_fns.push(StubFn {
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                    item,
+                    returns: raw.returns.clone(),
+                    unused: raw.unused.clone(),
+                    marker: raw.marker.clone(),
+                    trait_impl: raw.trait_impl,
+                });
+            }
+        }
+    }
+
+    /// Acquisitions of locks in production code, one per place and lock.
+    fn merge_locks(&mut self, crates: &[CrateFacts]) {
+        let mut seen: HashSet<LockSeen<'_>> = HashSet::new();
+        for krate in crates {
+            if !krate.is_production_unit() {
+                continue;
+            }
+            let package = self.package(&krate.package);
+            for raw in &krate.lock_sections {
+                let Some((file, holder)) =
+                    self.production_site(package, &raw.file, &raw.module, raw.holder.as_ref())
+                else {
+                    continue;
+                };
+                if !seen.insert((file, raw.line, raw.column, raw.end, holder, &raw.lock)) {
+                    continue;
+                }
+                let (mut blocker, keys) = match &raw.verdict {
+                    WireSection::Clean { callees } => (None, callees),
+                    WireSection::Unknown {
+                        reason,
+                        at,
+                        callees,
+                    } => (Some((reason.clone(), at.clone())), callees),
+                };
+                let callees: Vec<ItemId> =
+                    keys.iter().filter_map(|key| self.item_id(key)).collect();
+                if callees.len() != keys.len() && blocker.is_none() {
+                    blocker = Some((
+                        "a callee is not part of the analysed workspace".to_owned(),
+                        format!("{}:{}", raw.file, raw.line),
+                    ));
+                }
+                self.program.lock_sections.push(LockSection {
+                    file,
+                    line: raw.line,
+                    column: raw.column,
+                    holder,
+                    lock: raw.lock.clone(),
+                    unwrapped_at: raw.unwrapped_at,
+                    scope: raw.scope,
+                    blocker,
+                    callees,
+                });
+            }
+        }
+    }
+}

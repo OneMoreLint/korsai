@@ -2,11 +2,12 @@
 //! (`crate::walk`) and fills its own `CrateFacts` fields.
 
 mod awaits;
-pub(crate) mod bodies;
+mod bodies;
 mod config_fields;
+mod log_swallow;
 mod passthrough;
+mod source_erasure;
 mod stubs;
-mod swallow;
 mod tasks;
 
 use rustc_middle::ty::TyCtxt;
@@ -27,7 +28,8 @@ pub fn run<'tcx>(
     facts: &mut CrateFacts,
 ) {
     if production {
-        swallow::extract(tcx, keys, models, paths, facts);
+        facts.log_swallows = log_swallow::collect(tcx, keys, models, paths);
+        facts.source_erasures = source_erasure::collect(tcx, keys, models, paths);
         if target_kind != TargetKind::Example {
             facts.detached_tasks = tasks::collect(tcx, keys, models, paths);
             facts.held_across_await = awaits::collect(tcx, keys, models, paths);

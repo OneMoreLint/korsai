@@ -1,4 +1,4 @@
-use super::report::item_display;
+use super::report::{is_production_site, item_display};
 use super::unwired::Liveness;
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{Program, StubFn};
@@ -13,9 +13,7 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         .stub_fns
         .iter()
         .filter(|stub| {
-            program
-                .file(stub.file)
-                .is_some_and(|file| !file.generated && !file.test)
+            is_production_site(program, stub.file, Some(stub.item))
                 && liveness.is_reachable(stub.item)
         })
         .filter_map(|stub| report(program, stub))

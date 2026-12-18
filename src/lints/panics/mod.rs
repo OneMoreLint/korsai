@@ -4,14 +4,51 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 mod locks;
 
 use super::report::{
-    Site, is_production_fn, item_display, legit, production_callees, summarize_sites,
-    when_it_panics,
+    Site, counted, is_production_fn, item_display, legit, production_callees, summarize_sites,
 };
 use super::{Diagnostic, Lint};
-use crate::facts::{FileId, ItemId, PanicKind, PanicSite, Program};
+use crate::facts::{FileId, ItemFlags, ItemId, PanicKind, PanicSite, Program};
 use crate::models::normalize_crate_name;
-use crate::settings::PanicReachableOptions;
+use crate::settings::{AllowPanic, PanicReachableOptions};
 use locks::{Locks, Row};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallPanic {
+    RefCellBorrowMut,
+    RefCellBorrow,
+    DurationFromSecsFloat,
+    Other,
+}
+
+fn classify_call_panic(call: &str) -> CallPanic {
+    if call.starts_with("RefCell::borrow_mut") {
+        CallPanic::RefCellBorrowMut
+    } else if call.starts_with("RefCell::borrow") {
+        CallPanic::RefCellBorrow
+    } else if call.starts_with("Duration::from_secs_f") {
+        CallPanic::DurationFromSecsFloat
+    } else {
+        CallPanic::Other
+    }
+}
+
+fn when_it_panics(site: &PanicSite) -> &'static str {
+    match site.kind {
+        PanicKind::Unwrap => "panics on `None` or `Err`",
+        PanicKind::Poisoned => "panics when an earlier holder of the lock panicked",
+        PanicKind::Indexing => "panics when the index is out of bounds or the key is missing",
+        PanicKind::Macro => "panics whenever this code runs",
+        PanicKind::Assert => "panics when the condition does not hold",
+        PanicKind::Call => match classify_call_panic(&site.call) {
+            CallPanic::RefCellBorrowMut => "panics if the `RefCell` is already borrowed",
+            CallPanic::RefCellBorrow => "panics if the `RefCell` is already mutably borrowed",
+            CallPanic::DurationFromSecsFloat => {
+                "panics if the seconds are negative, NaN, infinite, or overflow `Duration`"
+            }
+            CallPanic::Other => "panics on some arguments",
+        },
+    }
+}
 
 /// What a finding is about: the panics of one function, or those that one workspace
 /// `macro_rules!` writes into every function that calls it.
@@ -21,11 +58,7 @@ enum Subject<'p> {
     Macro(&'p str),
 }
 
-pub fn check(
-    program: &Program,
-    generated: &dyn Fn(&str) -> bool,
-    options: &PanicReachableOptions,
-) -> Vec<Diagnostic> {
+pub fn check(program: &Program, options: &PanicReachableOptions) -> Vec<Diagnostic> {
     let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
     for site in &program.panic_sites {
         if is_ignored(site, options) {
@@ -50,39 +83,38 @@ pub fn check(
     if sites.is_empty() {
         return Vec::new();
     }
-    let reached = reach_from_public_api(program);
-    let locks = Locks::build(program);
+    let callees = production_callees(program);
+    let reached = reach_from_public_api(program, &callees);
+    let locks = Locks::build(program, &callees);
     sites
         .into_iter()
-        .filter_map(|((subject, file), found)| {
-            let paths: Vec<Vec<ItemId>> = found
-                .iter()
-                .filter_map(|site| path_to(&reached, site.holder?))
-                .collect();
-            let by_hand = |path: &Vec<ItemId>| {
-                matches!(subject, Subject::Function(_))
-                    || path
-                        .last()
-                        .is_some_and(|&holder| !in_generated_file(program, holder, generated))
-            };
-            let shortest = |hand_only: bool| {
-                paths
-                    .iter()
-                    .filter(|path| !hand_only || by_hand(path))
-                    .min_by_key(|path| (path.len(), path.last().copied()))
-            };
-            let path = shortest(true).or_else(|| shortest(false))?.clone();
-            let mut found = found;
-            let written_in = match subject {
-                Subject::Function(_) => None,
+        .filter_map(|((subject, file), mut found)| {
+            let (path, written_in) = match subject {
+                Subject::Function(holder) => (path_to(&reached, holder)?, None),
                 Subject::Macro(name) => {
-                    let mut callers: Vec<ItemId> =
+                    let mut holders: Vec<ItemId> =
                         found.iter().filter_map(|site| site.holder).collect();
-                    callers.sort_unstable();
-                    callers.dedup();
+                    holders.sort_unstable();
+                    holders.dedup();
+                    let holder_count = holders.len();
+                    let paths: Vec<Vec<ItemId>> = holders
+                        .into_iter()
+                        .filter_map(|holder| path_to(&reached, holder))
+                        .collect();
+                    let by_hand = |path: &Vec<ItemId>| {
+                        path.last()
+                            .is_some_and(|&holder| !in_generated_file(program, holder))
+                    };
+                    let shortest = |hand_only: bool| {
+                        paths
+                            .iter()
+                            .filter(|path| !hand_only || by_hand(path))
+                            .min_by_key(|path| (path.len(), path.last().copied()))
+                    };
+                    let path = shortest(true).or_else(|| shortest(false))?.clone();
                     found.sort_by_key(|site| (site.line, site.column));
                     found.dedup_by_key(|site| (site.line, site.column));
-                    Some((name, callers.len()))
+                    (path, Some((name, holder_count)))
                 }
             };
             report(program, &locks, file, &path, &found, written_in)
@@ -90,29 +122,33 @@ pub fn check(
         .collect()
 }
 
-fn in_generated_file(program: &Program, id: ItemId, generated: &dyn Fn(&str) -> bool) -> bool {
+fn in_generated_file(program: &Program, id: ItemId) -> bool {
     program
         .item(id)
         .and_then(|item| item.file)
         .and_then(|file| program.file(file))
-        .is_some_and(|file| file.generated || generated(&file.path))
+        .is_some_and(|file| file.generated)
 }
 
 /// For every function reached from a function a library exports, the function it was reached
 /// from (`None` for an exported one): one breadth-first search from all of them at once, so
 /// each path is a shortest one.
-fn reach_from_public_api(program: &Program) -> HashMap<ItemId, Option<ItemId>> {
-    let callees = production_callees(program);
-
+fn reach_from_public_api(
+    program: &Program,
+    callees: &HashMap<ItemId, Vec<ItemId>>,
+) -> HashMap<ItemId, Option<ItemId>> {
     let mut reached: HashMap<ItemId, Option<ItemId>> = HashMap::new();
     let mut queue: VecDeque<ItemId> = VecDeque::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    for (id, item) in program.iter_items() {
         let skip_package = program.tree.package_of(item.owner).is_some_and(|package| {
             program.dev_only_packages.contains(&package)
                 || program.build_only_packages.contains(&package)
         });
-        if item.in_lib && item.exported && !skip_package && is_production_fn(program, id) {
+        if item.in_lib
+            && item.flags.contains(ItemFlags::EXPORTED)
+            && !skip_package
+            && is_production_fn(program, id)
+        {
             reached.insert(id, None);
             queue.push_back(id);
         }
@@ -168,19 +204,15 @@ fn report(
     let call_path = format!("call path: {}", names.join(" -> "));
     let (key, subject, message) = if let Some((name, callers)) = written_in {
         summary.notes = std::iter::once(call_path).chain(summary.notes).collect();
-        let functions = if callers == 1 {
-            "function"
-        } else {
-            "functions"
-        };
         let reach = if names.len() > 1 {
             format!("the public `{root}` reaches the one in `{holder}`")
         } else {
             format!("one of them is the public `{root}`")
         };
         let message = format!(
-            "`{name}` writes code that can panic ({}) into {callers} {functions}, and {reach}",
-            summary.labels
+            "`{name}` writes code that can panic ({}) into {}, and {reach}",
+            summary.labels,
+            counted(callers, "function")
         );
         (name.to_owned(), name.to_owned(), message)
     } else if names.len() > 1 {
@@ -235,14 +267,12 @@ struct LockAnalysis {
 fn lock_analysis(program: &Program, locks: &Locks, found: &[&PanicSite]) -> LockAnalysis {
     let mut advice: BTreeMap<String, String> = BTreeMap::new();
     let mut undecided = false;
-    let mut evidence: Vec<String> = Vec::new();
+    let mut evidence: BTreeSet<String> = BTreeSet::new();
     for site in found.iter().filter(|site| site.kind == PanicKind::Poisoned) {
-        let (label, row, line) = if let Some(selected) = locks.selected(site) {
-            (
-                selected.label.clone(),
-                selected.row.clone(),
-                selected.evidence(),
-            )
+        if let Some(selected) = locks.selected(site) {
+            undecided |= selected.row.is_undecided();
+            advice.insert(selected.label.clone(), selected.row.fix());
+            evidence.insert(selected.evidence());
         } else {
             let at = program
                 .file(site.file)
@@ -254,16 +284,12 @@ fn lock_analysis(program: &Program, locks: &Locks, found: &[&PanicSite]) -> Lock
                 ),
                 at: at.clone(),
             };
-            (
-                format!("`{}` at `{at}`", site.call),
-                row,
-                format!("`{}` at `{at}`: no critical section analysed", site.call),
-            )
-        };
-        undecided |= row.is_undecided();
-        advice.insert(label, row.fix());
-        if !evidence.contains(&line) {
-            evidence.push(line);
+            undecided = true;
+            advice.insert(format!("`{}` at `{at}`", site.call), row.fix());
+            evidence.insert(format!(
+                "`{}` at `{at}`: no critical section analysed",
+                site.call
+            ));
         }
     }
     let distinct: BTreeSet<&String> = advice.values().collect();
@@ -282,34 +308,32 @@ fn lock_analysis(program: &Program, locks: &Locks, found: &[&PanicSite]) -> Lock
         text.push_str("; ");
         text.push_str(LOCK_FIX);
     }
+    let evidence_lines: Vec<&str> = evidence.iter().map(String::as_str).collect();
     LockAnalysis {
         fix,
-        evidence: (!evidence.is_empty()).then(|| format!("lock analysis: {}", evidence.join("; "))),
+        evidence: (!evidence_lines.is_empty())
+            .then(|| format!("lock analysis: {}", evidence_lines.join("; "))),
     }
 }
 
-fn is_refcell_call(site: &PanicSite) -> bool {
-    site.kind == PanicKind::Call && site.call.starts_with("RefCell::borrow")
-}
-
-fn is_duration_call(site: &PanicSite) -> bool {
-    site.kind == PanicKind::Call && site.call.starts_with("Duration::from_secs_f")
-}
-
 fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) -> String {
-    let has_refcell = found.iter().any(|site| is_refcell_call(site));
-    let has_duration = found.iter().any(|site| is_duration_call(site));
-    let has_index = found.iter().any(|site| {
-        site.kind == PanicKind::Indexing
-            || (site.kind == PanicKind::Call && !is_refcell_call(site) && !is_duration_call(site))
-    });
-    let has_type = found.iter().any(|site| {
-        matches!(
-            site.kind,
-            PanicKind::Unwrap | PanicKind::Assert | PanicKind::Macro
-        )
-    });
-    let has_poisoned = found.iter().any(|site| site.kind == PanicKind::Poisoned);
+    let mut has_refcell = false;
+    let mut has_duration = false;
+    let mut has_index = false;
+    let mut has_type = false;
+    let mut has_poisoned = false;
+    for site in found {
+        match site.kind {
+            PanicKind::Indexing => has_index = true,
+            PanicKind::Call => match classify_call_panic(&site.call) {
+                CallPanic::RefCellBorrowMut | CallPanic::RefCellBorrow => has_refcell = true,
+                CallPanic::DurationFromSecsFloat => has_duration = true,
+                CallPanic::Other => has_index = true,
+            },
+            PanicKind::Unwrap | PanicKind::Assert | PanicKind::Macro => has_type = true,
+            PanicKind::Poisoned => has_poisoned = true,
+        }
+    }
     let shapes: Vec<&str> = [
         (has_index, INDEX_FIX),
         (has_type, TYPE_FIX),
@@ -324,7 +348,9 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) 
         return if has_poisoned {
             lock_fix.to_owned()
         } else {
-            format!("in `{subject}`, {LOCK_FIX}")
+            format!(
+                "in `{subject}`, return the failure as an `Option` or a `Result` and pass it up to `{root}` instead of panicking"
+            )
         };
     }
     let general = if has_index || has_type {
@@ -353,7 +379,11 @@ fn legit_if(root: &str, found: &[&PanicSite]) -> String {
 }
 
 fn is_ignored(site: &PanicSite, options: &PanicReachableOptions) -> bool {
-    if options.allow.iter().any(|&allowed| allowed.matches(site)) {
+    if options
+        .allow
+        .iter()
+        .any(|&allowed| allow_matches(allowed, site))
+    {
         return true;
     }
     site.error_type.as_deref().is_some_and(|actual| {
@@ -362,6 +392,28 @@ fn is_ignored(site: &PanicSite, options: &PanicReachableOptions) -> bool {
             .iter()
             .any(|pattern| matches_error_type(pattern, actual))
     })
+}
+
+fn allow_matches(allowed: AllowPanic, site: &PanicSite) -> bool {
+    match allowed {
+        AllowPanic::Expect => site.expect_with_reason,
+        AllowPanic::Poisoned => site.kind == PanicKind::Poisoned,
+        AllowPanic::Assert => site.kind == PanicKind::Assert,
+        AllowPanic::Unreachable => {
+            site.kind == PanicKind::Macro && matches_macro_call(&site.call, "unreachable!")
+        }
+        AllowPanic::Panic => {
+            site.kind == PanicKind::Macro && matches_macro_call(&site.call, "panic!")
+        }
+        AllowPanic::Indexing => site.kind == PanicKind::Indexing,
+    }
+}
+
+fn matches_macro_call(call: &str, expected: &str) -> bool {
+    call == expected
+        || call
+            .strip_prefix(expected)
+            .is_some_and(|rest| rest.starts_with(" in "))
 }
 
 fn matches_error_type(pattern: &str, actual: &str) -> bool {
@@ -446,7 +498,7 @@ mod tests {
         use crate::facts::{FileId, PanicKind, PanicSite};
 
         let site = |call: &str| PanicSite {
-            file: FileId::new(0),
+            file: FileId::for_test(0),
             line: 1,
             column: 1,
             end: (1, 10),

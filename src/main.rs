@@ -1,12 +1,33 @@
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1).peekable();
-    if args.peek().is_some_and(|arg| arg == "korsai") {
-        args.next();
+fn write_stdout(text: &str, success: ExitCode) -> ExitCode {
+    if let Err(error) = std::io::stdout().write_all(text.as_bytes())
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        eprintln!("korsai: failed to write output: {error}");
+        return ExitCode::from(2);
     }
-    if args.peek().is_some_and(|arg| arg == "check") {
+    success
+}
+
+fn exit_for(report: &korsai::Report) -> ExitCode {
+    if report.diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().peekable();
+    let cargo_subcommand = args.next().is_some_and(|argv0| {
+        Path::new(&argv0)
+            .file_stem()
+            .is_some_and(|stem| stem == "cargo-korsai")
+    });
+    if cargo_subcommand && args.peek().is_some_and(|arg| arg == "korsai") {
         args.next();
     }
     let (request, configuration) = match korsai::parse(args) {
@@ -17,14 +38,11 @@ fn main() -> ExitCode {
         }
     };
     match request {
-        korsai::Request::Help => {
-            println!("{}", korsai::USAGE);
-            ExitCode::SUCCESS
-        }
-        korsai::Request::Version => {
-            println!("korsai {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
+        korsai::Request::Help => write_stdout(&format!("{}\n", korsai::USAGE), ExitCode::SUCCESS),
+        korsai::Request::Version => write_stdout(
+            &format!("korsai {}\n", env!("CARGO_PKG_VERSION")),
+            ExitCode::SUCCESS,
+        ),
         korsai::Request::Setup => match korsai::setup(&configuration) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -33,14 +51,7 @@ fn main() -> ExitCode {
             }
         },
         korsai::Request::Fix(fixing) => match korsai::fix(&configuration, fixing) {
-            Ok(fixed) => {
-                print!("{}", korsai::render_fixed(&fixed));
-                if fixed.left.diagnostics.is_empty() {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::from(1)
-                }
-            }
+            Ok(fixed) => write_stdout(&korsai::render_fixed(&fixed), exit_for(&fixed.left)),
             Err(error) => {
                 eprintln!("korsai: {error}");
                 ExitCode::from(2)
@@ -49,28 +60,18 @@ fn main() -> ExitCode {
         korsai::Request::Run => match korsai::check(&configuration) {
             Ok(report) => {
                 if let Some(path) = &configuration.write_baseline {
-                    let noun = if report.baselined == 1 {
-                        "finding"
-                    } else {
-                        "findings"
-                    };
                     eprintln!(
-                        "korsai: recorded {} {noun} in {}",
-                        report.baselined,
+                        "korsai: recorded {} in {}",
+                        korsai::counted(report.baselined, "finding"),
                         path.display()
                     );
                 }
-                let rendered = korsai::render(&configuration, &report);
-                if let Err(error) = std::io::stdout().write_all(rendered.as_bytes())
-                    && error.kind() != std::io::ErrorKind::BrokenPipe
-                {
-                    eprintln!("korsai: failed to write output: {error}");
-                    return ExitCode::from(2);
-                }
-                if report.diagnostics.is_empty() {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::from(1)
+                match korsai::render(&configuration, &report) {
+                    Ok(rendered) => write_stdout(&rendered, exit_for(&report)),
+                    Err(error) => {
+                        eprintln!("korsai: {error}");
+                        ExitCode::from(2)
+                    }
                 }
             }
             Err(error) => {

@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::ops::Bound;
 
 use rustc_hir::def::{DefKind, Res};
-use rustc_hir::def_id::DefId;
+use rustc_hir::def_id::{CrateNum, DefId};
 use rustc_hir::{Expr, ExprKind};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
-use rustc_span::Symbol;
+use rustc_span::{Symbol, sym};
 
 /// Where a library function or type lives, for matching it against paths written the way
 /// users import them (`std::fs::read`, `tokio::runtime::Runtime::block_on`,
@@ -213,6 +213,16 @@ pub fn lookup<'t, T>(
     None
 }
 
+/// Whether `def_id` matches any path in `table`.
+pub(crate) fn matches(tcx: TyCtxt<'_>, def_id: DefId, table: &[&str]) -> bool {
+    lookup(tcx, def_id, table, |path| path).is_some()
+}
+
+/// Whether `krate` is one of the standard library crates (`core`, `std`, or `alloc`).
+pub(crate) fn is_std_crate(tcx: TyCtxt<'_>, krate: CrateNum) -> bool {
+    matches!(tcx.crate_name(krate), sym::core | sym::std | sym::alloc)
+}
+
 /// Matches a `DefId` (function, method, ADT, or trait) against a model pattern set,
 /// supporting exact paths and `::*` module/type wildcards.
 pub fn lookup_set<'a>(
@@ -366,7 +376,7 @@ fn matches_parameterized_self<'tcx>(
     let Some(inner_pat) = rest.strip_suffix('>') else {
         return false;
     };
-    if lookup(tcx, self_adt, &[outer_pat.trim()], |p| *p).is_none() {
+    if !matches(tcx, self_adt, &[outer_pat.trim()]) {
         return false;
     }
     let Some(first_ty) = self_args.types().next() else {
@@ -375,7 +385,7 @@ fn matches_parameterized_self<'tcx>(
     let ty::Adt(inner_adt, _) = first_ty.peel_refs().kind() else {
         return false;
     };
-    lookup(tcx, inner_adt.did(), &[inner_pat.trim()], |p| *p).is_some()
+    matches(tcx, inner_adt.did(), &[inner_pat.trim()])
 }
 
 fn quick_may_match(pattern: &str, krate: &str, name: &str) -> bool {

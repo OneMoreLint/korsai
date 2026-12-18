@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use super::report::{clickable, handwritten, item_display, item_location, legit};
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{Gate, ItemId, ItemKind, Program, Visibility};
+use crate::facts::{Gate, ItemFlags, ItemId, ItemKind, Program, Visibility};
 
 /// Library items that exist only for tests: gated by a feature that only dev-dependencies
 /// switch on, or `#[cfg(test)]` items that tests of other modules reach into. A `#[cfg(test)]`
@@ -12,9 +12,10 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
     let finding = |id: ItemId| -> Option<Finding<'_>> {
         let item = program.item(id)?;
         if item.visibility == Visibility::Private
-            || item.trait_impl
+            || item
+                .flags
+                .intersects(ItemFlags::TRAIT_IMPL | ItemFlags::FROM_MACRO)
             || item.kind == ItemKind::Impl
-            || item.from_macro
             || item
                 .file
                 .and_then(|file| program.file(file))
@@ -29,14 +30,13 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         if item.gate == Gate::Production && handwritten(program, item) {
             return program.dev_only_gate(id).map(Finding::Feature);
         }
-        if item.gate == Gate::TestItem && item.exported {
+        if item.gate == Gate::TestItem && item.flags.contains(ItemFlags::EXPORTED) {
             return reached.get(&id).map(Finding::CfgTest);
         }
         None
     };
     let mut diagnostics = Vec::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    for (id, item) in program.iter_items() {
         let Some(found) = finding(id) else {
             continue;
         };
@@ -66,12 +66,9 @@ fn reached_from_other_modules(program: &Program) -> HashMap<ItemId, Location> {
         let Some(file) = program.file(reference.file) else {
             continue;
         };
-        reached.entry(reference.item).or_insert_with(|| Location {
-            file: file.path.clone(),
-            line: reference.line,
-            column: reference.column,
-            end: None,
-        });
+        reached
+            .entry(reference.item)
+            .or_insert_with(|| Location::at(file.path.clone(), reference.line, reference.column));
     }
     reached
 }

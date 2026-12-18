@@ -13,8 +13,8 @@ use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    self as hir, Body, ClosureKind, CoroutineDesugaring, CoroutineKind, Expr, ExprKind, ItemKind,
-    MatchSource, PatKind, StmtKind, UnOp,
+    self as hir, Body, BodyId, ClosureKind, CoroutineDesugaring, CoroutineKind, Expr, ExprKind,
+    ItemKind, MatchSource, PatKind, StmtKind, UnOp,
 };
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
@@ -22,12 +22,14 @@ use rustc_span::{Span, sym};
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{
-    CanonicalKey, ConversionTrait, CrateFacts, RawConversion, RawLayerFn, RawLayerType, WireLayer,
+    CanonicalKey, ConversionTrait, CrateFacts, LayerFnFlags, RawConversion, RawLayerFn,
+    RawLayerType, WireLayer,
 };
 
 use crate::access::{peel_try_or_await, single_name};
-use crate::errors;
+use crate::attrs;
 use crate::files::FilePathCache;
+use crate::hir_util;
 use crate::keys::KeyBuilder;
 use crate::paths;
 
@@ -73,19 +75,27 @@ pub fn extract<'tcx>(
             .and_then(|callee| Some((keys.key_for_def(callee)?, target_layer(tcx, keys, callee)?)))
             .filter(|(_, target)| *target != layer);
         let constructor = adt.is_some_and(|adt| is_constructor(tcx, owner, adt));
+        let mut flags = LayerFnFlags::EMPTY;
+        flags.set(LayerFnFlags::VISIBLE, visible(tcx, owner));
+        flags.set(
+            LayerFnFlags::EXPORTED,
+            tcx.effective_visibilities(()).is_reachable(owner),
+        );
+        flags.set(LayerFnFlags::CONSTRUCTOR, constructor);
+        flags.set(
+            LayerFnFlags::VALIDATES,
+            checks_input(tcx, owner) || (constructor && is_fallible(tcx, owner)),
+        );
+        flags.set(LayerFnFlags::OWN_WORK, does_own_work(tcx, owner, adt));
         facts.layer_fns.push(RawLayerFn {
             item,
             layer,
-            visible: visible(tcx, owner),
-            exported: tcx.effective_visibilities(()).is_reachable(owner),
-            constructor,
+            flags,
             target,
             file,
             line,
             column,
             sig_types: keys.fn_sig_types(owner),
-            validates: checks_input(tcx, owner) || (constructor && is_fallible(tcx, owner)),
-            own_work: does_own_work(tcx, owner, adt),
         });
     }
     facts.layer_types = types.into_values().collect();
@@ -118,9 +128,6 @@ fn conversions(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>) -> Vec<RawConversion>
         let Some(adt) = impl_adt(tcx, impl_did.to_def_id()) else {
             continue;
         };
-        if !keys.is_workspace_def(adt) {
-            continue;
-        }
         let Some(target) = keys.key_for_def(adt) else {
             continue;
         };
@@ -166,6 +173,10 @@ impl<'tcx> Visitor<'tcx> for InputCheck<'tcx> {
         self.tcx
     }
 
+    fn visit_nested_body(&mut self, id: BodyId) {
+        hir_util::visit_nested_body(self, self.tcx, id, |v| &mut v.typeck);
+    }
+
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         if self.found {
             return;
@@ -188,7 +199,7 @@ impl<'tcx> Visitor<'tcx> for InputCheck<'tcx> {
 }
 
 /// Whether the body is more than one expression over a field of `self`, as in
-/// [`RawLayerFn::own_work`]. `adt` is the type of the inherent impl.
+/// [`LayerFnFlags::OWN_WORK`]. `adt` is the type of the inherent impl.
 fn does_own_work(tcx: TyCtxt<'_>, owner: LocalDefId, adt: Option<DefId>) -> bool {
     let body = tcx.hir_body_owned_by(owner);
     let ExprKind::Block(block, _) = body.value.kind else {
@@ -458,7 +469,7 @@ fn is_ffi(tcx: TyCtxt<'_>, owner: LocalDefId, span: Span) -> bool {
         .fn_sig()
         .is_some_and(|sig| sig.header.abi != rustc_abi::ExternAbi::Rust);
     extern_abi
-        || errors::is_entry_or_ffi(tcx, owner, tcx.item_name(owner.to_def_id()).as_str(), span)
+        || attrs::is_entry_or_ffi(tcx, owner, tcx.item_name(owner.to_def_id()).as_str(), span)
 }
 
 fn forwards_to<'tcx>(
@@ -631,7 +642,7 @@ impl<'tcx> Reader<'_, 'tcx> {
         self.typeck
             .type_dependent_def_id(call.hir_id)
             .is_some_and(|did| {
-                paths::lookup(self.tcx, did, &STD_LOCKS, |path| path).is_some()
+                paths::matches(self.tcx, did, &STD_LOCKS)
                     || paths::lookup_set(self.tcx, did, &self.models.passthrough.locks).is_some()
             })
     }

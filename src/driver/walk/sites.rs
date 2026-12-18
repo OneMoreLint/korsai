@@ -3,11 +3,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rustc_middle::ty::TyCtxt;
-use rustc_span::{ExpnKind, MacroKind, Span};
+use rustc_span::Span;
 
-use korsai::wire::RawFile;
+use korsai::wire::{RawFile, WireSpan};
 
 use crate::files::{FilePathCache, file_stats, one_based};
+use crate::hir_util::is_include_expansion;
 
 /// A place in the workspace: a path relative to the workspace root, a 1-based line and a
 /// 1-based character column.
@@ -46,21 +47,25 @@ impl<'tcx> Sites<'tcx> {
         }
     }
 
+    fn effective_span(&self, span: Span) -> Span {
+        let keeps_own_place = !span.from_expansion()
+            || (is_include_expansion(span) && {
+                let file = self.tcx.sess.source_map().lookup_source_file(span.lo());
+                self.paths.is_in_ws_root(&file)
+            });
+        if keeps_own_place {
+            span
+        } else {
+            span.source_callsite()
+        }
+    }
+
     /// Where code at `span` is written: an `include!`d workspace file keeps its own place,
     /// other macro expansions point at their call site. `None` outside the workspace. A file
     /// seen for the first time is recorded under `module`, as test code or not.
     pub fn position(&mut self, span: Span, module: &[String], test: bool) -> Option<Site> {
         let source_map = self.tcx.sess.source_map();
-        let keeps_own_place = !span.from_expansion()
-            || (is_include(span) && {
-                let file = source_map.lookup_source_file(span.lo());
-                self.paths.is_in_ws_root(&file)
-            });
-        let effective = if keeps_own_place {
-            span
-        } else {
-            span.source_callsite()
-        };
+        let effective = self.effective_span(span);
         let loc = source_map.lookup_char_pos(effective.lo());
         let end = source_map.lookup_char_pos(effective.hi());
         let rel = self.paths.rel_path(&loc.file)?;
@@ -78,6 +83,23 @@ impl<'tcx> Sites<'tcx> {
         }
         Some(Site {
             file: rel,
+            line: one_based(loc.line),
+            column: one_based(loc.col.0 + 1),
+            end: (one_based(end.line), one_based(end.col.0 + 1)),
+        })
+    }
+
+    /// Lightweight line/column span for a workspace location without recording the file or
+    /// cloning its path. `None` outside the workspace.
+    pub fn wire_span(&self, span: Span) -> Option<WireSpan> {
+        let source_map = self.tcx.sess.source_map();
+        let effective = self.effective_span(span);
+        let loc = source_map.lookup_char_pos(effective.lo());
+        if !self.paths.is_in_ws_root(&loc.file) {
+            return None;
+        }
+        let end = source_map.lookup_char_pos(effective.hi());
+        Some(WireSpan {
             line: one_based(loc.line),
             column: one_based(loc.col.0 + 1),
             end: (one_based(end.line), one_based(end.col.0 + 1)),
@@ -107,7 +129,7 @@ impl<'tcx> Sites<'tcx> {
     /// Code another package wrote: an expansion (other than `include!`) whose own span lies
     /// outside this package, e.g. the body of a dependency's `macro_rules!`.
     pub fn written_by_another_package(&self, span: Span) -> bool {
-        if !span.from_expansion() || is_include(span) {
+        if !span.from_expansion() || is_include_expansion(span) {
             return false;
         }
         let file = self.tcx.sess.source_map().lookup_source_file(span.lo());
@@ -117,11 +139,4 @@ impl<'tcx> Sites<'tcx> {
     pub fn into_included(self) -> Vec<RawFile> {
         self.included
     }
-}
-
-fn is_include(span: Span) -> bool {
-    matches!(
-        span.ctxt().outer_expn_data().kind,
-        ExpnKind::Macro(MacroKind::Bang, name) if name.as_str() == "include"
-    )
 }

@@ -8,6 +8,7 @@ extern crate rustc_hir;
 extern crate rustc_infer;
 extern crate rustc_interface;
 extern crate rustc_lexer;
+extern crate rustc_lint_defs;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
@@ -15,18 +16,17 @@ extern crate rustc_structures;
 extern crate rustc_trait_selection;
 
 mod access;
+mod attrs;
 mod blocking;
-mod body;
-mod clock;
 mod collect;
 mod errors;
 mod extract;
 mod files;
+mod hir_util;
 mod keys;
 mod panics;
 mod passes;
 mod paths;
-mod sections;
 mod types;
 mod walk;
 
@@ -41,8 +41,9 @@ use rustc_middle::ty::TyCtxt;
 use rustc_session::Session;
 use rustc_span::Symbol;
 
+use korsai::BUG_REPORT_URL;
 use korsai::models::schema::ActiveModels;
-use korsai::wire::{BUG_REPORT_URL, TargetInfo, WIRE_VERSION, WorkspacePlan};
+use korsai::wire::{TargetInfo, WIRE_VERSION, WorkspacePlan};
 
 /// Environment variables `korsai` sets for every `cargo check`, recorded in each
 /// workspace unit's dep-info so that Cargo re-runs the driver when one changes.
@@ -293,20 +294,26 @@ fn write_facts(
 ) -> Result<(), String> {
     let path = Path::new(facts_dir).join(facts_file);
     let tmp = Path::new(facts_dir).join(format!(".{facts_file}-{}.tmp", std::process::id()));
-    let file =
-        fs::File::create(&tmp).map_err(|e| format!("failed to create `{}`: {e}", tmp.display()))?;
-    let mut writer = BufWriter::new(file);
-    serde_json::to_writer(&mut writer, facts)
-        .map_err(|e| format!("failed to serialize facts: {e}"))?;
-    writer
-        .flush()
-        .map_err(|e| format!("failed to write `{}`: {e}", tmp.display()))?;
-    fs::rename(&tmp, &path).map_err(|e| {
-        format!(
-            "failed to rename `{}` to `{}`: {e}",
-            tmp.display(),
-            path.display()
-        )
-    })?;
-    Ok(())
+    let write_result = (|| -> Result<(), String> {
+        let file = fs::File::create(&tmp)
+            .map_err(|e| format!("failed to create `{}`: {e}", tmp.display()))?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer(&mut writer, facts)
+            .map_err(|e| format!("failed to serialize facts: {e}"))?;
+        writer
+            .flush()
+            .map_err(|e| format!("failed to write `{}`: {e}", tmp.display()))?;
+        drop(writer);
+        fs::rename(&tmp, &path).map_err(|e| {
+            format!(
+                "failed to rename `{}` to `{}`: {e}",
+                tmp.display(),
+                path.display()
+            )
+        })
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp); // best-effort cleanup of partial temp file
+    }
+    write_result
 }

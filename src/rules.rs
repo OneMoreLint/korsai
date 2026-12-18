@@ -3,7 +3,29 @@
 
 use crate::diagnostic::Error;
 
-pub const DOCS_BASE: &str = "https://github.com/PfauLabs/korsai/blob/main/docs/rules";
+const DOCS_BASE: &str = "https://github.com/PfauLabs/korsai/blob/main/docs/rules";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+impl Severity {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
+impl std::fmt::Display for Severity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Profile {
@@ -26,24 +48,22 @@ impl Profile {
 
     /// Findings of the `slop` rules are errors; the others are warnings.
     #[must_use]
-    pub fn severity(self) -> &'static str {
-        if self == Profile::Slop {
-            "error"
-        } else {
-            "warning"
+    pub fn severity(self) -> Severity {
+        match self {
+            Profile::Slop => Severity::Error,
+            Profile::Architecture => Severity::Warning,
         }
     }
 
     /// Reads a profile name; `all` stands for every profile.
     #[must_use]
-    pub fn parse(name: &str) -> Option<Vec<Profile>> {
-        if name == "all" {
-            return Some(Profile::ALL.to_vec());
+    pub fn parse(name: &str) -> Option<&'static [Profile]> {
+        match name {
+            "all" => Some(&Profile::ALL),
+            "slop" => Some(&[Profile::Slop]),
+            "architecture" => Some(&[Profile::Architecture]),
+            _ => None,
         }
-        Profile::ALL
-            .into_iter()
-            .find(|profile| profile.name() == name)
-            .map(|profile| vec![profile])
     }
 }
 
@@ -86,8 +106,7 @@ macro_rules! rules {
             $($lint),*
         }
 
-        /// Every rule, in `Lint` order.
-        pub const RULES: &[Rule] = &[$(Rule {
+        const RULE_TABLE: [Rule; 0 $(+ { let _ = Lint::$lint; 1 })*] = [$(Rule {
             lint: Lint::$lint,
             name: $name,
             profile: Profile::$profile,
@@ -96,18 +115,14 @@ macro_rules! rules {
             help: $help,
         }),*];
 
+        /// Every rule, in `Lint` order.
+        pub const RULES: &[Rule] = &RULE_TABLE;
+
         impl Lint {
             #[must_use]
             pub fn rule(self) -> &'static Rule {
                 match self {
-                    $(Lint::$lint => &Rule {
-                        lint: Lint::$lint,
-                        name: $name,
-                        profile: Profile::$profile,
-                        category: $category,
-                        summary: $summary,
-                        help: $help,
-                    },)*
+                    $(Lint::$lint => &RULE_TABLE[Lint::$lint as usize],)*
                 }
             }
         }
@@ -240,7 +255,7 @@ impl Lint {
 
 /// Every rule name, for error messages.
 #[must_use]
-pub fn known_rules() -> String {
+fn known_rules() -> String {
     RULES
         .iter()
         .map(|rule| rule.name)
@@ -255,12 +270,12 @@ pub fn known_rules() -> String {
 /// Returns a message naming the known rules when `name` is not one of them.
 pub fn parse_rule(name: &str) -> Result<Lint, Error> {
     if let Some((_, replacement)) = REMOVED_RULES.iter().find(|(removed, _)| *removed == name) {
-        return Err(Error::new(format!(
+        return Err(Error::config(format!(
             "rule `{name}` was removed; `{replacement}` replaces it but judges something else, see {DOCS_BASE}/{replacement}.md"
         )));
     }
     Lint::parse(name).ok_or_else(|| {
-        Error::new(format!(
+        Error::config(format!(
             "unknown rule `{name}` (known rules: {})",
             known_rules()
         ))
@@ -269,16 +284,16 @@ pub fn parse_rule(name: &str) -> Result<Lint, Error> {
 
 /// Removed rule names and the rule that replaced each. Configuration naming one is an error
 /// that points to the replacement; korsai does not map them, because the rules differ.
-pub const REMOVED_RULES: &[(&str, &str)] = &[("shallow-module", "pass-through-layer")];
+const REMOVED_RULES: &[(&str, &str)] = &[("shallow-module", "pass-through-layer")];
 
 /// Reads one profile name, or explains which names exist.
 ///
 /// # Errors
 ///
 /// Returns a message naming the known profiles when `name` is not one of them.
-pub fn parse_profile(name: &str) -> Result<Vec<Profile>, Error> {
+pub fn parse_profile(name: &str) -> Result<&'static [Profile], Error> {
     Profile::parse(name).ok_or_else(|| {
-        Error::new(format!(
+        Error::config(format!(
             "unknown profile `{name}` (known profiles: slop, architecture, all)"
         ))
     })
@@ -290,6 +305,15 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn rules_table_matches_lint_discriminants() {
+        for (index, rule) in RULES.iter().enumerate() {
+            assert_eq!(rule.lint as usize, index);
+            assert_eq!(RULES[rule.lint as usize].lint, rule.lint);
+            assert_eq!(rule.lint.rule().lint, rule.lint);
+        }
+    }
 
     #[test]
     fn every_rule_has_a_docs_page_with_its_profile_example_and_suppression() {

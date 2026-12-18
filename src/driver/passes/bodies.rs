@@ -7,7 +7,7 @@
 //! the operands of commutative operators on primitive types.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::mem::discriminant;
 
 use rustc_ast::LitKind;
@@ -19,16 +19,14 @@ use rustc_hir::{
     PatExprKind, PatField, PatKind, QPath,
 };
 use rustc_middle::hir::nested_filter;
-use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::Span;
 
 use korsai::wire::{RawBodyHash, StableHash};
 
-use crate::keys::KeyBuilder;
-
-/// Crates whose trait impls are boilerplate (`Display::fmt`, `From::from`) and not compared.
-const STD_CRATES: [&str; 3] = ["core", "alloc", "std"];
+use crate::hir_util;
+use crate::keys::{KeyBuilder, def_token, feed};
+use crate::paths;
 
 /// Fingerprints every production function with a body; impls of standard traits and
 /// functions written by a macro are left out.
@@ -37,6 +35,7 @@ pub fn collect<'tcx>(tcx: TyCtxt<'tcx>, keys: &KeyBuilder<'_, 'tcx>) -> Vec<RawB
     let mut def_tokens: HashMap<DefId, String> = HashMap::new();
     for owner in tcx.hir_body_owners() {
         if !matches!(tcx.def_kind(owner), DefKind::Fn | DefKind::AssocFn)
+            || !tcx.has_typeck_results(owner)
             || tcx.def_span(owner).from_expansion()
             || tcx.def_ident_span(owner).is_some_and(Span::from_expansion)
             || in_std_trait_impl(tcx, owner)
@@ -80,55 +79,8 @@ fn in_std_trait_impl(tcx: TyCtxt<'_>, owner: LocalDefId) -> bool {
     tcx.impl_opt_trait_ref(parent.to_def_id())
         .is_some_and(|trait_ref| {
             let did = trait_ref.instantiate_identity().skip_normalization().def_id;
-            STD_CRATES.contains(&tcx.crate_name(did.krate).as_str())
+            paths::is_std_crate(tcx, did.krate)
         })
-}
-
-/// A definition by its crate and full definition path, equal in every unit that names it
-/// (`alloc::vec::{impl#1}::len`, `math::lerp`).
-pub fn def_token(tcx: TyCtxt<'_>, did: DefId) -> String {
-    format!(
-        "{}{}",
-        tcx.crate_name(did.krate),
-        tcx.def_path(did).to_string_no_crate_verbose()
-    )
-}
-
-/// Adds a generic argument to `hash` with lifetimes left out, equal in every unit: definitions
-/// go in as [`def_token`], generic parameters by index, constants, `dyn` types and aliases as
-/// their text.
-pub fn hash_arg<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    hash: StableHash,
-    arg: ty::GenericArg<'tcx>,
-) -> StableHash {
-    arg.walk().fold(hash, |hash, arg| {
-        if let Some(constant) = arg.as_const() {
-            return hash.field(with_no_trimmed_paths!(constant.to_string()).as_bytes());
-        }
-        let Some(part) = arg.as_type() else {
-            return hash;
-        };
-        let kind = part.kind();
-        let hash = feed(hash, &discriminant(&kind));
-        match kind {
-            ty::Adt(adt, _) => hash.field(def_token(tcx, adt.did()).as_bytes()),
-            ty::Foreign(did)
-            | ty::FnDef(did, _)
-            | ty::Closure(did, _)
-            | ty::CoroutineClosure(did, _)
-            | ty::Coroutine(did, _) => hash.field(def_token(tcx, did).as_bytes()),
-            ty::Param(param) => hash.bytes(&param.index.to_le_bytes()),
-            ty::Ref(_, _, mutability) | ty::RawPtr(_, mutability) => {
-                feed(hash, &discriminant(&mutability))
-            }
-            ty::Dynamic(..) | ty::Alias(..) => {
-                hash.field(with_no_trimmed_paths!(part.to_string()).as_bytes())
-            }
-            _ if part.is_primitive() => hash.field(part.to_string().as_bytes()),
-            _ => hash,
-        }
-    })
 }
 
 /// One node of the hash tree while its children are visited.
@@ -161,20 +113,6 @@ impl Frame {
             hash.bytes(&child.to_le_bytes())
         });
         (exact.finish(), near.finish())
-    }
-}
-
-/// Feeds a `Hash` value into a `StableHash`. Only values without interned symbols, spans or
-/// ids go through it, so the bytes are the same in every unit.
-struct Feed(StableHash);
-
-impl Hasher for Feed {
-    fn write(&mut self, bytes: &[u8]) {
-        self.0 = self.0.bytes(bytes);
-    }
-
-    fn finish(&self) -> u64 {
-        self.0.finish()
     }
 }
 
@@ -323,12 +261,6 @@ impl<'a, 'tcx> Fingerprint<'a, 'tcx> {
     }
 }
 
-fn feed(hash: StableHash, value: &impl Hash) -> StableHash {
-    let mut feed = Feed(hash);
-    value.hash(&mut feed);
-    feed.0
-}
-
 impl<'tcx> Visitor<'tcx> for Fingerprint<'_, 'tcx> {
     type NestedFilter = nested_filter::OnlyBodies;
 
@@ -338,10 +270,7 @@ impl<'tcx> Visitor<'tcx> for Fingerprint<'_, 'tcx> {
 
     /// Constants in types and `const` blocks have type-check results of their own.
     fn visit_nested_body(&mut self, id: BodyId) {
-        let outer = self.typeck;
-        self.typeck = self.tcx.typeck_body(id);
-        self.visit_body(self.tcx.hir_body(id));
-        self.typeck = outer;
+        hir_util::visit_nested_body(self, self.tcx, id, |v| &mut v.typeck);
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {

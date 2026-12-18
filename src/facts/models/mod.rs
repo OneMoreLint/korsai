@@ -64,10 +64,10 @@ pub fn resolve(
             workspace_root.join(rel)
         };
         let text = fs::read_to_string(&path).map_err(|error| {
-            Error::new(format!(
-                "cannot read model file `{}`: {error}",
-                path.display()
-            ))
+            Error::io(
+                format!("cannot read model file `{}`", path.display()),
+                error,
+            )
         })?;
         let source = path.display().to_string();
         let file = parse_model_file(&source, &text)?;
@@ -96,15 +96,14 @@ fn parse_resolved_versions(
 
 /// Parses and validates one model TOML file.
 fn parse_model_file(source: &str, text: &str) -> Result<ModelFile, Error> {
-    let file: ModelFile =
-        toml::from_str(text).map_err(|error| Error::new(format!("{source}: {error}")))?;
+    let file: ModelFile = toml::from_str(text).map_err(|error| Error::toml(source, error))?;
     if file.krate.is_some() && !file.crates.is_empty() {
-        return Err(Error::new(format!(
+        return Err(Error::config(format!(
             "{source}: use either `[crate]` or `[[crates]]`, not both"
         )));
     }
     if !file.crates.is_empty() && file.has_top_level_rules() {
-        return Err(Error::new(format!(
+        return Err(Error::config(format!(
             "{source}: top-level rule sections cannot be combined with `[[crates]]`; put them under `[crates.<rule>]`"
         )));
     }

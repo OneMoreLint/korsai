@@ -80,26 +80,115 @@ pub enum Change {
     DeleteUse,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error(String);
+#[derive(Debug)]
+pub enum Error {
+    Cli(String),
+    Config(String),
+    Io {
+        context: String,
+        source: std::io::Error,
+    },
+    Toml {
+        source_name: String,
+        source: toml::de::Error,
+    },
+    Json {
+        context: String,
+        source: serde_json::Error,
+    },
+    Cargo(String),
+    Toolchain(String),
+    Fix(String),
+    Baseline(String),
+}
 
 impl Error {
     #[must_use]
-    pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
+    pub fn cli(message: impl Into<String>) -> Self {
+        Self::Cli(message.into())
     }
-}
 
-impl From<String> for Error {
-    fn from(message: String) -> Self {
-        Self(message)
+    #[must_use]
+    pub fn config(message: impl Into<String>) -> Self {
+        Self::Config(message.into())
+    }
+
+    #[must_use]
+    pub fn io(context: impl Into<String>, source: std::io::Error) -> Self {
+        Self::Io {
+            context: context.into(),
+            source,
+        }
+    }
+
+    #[must_use]
+    pub fn toml(source_name: impl Into<String>, source: toml::de::Error) -> Self {
+        Self::Toml {
+            source_name: source_name.into(),
+            source,
+        }
+    }
+
+    #[must_use]
+    pub fn json(context: impl Into<String>, source: serde_json::Error) -> Self {
+        Self::Json {
+            context: context.into(),
+            source,
+        }
+    }
+
+    #[must_use]
+    pub fn cargo(message: impl Into<String>) -> Self {
+        Self::Cargo(message.into())
+    }
+
+    #[must_use]
+    pub fn toolchain(message: impl Into<String>) -> Self {
+        Self::Toolchain(message.into())
+    }
+
+    #[must_use]
+    pub fn fix(message: impl Into<String>) -> Self {
+        Self::Fix(message.into())
+    }
+
+    #[must_use]
+    pub fn baseline(message: impl Into<String>) -> Self {
+        Self::Baseline(message.into())
     }
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            Error::Cli(message)
+            | Error::Config(message)
+            | Error::Cargo(message)
+            | Error::Toolchain(message)
+            | Error::Fix(message)
+            | Error::Baseline(message) => f.write_str(message),
+            Error::Io { context, source } => write!(f, "{context}: {source}"),
+            Error::Toml {
+                source_name,
+                source,
+            } => write!(f, "{source_name}: {source}"),
+            Error::Json { context, source } => write!(f, "{context}: {source}"),
+        }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io { source, .. } => Some(source),
+            Error::Toml { source, .. } => Some(source),
+            Error::Json { source, .. } => Some(source),
+            Error::Cli(_)
+            | Error::Config(_)
+            | Error::Cargo(_)
+            | Error::Toolchain(_)
+            | Error::Fix(_)
+            | Error::Baseline(_) => None,
+        }
+    }
+}

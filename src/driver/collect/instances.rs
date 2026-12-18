@@ -3,12 +3,12 @@
 //! in the code; nothing is monomorphized, so a parameter passed on to another generic is
 //! recorded as that parameter.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use rustc_attr_ir::LangItem;
 use rustc_hir::def::DefKind;
-use rustc_hir::def_id::{CrateNum, DefId};
+use rustc_hir::def_id::{CrateNum, DefId, LocalDefId};
 use rustc_hir::{self as hir, Expr, ExprKind, ItemKind};
 use rustc_middle::ty::adjustment::{Adjust, PointerCoercion};
 use rustc_middle::ty::print::with_no_trimmed_paths;
@@ -23,12 +23,15 @@ use korsai::wire::{
     WireArgKind, WireBoundKind, WireParam, WireTyArg,
 };
 
-use crate::passes::bodies::hash_arg;
-use crate::types;
+use crate::keys::hash_arg;
+use crate::paths;
 use crate::walk::{Call, Collector, Cx, Function};
 
-pub struct Instances {
+type FastKey<'tcx> = (DefId, u32, Ty<'tcx>, Option<LocalDefId>);
+
+pub struct Instances<'tcx> {
     production: bool,
+    fast_seen: HashSet<FastKey<'tcx>>,
     seen: BTreeSet<(WireParam, WireTyArg, Option<CanonicalKey>)>,
     instantiations: Vec<RawInstantiation>,
     params: Vec<RawGenericParam>,
@@ -41,13 +44,15 @@ struct At {
     span: Span,
     module: Rc<[String]>,
     holder: Option<CanonicalKey>,
+    holder_def: Option<LocalDefId>,
     test: bool,
 }
 
-impl Instances {
-    pub fn new(production: bool) -> Instances {
+impl<'tcx> Instances<'tcx> {
+    pub fn new(production: bool) -> Instances<'tcx> {
         Instances {
             production,
+            fast_seen: HashSet::new(),
             seen: BTreeSet::new(),
             instantiations: Vec::new(),
             params: Vec::new(),
@@ -56,16 +61,24 @@ impl Instances {
         }
     }
 
-    /// A type parameter by the item that declares it; a trait's `Self` is the trait's own.
-    fn param(cx: &Cx<'_, '_>, param: &GenericParamDef) -> Option<WireParam> {
-        let owner = if cx.tcx.def_kind(param.def_id) == DefKind::TyParam {
-            cx.tcx.parent(param.def_id)
+    /// The owning definition of a type parameter; a trait's `Self` is the trait's own.
+    fn param_owner(tcx: TyCtxt<'_>, param: &GenericParamDef) -> DefId {
+        if tcx.def_kind(param.def_id) == DefKind::TyParam {
+            tcx.parent(param.def_id)
         } else {
             param.def_id
-        };
+        }
+    }
+
+    /// A type parameter by the item that declares it; a trait's `Self` is the trait's own.
+    fn param(cx: &Cx<'_, '_>, param: &GenericParamDef) -> Option<WireParam> {
+        Self::param_by_owner(cx, Self::param_owner(cx.tcx, param), param.index)
+    }
+
+    fn param_by_owner(cx: &Cx<'_, '_>, owner: DefId, index: u32) -> Option<WireParam> {
         Some(WireParam {
             owner: cx.keys.key_for_def(owner)?,
-            index: param.index,
+            index,
         })
     }
 
@@ -102,20 +115,22 @@ impl Instances {
 
     /// The arguments of every workspace struct, enum, union and function item that `ty`
     /// names, at any depth.
-    fn in_type<'tcx>(
+    fn in_type(
+        &self,
         cx: &Cx<'_, 'tcx>,
         context: DefId,
+        holder_def: Option<LocalDefId>,
         ty: Ty<'tcx>,
-        found: &mut Vec<(WireParam, WireTyArg)>,
+        found: &mut Vec<(WireParam, WireTyArg, Option<FastKey<'tcx>>)>,
     ) {
         for part in ty.walk() {
             let Some(part) = part.as_type() else {
                 continue;
             };
             match part.kind() {
-                ty::Adt(adt, args) => Self::of_item(cx, context, adt.did(), args, found),
+                ty::Adt(adt, args) => self.of_item(cx, context, holder_def, adt.did(), args, found),
                 ty::FnDef(def_id, args) => {
-                    Self::of_item(cx, context, def_id, args.skip_binder(), found);
+                    self.of_item(cx, context, holder_def, def_id, args.skip_binder(), found);
                 }
                 _ => {}
             }
@@ -123,12 +138,14 @@ impl Instances {
     }
 
     /// The arguments `args` give the type parameters of `def_id` and of its parents.
-    fn of_item<'tcx>(
+    fn of_item(
+        &self,
         cx: &Cx<'_, 'tcx>,
         context: DefId,
+        holder_def: Option<LocalDefId>,
         def_id: DefId,
         args: GenericArgs<'tcx>,
-        found: &mut Vec<(WireParam, WireTyArg)>,
+        found: &mut Vec<(WireParam, WireTyArg, Option<FastKey<'tcx>>)>,
     ) {
         if args.is_empty() || !cx.keys.is_workspace_def(def_id) {
             return;
@@ -138,19 +155,35 @@ impl Instances {
             let Some(arg) = arg.as_type() else {
                 continue;
             };
+            if arg.references_error() || arg.has_infer() {
+                continue;
+            }
             let param = generics.param_at(index, cx.tcx);
             if !matches!(param.kind, GenericParamDefKind::Type { .. }) {
                 continue;
             }
-            if let Some(param) = Self::param(cx, param)
-                && let Some(arg) = Self::argument(cx, context, arg)
-            {
-                found.push((param, arg));
+            let owner = Self::param_owner(cx.tcx, param);
+            if matches!(arg.kind(), ty::Param(_)) {
+                if let Some(wire_param) = Self::param_by_owner(cx, owner, param.index)
+                    && let Some(wire_arg) = Self::argument(cx, context, arg)
+                {
+                    found.push((wire_param, wire_arg, None));
+                }
+            } else {
+                let erased = cx.tcx.erase_and_anonymize_regions(arg);
+                let fast_key = (owner, param.index, erased, holder_def);
+                if self.fast_seen.contains(&fast_key) {
+                    continue;
+                }
+                if let Some(wire_param) = Self::param_by_owner(cx, owner, param.index) {
+                    let wire_arg = Self::concrete_argument(cx, erased);
+                    found.push((wire_param, wire_arg, Some(fast_key)));
+                }
             }
         }
     }
 
-    fn argument<'tcx>(cx: &Cx<'_, 'tcx>, context: DefId, ty: Ty<'tcx>) -> Option<WireTyArg> {
+    fn argument(cx: &Cx<'_, 'tcx>, context: DefId, ty: Ty<'tcx>) -> Option<WireTyArg> {
         if ty.references_error() || ty.has_infer() {
             return None;
         }
@@ -166,9 +199,15 @@ impl Instances {
             let wire = named.then(|| Self::param(cx, def)).flatten();
             return Some(wire.map_or(WireTyArg::Opaque, WireTyArg::Param));
         }
-        let ty = cx.tcx.erase_and_anonymize_regions(ty);
+        Some(Self::concrete_argument(
+            cx,
+            cx.tcx.erase_and_anonymize_regions(ty),
+        ))
+    }
+
+    fn concrete_argument(cx: &Cx<'_, 'tcx>, ty: Ty<'tcx>) -> WireTyArg {
         if ty.has_param() || ty.walk().any(|part| part.as_type().is_some_and(unnameable)) {
-            return Some(WireTyArg::Opaque);
+            return WireTyArg::Opaque;
         }
         let kind = match ty.kind() {
             _ if ty.is_unit() => WireArgKind::Unit,
@@ -176,25 +215,36 @@ impl Instances {
             ty::Adt(adt, _) if adt.is_phantom_data() => WireArgKind::PhantomData,
             _ => WireArgKind::Named,
         };
-        let key = match types::peel_refs(ty).kind() {
-            ty::Adt(adt, _) if cx.keys.is_workspace_def(adt.did()) => {
-                cx.keys.key_for_def(adt.did())
-            }
+        let key = match ty.peel_refs().kind() {
+            ty::Adt(adt, _) => cx.keys.key_for_def(adt.did()),
             _ => None,
         };
-        Some(WireTyArg::Type {
+        WireTyArg::Type {
             text: with_no_trimmed_paths!(ty.to_string()),
             hash: hash_arg(cx.tcx, StableHash::new(), ty.into()).finish(),
             key,
             kind,
-        })
+        }
     }
 
-    fn record(&mut self, cx: &mut Cx<'_, '_>, at: &At, found: Vec<(WireParam, WireTyArg)>) {
+    fn record(
+        &mut self,
+        cx: &mut Cx<'_, 'tcx>,
+        at: &At,
+        found: Vec<(WireParam, WireTyArg, Option<FastKey<'tcx>>)>,
+    ) {
         let mut site = None;
-        for (param, arg) in found {
+        for (param, arg, fast_key) in found {
+            if let Some(fk) = fast_key
+                && self.fast_seen.contains(&fk)
+            {
+                continue;
+            }
             let seen = (param, arg, at.holder.clone());
             if self.seen.contains(&seen) {
+                if let Some(fk) = fast_key {
+                    self.fast_seen.insert(fk);
+                }
                 continue;
             }
             if site.is_none() {
@@ -205,6 +255,9 @@ impl Instances {
             };
             let (param, arg, holder) = seen.clone();
             self.seen.insert(seen);
+            if let Some(fk) = fast_key {
+                self.fast_seen.insert(fk);
+            }
             self.instantiations.push(RawInstantiation {
                 param,
                 arg,
@@ -218,29 +271,33 @@ impl Instances {
         }
     }
 
-    fn found_in<'tcx>(
+    fn found_in(
+        &self,
         cx: &Cx<'_, 'tcx>,
         context: DefId,
+        holder_def: Option<LocalDefId>,
         types: impl IntoIterator<Item = Ty<'tcx>>,
-    ) -> Vec<(WireParam, WireTyArg)> {
+    ) -> Vec<(WireParam, WireTyArg, Option<FastKey<'tcx>>)> {
         let mut found = Vec::new();
         for ty in types {
-            Self::in_type(cx, context, ty, &mut found);
+            self.in_type(cx, context, holder_def, ty, &mut found);
         }
         found
     }
 
     /// The types an item declares outside any body: fields, an alias, the type of a constant
     /// or a static, and an impl's header.
-    fn item_types<'tcx>(&mut self, cx: &mut Cx<'_, 'tcx>, item: &'tcx hir::Item<'tcx>) {
-        let def_id = item.owner_id.to_def_id();
+    fn item_types(&mut self, cx: &mut Cx<'_, 'tcx>, item: &'tcx hir::Item<'tcx>) {
+        let local_did = item.owner_id.def_id;
+        let def_id = local_did.to_def_id();
         let tcx = cx.tcx;
         let module: Rc<[String]> = cx.keys.module_path(def_id).into();
-        let test = cx.scope.test;
-        let at = |span: Span, holder: Option<CanonicalKey>| At {
+        let test = cx.scope.is_test();
+        let at = |span: Span, holder: Option<CanonicalKey>, holder_def: Option<LocalDefId>| At {
             span,
             module: Rc::clone(&module),
             holder,
+            holder_def,
             test,
         };
         match item.kind {
@@ -252,9 +309,14 @@ impl Instances {
                         .type_of(field.did)
                         .instantiate_identity()
                         .skip_normalization();
-                    let found = Self::found_in(cx, def_id, [ty]);
+                    let holder_def = field.did.as_local();
+                    let found = self.found_in(cx, def_id, holder_def, [ty]);
                     if !found.is_empty() {
-                        let place = at(tcx.def_span(field.did), cx.keys.key_for_def(field.did));
+                        let place = at(
+                            tcx.def_span(field.did),
+                            cx.keys.key_for_def(field.did),
+                            holder_def,
+                        );
                         self.record(cx, &place, found);
                     }
                 }
@@ -264,9 +326,13 @@ impl Instances {
                     .type_of(def_id)
                     .instantiate_identity()
                     .skip_normalization();
-                let found = Self::found_in(cx, def_id, [ty]);
+                let found = self.found_in(cx, def_id, Some(local_did), [ty]);
                 if !found.is_empty() {
-                    let place = at(tcx.def_span(def_id), cx.keys.key_for_def(def_id));
+                    let place = at(
+                        tcx.def_span(def_id),
+                        cx.keys.key_for_def(def_id),
+                        Some(local_did),
+                    );
                     self.record(cx, &place, found);
                 }
             }
@@ -278,19 +344,30 @@ impl Instances {
                     .instantiate_identity()
                     .skip_normalization();
                 let mut found = Vec::new();
-                Self::in_type(cx, def_id, self_ty, &mut found);
+                self.in_type(cx, def_id, Some(local_did), self_ty, &mut found);
                 if imp.of_trait.is_some() {
                     let trait_ref = tcx
                         .impl_trait_ref(def_id)
                         .instantiate_identity()
                         .skip_normalization();
-                    Self::of_item(cx, def_id, trait_ref.def_id, trait_ref.args, &mut found);
+                    self.of_item(
+                        cx,
+                        def_id,
+                        Some(local_did),
+                        trait_ref.def_id,
+                        trait_ref.args,
+                        &mut found,
+                    );
                     for arg in trait_ref.args.types() {
-                        Self::in_type(cx, def_id, arg, &mut found);
+                        self.in_type(cx, def_id, Some(local_did), arg, &mut found);
                     }
                 }
                 if !found.is_empty() {
-                    let place = at(tcx.def_span(def_id), cx.keys.key_for_def(def_id));
+                    let place = at(
+                        tcx.def_span(def_id),
+                        cx.keys.key_for_def(def_id),
+                        Some(local_did),
+                    );
                     self.record(cx, &place, found);
                 }
             }
@@ -325,15 +402,17 @@ impl Instances {
 
     /// The workspace traits that the where clauses and inline bounds of `def_id` name, by the
     /// parameter they bound. A trait's `Self` bounds are its supertraits, not bound sites.
-    fn bounds(&mut self, cx: &mut Cx<'_, '_>, def_id: DefId, test: bool) {
+    fn bounds(&mut self, cx: &mut Cx<'_, 'tcx>, def_id: DefId, test: bool) {
         if !self.production {
             return;
         }
         let tcx = cx.tcx;
+        let holder_def = def_id.as_local();
         let at = |span: Span, module: &Rc<[String]>, holder: Option<CanonicalKey>| At {
             span,
             module: Rc::clone(module),
             holder,
+            holder_def,
             test,
         };
         let module: Rc<[String]> = cx.keys.module_path(def_id).into();
@@ -363,7 +442,7 @@ impl Instances {
                         self.untracked_bounds(
                             cx,
                             assoc.def_id,
-                            &at(span_of(cx, assoc.def_id), &module, holder.clone()),
+                            &at(tcx.def_span(assoc.def_id), &module, holder.clone()),
                         );
                     }
                     AssocKind::Fn { .. } => self.bounds(cx, assoc.def_id, test),
@@ -387,7 +466,7 @@ impl Instances {
 
     /// Coercions of `expr` to `dyn Trait` of a workspace trait, by the type that becomes the
     /// trait object.
-    fn dyn_coercions<'tcx>(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
+    fn dyn_coercions(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
         if !self.production {
             return;
         }
@@ -406,7 +485,7 @@ impl Instances {
                 let kind = WireBoundKind::Dyn(
                     Self::argument(cx, context, object).unwrap_or(WireTyArg::Opaque),
                 );
-                let at = Instances::body_at(cx, expr.span);
+                let at = Self::body_at(cx, expr.span);
                 self.bound_site(cx, &at, trait_id, kind);
             }
             source = adjustment.target;
@@ -418,7 +497,8 @@ impl Instances {
             span,
             module: Rc::clone(&cx.scope.module),
             holder: cx.scope.holder(),
-            test: cx.scope.test,
+            holder_def: cx.scope.holder_def(),
+            test: cx.scope.is_test(),
         }
     }
 }
@@ -490,12 +570,12 @@ fn function_use(tcx: TyCtxt<'_>, def_id: DefId, index: u32) -> (bool, bool) {
     let forwarded_only = bare_bounds_only
         && in_signature(ForeignArgs::Count)
         && !in_signature(ForeignArgs::Skip)
-        && !tcx
-            .typeck(local)
-            .node_types()
-            .items_in_stable_order()
-            .iter()
-            .any(|&(_, ty)| uses_param(tcx, def_id.krate, *ty, index, ForeignArgs::Skip));
+        && (!tcx.has_typeck_results(local)
+            || !tcx
+                .typeck(local)
+                .node_types()
+                .items()
+                .any(|(_, &ty)| uses_param(tcx, def_id.krate, ty, index, ForeignArgs::Skip)));
     (closure_output, forwarded_only)
 }
 
@@ -540,11 +620,7 @@ fn uses_param<'tcx>(
 }
 
 fn other_crate(tcx: TyCtxt<'_>, own: CrateNum, def_id: DefId) -> bool {
-    def_id.krate != own && !is_std(tcx, def_id.krate)
-}
-
-fn is_std(tcx: TyCtxt<'_>, krate: CrateNum) -> bool {
-    matches!(tcx.crate_name(krate).as_str(), "core" | "alloc" | "std")
+    def_id.krate != own && !paths::is_std_crate(tcx, def_id.krate)
 }
 
 /// A type that code cannot write down, so no parameter can be replaced by it.
@@ -565,10 +641,6 @@ fn workspace_trait(cx: &Cx<'_, '_>, clause: Clause<'_>) -> Option<DefId> {
     cx.keys.is_workspace_def(trait_id).then_some(trait_id)
 }
 
-fn span_of(cx: &Cx<'_, '_>, def_id: DefId) -> Span {
-    cx.tcx.def_span(def_id)
-}
-
 /// The workspace-visible trait of the `dyn` that an unsizing coercion from `source` to
 /// `target` makes, and the type that becomes the trait object.
 fn unsized_into<'tcx>(source: Ty<'tcx>, target: Ty<'tcx>) -> Option<(DefId, Ty<'tcx>)> {
@@ -586,7 +658,7 @@ fn unsized_into<'tcx>(source: Ty<'tcx>, target: Ty<'tcx>) -> Option<(DefId, Ty<'
     }
 }
 
-impl<'tcx> Collector<'tcx> for Instances {
+impl<'tcx> Collector<'tcx> for Instances<'tcx> {
     fn top_item(&mut self, cx: &mut Cx<'_, 'tcx>, item: &'tcx hir::Item<'tcx>, generated: bool) {
         if !generated {
             self.item_types(cx, item);
@@ -605,8 +677,8 @@ impl<'tcx> Collector<'tcx> for Instances {
                 .instantiate_identity()
                 .skip_normalization(),
         );
-        let found = Self::found_in(cx, def_id, sig.inputs_and_output.iter());
-        let at = Instances::body_at(cx, tcx.def_span(def_id));
+        let at = Self::body_at(cx, tcx.def_span(def_id));
+        let found = self.found_in(cx, def_id, at.holder_def, sig.inputs_and_output.iter());
         if !found.is_empty() {
             self.record(cx, &at, found);
         }
@@ -638,13 +710,14 @@ impl<'tcx> Collector<'tcx> for Instances {
             return;
         };
         let context = typeck.hir_owner.def_id.to_def_id();
+        let holder_def = cx.scope.holder_def();
         let mut found = Vec::new();
-        Self::of_item(cx, context, call.def_id, args, &mut found);
+        self.of_item(cx, context, holder_def, call.def_id, args, &mut found);
         for arg in args.types() {
-            Self::in_type(cx, context, arg, &mut found);
+            self.in_type(cx, context, holder_def, arg, &mut found);
         }
         if !found.is_empty() {
-            let at = Instances::body_at(cx, call.span);
+            let at = Self::body_at(cx, call.span);
             self.record(cx, &at, found);
         }
     }
@@ -658,9 +731,9 @@ impl<'tcx> Collector<'tcx> for Instances {
             return;
         };
         let context = typeck.hir_owner.def_id.to_def_id();
-        let found = Self::found_in(cx, context, [ty]);
+        let found = self.found_in(cx, context, cx.scope.holder_def(), [ty]);
         if !found.is_empty() {
-            let at = Instances::body_at(cx, expr.span);
+            let at = Self::body_at(cx, expr.span);
             self.record(cx, &at, found);
         }
     }

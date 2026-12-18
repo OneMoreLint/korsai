@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LocalDefId};
@@ -82,7 +83,7 @@ pub fn collect<'tcx>(
         };
 
         // Pre-classify each saved local in this coroutine once.
-        let mut forbidden: BTreeMap<usize, String> = BTreeMap::new();
+        let mut forbidden: BTreeMap<usize, Rc<str>> = BTreeMap::new();
         for (saved_local, saved_ty) in layout.field_tys.iter_enumerated() {
             if let Some(hit) = finder.find(saved_ty.ty) {
                 forbidden.insert(saved_local.as_usize(), hit);
@@ -123,7 +124,7 @@ pub fn collect<'tcx>(
                     file,
                     line,
                     column,
-                    guard_type: guard_type.clone(),
+                    guard_type: guard_type.as_ref().to_owned(),
                 };
                 let entry = grouped.entry(key).or_insert_with(|| GroupValue {
                     end: span_end(tcx, loc_span),
@@ -170,14 +171,14 @@ fn coroutine_may_hold_guard<'tcx>(
         let in_nodes = typeck
             .node_types()
             .items()
-            .any(|(_, &ty)| finder.find(ty).is_some());
+            .any(|(_, &ty)| finder.contains(ty));
         if in_nodes {
             return true;
         }
         let in_adjustments = typeck
             .adjustments()
             .items()
-            .any(|(_, adjs)| adjs.iter().any(|adj| finder.find(adj.target).is_some()));
+            .any(|(_, adjs)| adjs.iter().any(|adj| finder.contains(adj.target)));
         if in_adjustments {
             return true;
         }
@@ -187,11 +188,7 @@ fn coroutine_may_hold_guard<'tcx>(
                 .instantiate_identity()
                 .skip_normalization()
                 .skip_binder();
-            if sig
-                .inputs_and_output
-                .iter()
-                .any(|ty| finder.find(ty).is_some())
-            {
+            if sig.inputs_and_output.iter().any(|ty| finder.contains(ty)) {
                 return true;
             }
         }
@@ -203,7 +200,7 @@ fn coroutine_may_hold_guard<'tcx>(
     let typeck = tcx.typeck(root);
     typeck
         .closure_min_captures_flattened(local_def_id)
-        .any(|capture| finder.find(capture.place.ty()).is_some())
+        .any(|capture| finder.contains(capture.place.ty()))
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -224,10 +221,10 @@ struct GroupValue {
 struct GuardFinder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     models: &'a ActiveModels,
-    /// Exact top-level results for `find_guard`: a cached `None` is proven guard-free without
-    /// hitting a depth cutoff or cycle, so it is valid at any recursion depth.
-    /// Uses `RefCell` so `UnordItems::any` (`Fn`) can call `find` while memoizing pure lookups.
-    cache: RefCell<HashMap<Ty<'tcx>, Option<String>>>,
+    /// Exact results for `find`: a cached `None` is proven guard-free without hitting a depth
+    /// cutoff or cycle, so it is valid at any recursion depth.
+    /// Uses `RefCell` so `UnordItems::any` (`Fn`) can query while memoizing pure lookups.
+    cache: RefCell<HashMap<Ty<'tcx>, Option<Rc<str>>>>,
 }
 
 impl<'a, 'tcx> GuardFinder<'a, 'tcx> {
@@ -239,14 +236,23 @@ impl<'a, 'tcx> GuardFinder<'a, 'tcx> {
         }
     }
 
-    fn find(&self, ty: Ty<'tcx>) -> Option<String> {
+    fn contains(&self, ty: Ty<'tcx>) -> bool {
+        if let Some(cached) = self.cache.borrow().get(&ty) {
+            return cached.is_some();
+        }
+        self.find(ty).is_some()
+    }
+
+    fn find(&self, ty: Ty<'tcx>) -> Option<Rc<str>> {
         if let Some(cached) = self.cache.borrow().get(&ty) {
             return cached.clone();
         }
         let mut visited = HashSet::new();
         let mut hit_limit = false;
         let result = self.find_inner(ty, 0, &mut visited, &mut hit_limit);
-        self.cache.borrow_mut().insert(ty, result.clone());
+        if !hit_limit || result.is_some() {
+            self.cache.borrow_mut().insert(ty, result.clone());
+        }
         result
     }
 
@@ -257,31 +263,31 @@ impl<'a, 'tcx> GuardFinder<'a, 'tcx> {
         depth: usize,
         visited: &mut HashSet<DefId>,
         hit_limit: &mut bool,
-    ) -> Option<String> {
+    ) -> Option<Rc<str>> {
         if depth > MAX_TYPE_DEPTH {
             *hit_limit = true;
             return None;
         }
         if depth > 0
-            && let Some(None) = self.cache.borrow().get(&ty)
+            && let Some(cached) = self.cache.borrow().get(&ty)
         {
-            return None;
+            return cached.clone();
         }
         let mut sub_limit = false;
-        let result = match ty.kind() {
+        let result: Option<Rc<str>> = match ty.kind() {
             ty::Adt(adt, args) => {
                 let did = adt.did();
                 if let Some(&path) = paths::lookup(self.tcx, did, &STD_GUARDS, |&entry| entry) {
-                    Some(path.to_owned())
+                    Some(Rc::from(path))
                 } else if let Some(matched) =
                     paths::lookup_set(self.tcx, did, &self.models.held_across_await.types)
                 {
-                    Some(paths::display_matched_call(self.tcx, did, matched))
+                    Some(Rc::from(paths::display_matched_call(
+                        self.tcx, did, matched,
+                    )))
                 } else if adt.is_phantom_data() {
                     None
-                } else if adt.is_box()
-                    || paths::lookup(self.tcx, did, &OWNING_COLLECTIONS, |&p| p).is_some()
-                {
+                } else if adt.is_box() || paths::matches(self.tcx, did, &OWNING_COLLECTIONS) {
                     args.types().find_map(|inner| {
                         self.find_inner(inner, depth + 1, visited, &mut sub_limit)
                     })

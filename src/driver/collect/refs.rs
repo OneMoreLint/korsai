@@ -1,13 +1,11 @@
 //! References to workspace definitions: what keeps items alive and ties modules together.
 
-use std::collections::BTreeSet;
-
 use rustc_hir::def::Res;
 use rustc_hir::def_id::DefId;
 
-use korsai::wire::{CanonicalKey, CrateFacts, RawRef};
+use korsai::wire::{CrateFacts, RawRef, RefFlags};
 
-use crate::walk::{Collector, Cx, Naming, Reference};
+use crate::walk::{Collector, Cx, Reference};
 
 #[derive(Default)]
 pub struct References {
@@ -39,6 +37,11 @@ impl<'tcx> Collector<'tcx> for References {
         let Some(site) = cx.position(span) else {
             return;
         };
+        let mut flags = RefFlags::EMPTY;
+        flags.set(RefFlags::TEST, cx.scope.is_test());
+        flags.set(RefFlags::OFFLOADED, cx.scope.in_offload());
+        flags.set(RefFlags::FOREIGN_MACRO, foreign_macro);
+        flags.set(RefFlags::DEBUG_ONLY, cx.scope.debug_only());
         self.references.push(RawRef {
             file: site.file,
             line: site.line,
@@ -48,40 +51,11 @@ impl<'tcx> Collector<'tcx> for References {
             item,
             access: reference.access,
             result: reference.result,
-            test: cx.scope.test,
-            offloaded: cx.scope.in_offload,
-            foreign_macro,
-            debug_only: cx.scope.debug_only,
+            flags,
         });
     }
 
     fn finish(self: Box<Self>, facts: &mut CrateFacts) {
         facts.references = self.references;
-    }
-}
-
-/// Workspace items that derives and other packages' item macros use: they are alive even when
-/// the user's code never names them.
-#[derive(Default)]
-pub struct MacroUses {
-    used: BTreeSet<CanonicalKey>,
-}
-
-impl<'tcx> Collector<'tcx> for MacroUses {
-    fn generated(&self) -> bool {
-        true
-    }
-
-    fn reference(&mut self, cx: &mut Cx<'_, 'tcx>, reference: &Reference) {
-        if reference.naming == Naming::Named
-            && let Res::Def(_, def_id) = reference.res
-            && let Some(key) = cx.keys.key_for_def(def_id)
-        {
-            self.used.insert(key);
-        }
-    }
-
-    fn finish(self: Box<Self>, facts: &mut CrateFacts) {
-        facts.derive_used = self.used.into_iter().collect();
     }
 }

@@ -15,8 +15,9 @@ use korsai::models::schema::ActiveModels;
 use korsai::wire::{CanonicalKey, RawModule, Role, TargetInfo};
 
 use crate::files::{FilePathCache, file_stats, span_line_count};
+use crate::hir_util;
 use crate::keys::KeyBuilder;
-use crate::{panics, paths, types};
+use crate::{panics, paths};
 
 /// Combined `#[cfg(debug_assertions)]` check and required `#[cfg(feature = "...")]` extraction
 /// from a single `tcx.hir_attrs(hir_id)` lookup.
@@ -271,11 +272,11 @@ fn cli_parser_type(tcx: TyCtxt<'_>, impl_did: LocalDefId, models: &ActiveModels)
         .skip_normalization()
         .def_id;
     paths::lookup_set(tcx, trait_did, &models.config.cli_traits)?;
-    let self_ty = types::peel_refs(
-        tcx.type_of(impl_did.to_def_id())
-            .instantiate_identity()
-            .skip_normalization(),
-    );
+    let self_ty = tcx
+        .type_of(impl_did.to_def_id())
+        .instantiate_identity()
+        .skip_normalization()
+        .peel_refs();
     match self_ty.kind() {
         ty::Adt(adt, _) => Some(adt.did()),
         _ => None,
@@ -335,12 +336,7 @@ fn has_attr_macro(
         return true;
     }
     for &start in spans {
-        let mut span = start;
-        for _ in 0..8 {
-            if !span.from_expansion() {
-                break;
-            }
-            let expn = span.ctxt().outer_expn_data();
+        for expn in hir_util::expn_chain(start, 8) {
             if let ExpnKind::Macro(MacroKind::Attr, name) = expn.kind {
                 let krate = expn.macro_def_id.map(|did| tcx.crate_name(did.krate));
                 if matches_macro(
@@ -350,7 +346,6 @@ fn has_attr_macro(
                     return true;
                 }
             }
-            span = expn.call_site;
         }
     }
     false

@@ -2,7 +2,6 @@ mod cargo;
 mod fold;
 mod instances;
 mod load;
-mod locks;
 mod merge;
 pub mod models;
 mod program;
@@ -18,11 +17,12 @@ pub use load::Located;
 pub use program::{
     BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind,
     ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, Forwarder, Gate,
-    GenericParam, HeldAcrossAwait, ImportPath, InstanceArg, Item, ItemId, ItemKind, JsonAccess,
-    LockSection, LogSwallow, PanicKind, PanicSite, ParamDecl, Program, Reexport, ReexportKind,
-    Reference, SourceErasure, StubFn, SwallowedError, TestInstance, TupleIndex, TyArg, Visibility,
-    Wrapper,
+    GenericParam, HeldAcrossAwait, ImportPath, InstanceArg, Item, ItemFlags, ItemId, ItemKind,
+    JsonAccess, LockSection, LogSwallow, PanicKind, PanicSite, ParamDecl, Program, Reexport,
+    ReexportKind, RefFlags, Reference, SourceErasure, StubFn, SwallowedError, TestInstance,
+    TupleIndex, TyArg, Visibility, Wrapper,
 };
+pub(crate) use toolchain::rustc_path;
 pub use tree::{NodeId, NodeKind, Tree};
 
 /// Finds the workspace through `cargo metadata` without compiling anything.

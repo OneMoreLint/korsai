@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::report::{Site, legit, subject, summarize_sites};
+use super::report::{Site, ancestors, legit, subject, summarize_sites};
 use super::{Diagnostic, Lint};
-use crate::facts::{ClockContextKind, ClockUse, FileId, Item, ItemId, ItemKind, Program};
+use crate::facts::{
+    ClockContextKind, ClockUse, FileId, Item, ItemFlags, ItemId, ItemKind, Program,
+};
 
 const PROPAGATION_DEPTH: usize = 8;
 
@@ -119,7 +121,9 @@ impl<'a> ClockGraph<'a> {
 
         // Upward: a test calling a helper that pauses Tokio's clock runs paused too.
         propagate_up_set(&incoming, &mut paused, |_, callee| {
-            !program.item(callee).is_some_and(|item| item.own_test)
+            program
+                .item(callee)
+                .is_none_or(|item| !item.flags.contains(ItemFlags::OWN_TEST))
         });
         // Downward: a test helper whose every caller runs paused runs paused too.
         propagate_down_set(&incoming, &helper_callees, &mut paused);
@@ -171,7 +175,7 @@ fn is_test_helper(program: &Program, id: ItemId) -> bool {
     let Some(item) = program.item(id) else {
         return false;
     };
-    if item.kind != ItemKind::Function || item.own_test {
+    if item.kind != ItemKind::Function || item.flags.contains(ItemFlags::OWN_TEST) {
         return false;
     }
     item.is_test()
@@ -203,34 +207,58 @@ fn propagate_up_set(
     }
 }
 
+fn propagate_down<S, V>(
+    callers_of: &HashMap<ItemId, Vec<ItemId>>,
+    helper_callees: &HashMap<ItemId, Vec<ItemId>>,
+    state: &mut S,
+    mut frontier: Vec<ItemId>,
+    has: impl Fn(&S, ItemId) -> bool,
+    consensus: impl Fn(&S, &[ItemId]) -> Option<V>,
+    mut insert: impl FnMut(&mut S, ItemId, V),
+) {
+    for _ in 0..PROPAGATION_DEPTH {
+        let mut updates = Vec::new();
+        let mut checked: HashSet<ItemId> = HashSet::new();
+        for caller in frontier {
+            for &callee in helper_callees.get(&caller).into_iter().flatten() {
+                if has(state, callee) || !checked.insert(callee) {
+                    continue;
+                }
+                let Some(callers) = callers_of.get(&callee).filter(|c| !c.is_empty()) else {
+                    continue;
+                };
+                if let Some(value) = consensus(state, callers) {
+                    updates.push((callee, value));
+                }
+            }
+        }
+        if updates.is_empty() {
+            break;
+        }
+        frontier = updates.iter().map(|(id, _)| *id).collect();
+        for (callee, value) in updates {
+            insert(state, callee, value);
+        }
+    }
+}
+
 fn propagate_down_set(
     callers_of: &HashMap<ItemId, Vec<ItemId>>,
     helper_callees: &HashMap<ItemId, Vec<ItemId>>,
     set: &mut HashSet<ItemId>,
 ) {
-    let mut frontier: Vec<ItemId> = set.iter().copied().collect();
-    for _ in 0..PROPAGATION_DEPTH {
-        let mut added = Vec::new();
-        let mut checked: HashSet<ItemId> = HashSet::new();
-        for caller in frontier {
-            for &callee in helper_callees.get(&caller).into_iter().flatten() {
-                if set.contains(&callee) || !checked.insert(callee) {
-                    continue;
-                }
-                let Some(callers) = callers_of.get(&callee) else {
-                    continue;
-                };
-                if !callers.is_empty() && callers.iter().all(|c| set.contains(c)) {
-                    added.push(callee);
-                }
-            }
-        }
-        if added.is_empty() {
-            break;
-        }
-        set.extend(added.iter().copied());
-        frontier = added;
-    }
+    let initial = set.iter().copied().collect();
+    propagate_down(
+        callers_of,
+        helper_callees,
+        set,
+        initial,
+        |s, id| s.contains(&id),
+        |s, callers| callers.iter().all(|c| s.contains(c)).then_some(()),
+        |s, id, ()| {
+            s.insert(id);
+        },
+    );
 }
 
 fn record_smallest<'a>(map: &mut HashMap<ItemId, &'a str>, key: ItemId, call: &'a str) {
@@ -270,52 +298,34 @@ fn propagate_up_map<'a>(
     }
 }
 
-fn propagate_down_map<'a>(
+fn propagate_down_map(
     callers_of: &HashMap<ItemId, Vec<ItemId>>,
     helper_callees: &HashMap<ItemId, Vec<ItemId>>,
-    reached: &mut HashMap<ItemId, &'a str>,
+    reached: &mut HashMap<ItemId, &str>,
 ) {
-    let mut frontier: Vec<ItemId> = reached.keys().copied().collect();
-    for _ in 0..PROPAGATION_DEPTH {
-        let mut updates: HashMap<ItemId, &'a str> = HashMap::new();
-        let mut checked: HashSet<ItemId> = HashSet::new();
-        for caller in frontier {
-            for &callee in helper_callees.get(&caller).into_iter().flatten() {
-                if reached.contains_key(&callee) || !checked.insert(callee) {
-                    continue;
-                }
-                let Some(callers) = callers_of.get(&callee) else {
-                    continue;
-                };
-                if !callers.is_empty()
-                    && callers.iter().all(|c| reached.contains_key(c))
-                    && let Some(&best) = callers.iter().filter_map(|c| reached.get(c)).min()
-                {
-                    updates.insert(callee, best);
-                }
-            }
-        }
-        if updates.is_empty() {
-            break;
-        }
-        frontier = updates.keys().copied().collect();
-        reached.extend(updates);
-    }
+    let initial = reached.keys().copied().collect();
+    propagate_down(
+        callers_of,
+        helper_callees,
+        reached,
+        initial,
+        |m, id| m.contains_key(&id),
+        |m, callers| {
+            callers
+                .iter()
+                .all(|c| m.contains_key(c))
+                .then(|| callers.iter().filter_map(|c| m.get(c)).copied().min())
+                .flatten()
+        },
+        |m, id, call| {
+            m.insert(id, call);
+        },
+    );
 }
 
 /// Whether `holder` or one of its enclosing items is in `set`.
 fn is_inside_any(program: &Program, holder: ItemId, set: &HashSet<ItemId>) -> bool {
-    let mut current = Some(holder);
-    for _ in 0..16 {
-        let Some(id) = current else {
-            break;
-        };
-        if set.contains(&id) {
-            return true;
-        }
-        current = program.item(id).and_then(|item| item.parent);
-    }
-    false
+    ancestors(program, holder).any(|id| set.contains(&id))
 }
 
 fn report(

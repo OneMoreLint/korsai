@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::report::{
-    HELD_IN_MIND, Site, counted, is_production_site, item_display, item_location, legit, listed,
-    subject, summarize_sites,
+    HELD_IN_MIND, Site, is_production_site, item_display, item_location, legit, listed,
+    push_overflow, subject, summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
-use crate::facts::{ErrorTextMatch, FileId, ItemId, Program, SwallowedError, Visibility};
+use crate::facts::{
+    ErrorTextMatch, FileId, ItemFlags, ItemId, Program, SwallowedError, Visibility,
+};
 
 pub fn silent_errors(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<(FileId, Option<ItemId>), Vec<&SwallowedError>> = BTreeMap::new();
@@ -84,8 +86,15 @@ fn report_silent(
 
 pub fn stringly_errors(program: &Program) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    for (index, item) in program.items.iter().enumerate() {
-        if item.is_test() || !item.stringly_error {
+    for (id, item) in program.iter_items() {
+        if item.is_test()
+            || !item.flags.contains(ItemFlags::STRINGLY_ERROR)
+            || program.dev_only_gate(id).is_some()
+            || program
+                .tree
+                .package_of(item.owner)
+                .is_some_and(|pkg| program.dev_only_packages.contains(&pkg))
+        {
             continue;
         }
         if item
@@ -102,7 +111,6 @@ pub fn stringly_errors(program: &Program) -> Vec<Diagnostic> {
         {
             continue;
         }
-        let id = ItemId::new(index);
         let Some(name) = item_display(program, id) else {
             continue;
         };
@@ -132,10 +140,7 @@ pub fn stringly_errors(program: &Program) -> Vec<Diagnostic> {
 pub fn matched_texts(program: &Program) -> Vec<Diagnostic> {
     let mut grouped: BTreeMap<ItemId, Vec<&ErrorTextMatch>> = BTreeMap::new();
     for found in &program.error_text_matches {
-        let Some(file) = program.file(found.file) else {
-            continue;
-        };
-        if file.generated || file.test {
+        if !is_production_site(program, found.file, None) {
             continue;
         }
         grouped.entry(found.producer).or_default().push(found);
@@ -177,12 +182,7 @@ fn report_matched(
             }
         })
         .collect();
-    if sites.len() > HELD_IN_MIND {
-        evidence.push(format!(
-            "and {}",
-            counted(sites.len() - HELD_IN_MIND, "more site")
-        ));
-    }
+    push_overflow(&mut evidence, sites.len(), "more site");
     let checks: BTreeSet<&str> = sites.iter().map(|site| site.method.as_str()).collect();
     let checks: Vec<String> = checks.iter().map(|check| format!("`{check}`")).collect();
     let location = sites.first().and_then(|site| {
@@ -221,8 +221,30 @@ fn report_matched(
 }
 
 fn is_text_type(error: &str) -> bool {
+    let inner = error.trim().trim_start_matches('&').trim_start();
+    let inner = inner
+        .strip_prefix('\'')
+        .and_then(|rest| rest.split_once(char::is_whitespace))
+        .map_or(inner, |(_, rest)| rest.trim_start());
     matches!(
-        error.trim_start_matches('&').trim_start_matches("'static "),
+        inner,
         "str" | "std::string::String" | "alloc::string::String"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_text_type;
+
+    #[test]
+    fn text_type_handles_any_reference_lifetime() {
+        assert!(is_text_type("&str"));
+        assert!(is_text_type("&'static str"));
+        assert!(is_text_type("&'a str"));
+        assert!(is_text_type("&'_ str"));
+        assert!(is_text_type("std::string::String"));
+        assert!(is_text_type("alloc::string::String"));
+        assert!(!is_text_type("&'a MyError"));
+        assert!(!is_text_type("std::io::Error"));
+    }
 }

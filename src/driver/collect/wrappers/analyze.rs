@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_ast::LitKind;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    self as hir, BinOpKind, Block, Body, Expr, ExprKind, FnDecl, ImplicitSelfKind, PatKind, QPath,
-    StmtKind, UnOp,
+    self as hir, BinOpKind, Block, Body, Expr, ExprKind, FnDecl, ImplicitSelfKind, QPath, StmtKind,
+    UnOp,
 };
 use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
@@ -16,10 +16,9 @@ use korsai::wire::{
     WireShape,
 };
 
-use super::access::{self, Assignment, single_name};
-use super::keys::KeyBuilder;
-use super::passes::bodies::{def_token, hash_arg};
-use super::types;
+use crate::access::{self, Assignment};
+use crate::keys::{KeyBuilder, def_token, hash_arg};
+use crate::types;
 
 const PASSES: [&str; 32] = [
     "Ok",
@@ -102,7 +101,6 @@ struct Function<'a, 'tcx> {
     def_id: LocalDefId,
     item_key: &'a CanonicalKey,
     parent_key: Option<&'a CanonicalKey>,
-    params: Vec<String>,
     inputs: &'tcx [hir::Param<'tcx>],
     receiver: bool,
     passing: Option<Passing>,
@@ -128,16 +126,6 @@ pub fn wrappers<'tcx>(
     let typeck = tcx.typeck(def_id);
     let receiver = fn_decl.implicit_self().has_implicit_self();
     let passing = passing_of(tcx, def_id, fn_decl);
-    let skip_self = usize::from(receiver);
-    let params: Vec<String> = body
-        .params
-        .iter()
-        .skip(skip_self)
-        .filter_map(|param| match param.pat.kind {
-            PatKind::Binding(_, _, ident, _) => Some(ident.as_str().to_owned()),
-            _ => None,
-        })
-        .collect();
 
     let reader = Function {
         tcx,
@@ -146,7 +134,6 @@ pub fn wrappers<'tcx>(
         def_id,
         item_key,
         parent_key,
-        params,
         inputs: body.params,
         receiver,
         passing,
@@ -300,11 +287,12 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
 
 impl<'tcx> Function<'_, 'tcx> {
     fn is_param(&self, expr: &Expr<'_>) -> bool {
-        single_name(expr).is_some_and(|name| self.params.iter().any(|p| p == name))
+        self.position(expr)
+            .is_some_and(|pos| !self.receiver || pos > 0)
     }
 
     fn is_self(&self, expr: &Expr<'_>) -> bool {
-        self.receiver && single_name(expr) == Some("self")
+        self.receiver && self.position(expr) == Some(0)
     }
 
     fn self_field<'e>(&self, expr: &'e Expr<'e>) -> Option<&'e Expr<'e>> {
@@ -382,7 +370,7 @@ impl<'tcx> Function<'_, 'tcx> {
         let ExprKind::Field(base, _) = field_expr.kind else {
             return None;
         };
-        let base_ty = types::peel_refs(self.typeck.expr_ty_adjusted(base));
+        let base_ty = self.typeck.expr_ty_adjusted(base).peel_refs();
         let ty::Adt(adt_def, _) = base_ty.kind() else {
             return None;
         };
@@ -437,17 +425,16 @@ impl<'tcx> Function<'_, 'tcx> {
                 fields.push(base);
                 base = self.peeled(inner, &mut stripped);
             }
-            if !(self.is_self(base) || (fields.is_empty() && self.is_param(base))) {
+            let pos = self.position(base)?;
+            if !((self.receiver && pos == 0) || (fields.is_empty() && (!self.receiver || pos > 0)))
+            {
                 return None;
             }
             fields.reverse();
-            arg_map.push(self.position(base)?);
+            arg_map.push(pos);
         }
         for arg in args {
             let value = self.peeled(arg, &mut stripped);
-            if !(self.is_param(value) || self.is_self(value)) {
-                return None;
-            }
             arg_map.push(self.position(value)?);
         }
         Some(Forwarding {
@@ -645,9 +632,8 @@ impl<'tcx> Function<'_, 'tcx> {
             .skip_binder();
         let ret_ty = sig.output();
         let ret = (!ret_ty.is_unit()).then_some(ret_ty);
-        let ret_parts = ret.map_or_default(types::parts);
         let held = ret.map_or_default(types::held_parts);
-        let mut written = ret_parts.clone();
+        let mut written = ret.map_or_default(types::parts);
         for &param_ty in sig.inputs().iter().skip(1) {
             written.extend(types::parts(param_ty));
         }
@@ -669,9 +655,9 @@ impl<'tcx> Function<'_, 'tcx> {
         let copies_out = (to_read || moves_out) && returns_owned;
         let whole = passing == Passing::Owned;
 
-        let mut lent = Vec::new();
-        let mut copied = Vec::new();
-        let mut stored = Vec::new();
+        let mut lent = BTreeSet::new();
+        let mut copied = BTreeSet::new();
+        let mut stored = BTreeSet::new();
 
         for op in effects.ops.values() {
             let field_key = op.field.as_ref()?;
@@ -694,29 +680,27 @@ impl<'tcx> Function<'_, 'tcx> {
             let field_plain = matches!(field_shape, WireShape::Scalar | WireShape::Plain);
 
             let stores_only = op.write && !op.lent && !op.shared_borrow;
-            if !whole && stores_only && !stored.contains(field_key) {
-                stored.push(field_key.clone());
-            }
             let lends = !whole
                 && !copies_out
                 && !stores_only
                 && (op.lent || op.write || (op.shared_borrow && !field_plain));
             if lends {
-                if !lent.contains(field_key) {
-                    lent.push(field_key.clone());
+                lent.insert(field_key.clone());
+                copied.remove(field_key);
+                stored.remove(field_key);
+            } else if !lent.contains(field_key) {
+                copied.insert(field_key.clone());
+                if !whole && stores_only {
+                    stored.insert(field_key.clone());
                 }
-                copied.retain(|other| other != field_key);
-            } else if !lent.contains(field_key) && !copied.contains(field_key) {
-                copied.push(field_key.clone());
             }
         }
-        stored.retain(|field| copied.contains(field));
 
         Some(RawAccessor {
             item: self.item_key.clone(),
-            lent,
-            copied,
-            stored,
+            lent: lent.into_iter().collect(),
+            copied: copied.into_iter().collect(),
+            stored: stored.into_iter().collect(),
             to_read,
         })
     }

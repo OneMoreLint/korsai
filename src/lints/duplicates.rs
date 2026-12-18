@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::report::{
-    clickable, delete_items, handwritten, item_display, item_location, legit, listed,
+    bare_name, clickable, delete_items, handwritten, item_display, item_location, legit, listed,
 };
 use super::{Diagnostic, Lint, Location};
 use crate::diagnostic::{Change, Edit};
-use crate::facts::{BodyHash, Callee, ItemId, NodeId, Program, Reference, Wrapper};
+use crate::facts::{
+    BodyHash, Callee, ItemFlags, ItemId, NodeId, Program, RefFlags, Reference, Wrapper,
+};
 
 /// Bodies with fewer expressions are too small to call a copy (`self.items.len()`).
 const MIN_EXACT_SIZE: u32 = 8;
@@ -106,7 +108,7 @@ fn merge_getters(
     let Some(keep) = getters.iter().copied().max_by_key(|&id| {
         let item = program.item(id);
         (
-            item.is_some_and(|item| item.exported),
+            item.is_some_and(|item| item.flags.contains(ItemFlags::EXPORTED)),
             bare_name(program, id) == Some(field),
             calls(id).len(),
             std::cmp::Reverse(id),
@@ -123,7 +125,10 @@ fn merge_getters(
             return Vec::new();
         };
         for &call in calls(other) {
-            let Some(file) = program.file(call.file).filter(|_| !call.foreign_macro) else {
+            let Some(file) = program
+                .file(call.file)
+                .filter(|_| !call.flags.contains(RefFlags::FOREIGN_MACRO))
+            else {
                 return Vec::new();
             };
             edits.push(Edit {
@@ -148,12 +153,19 @@ fn merge_getters(
 }
 
 /// The type a forwarder is a method of, and its call.
-type Call<'a> = (Option<ItemId>, &'a Callee, u64, &'a [u32], &'a [ItemId]);
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct CallKey<'a> {
+    parent: Option<ItemId>,
+    target: &'a Callee,
+    instance: u64,
+    arg_map: &'a [u32],
+    fields: &'a [ItemId],
+}
 
 /// Forwarders that call one function instance with the same arguments through the same
 /// fields. A getter of the getter half is left to it.
 fn forwarders(program: &Program) -> Vec<Diagnostic> {
-    let mut calls: BTreeMap<Call<'_>, Vec<ItemId>> = BTreeMap::new();
+    let mut calls: BTreeMap<CallKey<'_>, Vec<ItemId>> = BTreeMap::new();
     for forwarder in &program.forwarders {
         let Some(item) = program.item(forwarder.item) else {
             continue;
@@ -162,21 +174,21 @@ fn forwarders(program: &Program) -> Vec<Diagnostic> {
             continue;
         }
         calls
-            .entry((
-                item.parent,
-                &forwarder.target,
-                forwarder.instance,
-                &forwarder.arg_map,
-                &forwarder.fields,
-            ))
+            .entry(CallKey {
+                parent: item.parent,
+                target: &forwarder.target,
+                instance: forwarder.instance,
+                arg_map: &forwarder.arg_map,
+                fields: &forwarder.fields,
+            })
             .or_default()
             .push(forwarder.item);
     }
     calls
         .into_iter()
         .filter(|(_, callers)| callers.len() > 1)
-        .filter_map(|((_, target, _, _, fields), callers)| {
-            let (target, keep) = match target {
+        .filter_map(|(key, callers)| {
+            let (target, keep) = match key.target {
                 Callee::Workspace(item) => {
                     let target = item_display(program, *item)?;
                     let keep = format!(
@@ -189,7 +201,8 @@ fn forwarders(program: &Program) -> Vec<Diagnostic> {
                     " and have callers use it; delete the others".to_owned(),
                 ),
             };
-            let through: Vec<&str> = fields
+            let through: Vec<&str> = key
+                .fields
                 .iter()
                 .map(|&field| bare_name(program, field))
                 .collect::<Option<_>>()?;
@@ -213,7 +226,6 @@ fn forwarders(program: &Program) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// What the members of one synonym group share, worded for the finding.
 /// How far apart the members of a group can be, which decides how the key names them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Members {
@@ -223,6 +235,7 @@ enum Members {
     Anywhere,
 }
 
+/// What the members of one synonym group share, worded for the finding.
 struct Shared {
     /// What the members do, as ``read the field `bits` ``.
     act: String,
@@ -298,11 +311,6 @@ fn diagnostic(program: &Program, shared: &Shared, members: Vec<ItemId>) -> Optio
     })
 }
 
-fn bare_name(program: &Program, id: ItemId) -> Option<&str> {
-    let name = &program.item(id)?.name;
-    Some(name.rsplit("::").next().unwrap_or(name))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Likeness {
     Identical,
@@ -331,7 +339,9 @@ pub fn bodies(program: &Program) -> Vec<Diagnostic> {
             continue;
         };
         let identical = group.iter().all(|body| body.exact == head.exact);
-        if head.size >= MIN_NEAR_SIZE && packages(program, &group).len() > 1 {
+        if group.iter().all(|body| body.size >= MIN_NEAR_SIZE)
+            && packages(program, &group).len() > 1
+        {
             let likeness = if identical {
                 Likeness::Identical
             } else {
@@ -364,22 +374,60 @@ fn packages(program: &Program, bodies: &[BodyHash]) -> BTreeSet<NodeId> {
         .collect()
 }
 
-/// The copy that others can call: one in a package that another copy's package depends on,
-/// with the copies in those dependent packages.
+fn transitive_deps(program: &Program, root: NodeId) -> HashSet<NodeId> {
+    let mut seen = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        for &dep in program.workspace_deps.get(&node).into_iter().flatten() {
+            if dep != root && seen.insert(dep) {
+                stack.push(dep);
+            }
+        }
+    }
+    seen
+}
+
+/// The copy that others can call: the one in the package transitively depended on by the most
+/// other packages in `copies`, with the copies in those dependent packages.
 fn original_and_callers(program: &Program, copies: &[ItemId]) -> Option<(ItemId, Vec<ItemId>)> {
-    copies.iter().find_map(|&original| {
-        let home = package(program, original)?;
-        let callers: Vec<ItemId> = copies
-            .iter()
-            .copied()
-            .filter(|&copy| {
-                package(program, copy)
-                    .and_then(|from| program.workspace_deps.get(&from))
-                    .is_some_and(|deps| deps.contains(&home))
-            })
-            .collect();
-        (!callers.is_empty()).then_some((original, callers))
-    })
+    let mut deps_by_pkg: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
+    for &copy in copies {
+        if let Some(pkg) = package(program, copy) {
+            deps_by_pkg
+                .entry(pkg)
+                .or_insert_with(|| transitive_deps(program, pkg));
+        }
+    }
+    copies
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &original)| {
+            let home = package(program, original)?;
+            let mut dep_pkgs = HashSet::new();
+            let callers: Vec<ItemId> = copies
+                .iter()
+                .copied()
+                .filter(|&copy| {
+                    let Some(from) = package(program, copy) else {
+                        return false;
+                    };
+                    if deps_by_pkg
+                        .get(&from)
+                        .is_some_and(|deps| deps.contains(&home))
+                    {
+                        dep_pkgs.insert(from);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .collect();
+            (!callers.is_empty()).then_some((dep_pkgs.len(), callers.len(), idx, original, callers))
+        })
+        .max_by_key(|&(pkg_count, caller_count, idx, _, _)| {
+            (pkg_count, caller_count, std::cmp::Reverse(idx))
+        })
+        .map(|(_, _, _, original, callers)| (original, callers))
 }
 
 fn body_diagnostic(
@@ -461,7 +509,10 @@ fn body_diagnostic(
 }
 
 fn exported_note(program: &Program, original: ItemId) -> &'static str {
-    if program.item(original).is_some_and(|item| item.exported) {
+    if program
+        .item(original)
+        .is_some_and(|item| item.flags.contains(ItemFlags::EXPORTED))
+    {
         ""
     } else {
         " (make it public first)"

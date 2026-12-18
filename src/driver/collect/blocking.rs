@@ -12,7 +12,7 @@ pub struct BlockingCalls {
 impl<'tcx> Collector<'tcx> for BlockingCalls {
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
         let scope = cx.scope;
-        if scope.test || scope.in_offload || cx.sites.written_by_another_package(call.span) {
+        if scope.is_test() || scope.in_offload() || cx.sites.written_by_another_package(call.span) {
             return;
         }
         let Some(name) = blocking::blocking_call(
@@ -40,9 +40,8 @@ impl<'tcx> Collector<'tcx> for BlockingCalls {
             module: scope.module(),
             holder: scope.holder(),
             call: name,
-            in_async: scope.in_async,
-            in_test: scope.test,
-            cfg_features: scope.cfg_features.clone(),
+            in_async: scope.in_async(),
+            cfg_features: scope.cfg_features(),
         });
     }
 

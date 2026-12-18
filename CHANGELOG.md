@@ -6,6 +6,20 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Public `korsai::Error` is now a structured enum preserving underlying `std::io::Error`, `toml::de::Error`, and `serde_json::Error` sources via `std::error::Error::source()`, and `korsai::render` returns `Result<String, Error>` instead of swallowing JSON/SARIF serialization failures.
+- CLI parsing now handles `check`, `fix`, and `setup` uniformly, rejects inline values on boolean flags (e.g. `--dry-run=false`, `--all-features=false`), rejects non-setup flags under `korsai setup`, and errors when both `[workspace.metadata.korsai]` and `[package.metadata.korsai]` are configured.
+- Facts wire format updated (`WIRE_VERSION` 51) with compact bitflags and unused wire fields removed.
+
+### Fixed
+
+- `korsai fix`: fixed an out-of-bounds panic on trailing whitespace at EOF without a newline and an adjacent-span deletion bug that could clip closing braces; resolved `rustc` via the configured/bundled sysroot instead of bare `PATH`; switched `#[cfg]` and `Cargo.toml` inspection to proper Rust lexical and TOML parsing; skipped redundant full `check` passes and avoided rewriting untouched files.
+- `korsai-ignore` suppressions: switched line and attribute scanning to a full Rust lexical scanner (handling raw strings, escaped backslashes, `'"'` char literals, `"korsai:"` inside string literals before trailing comments, and brackets inside comments); multi-rule `korsai-ignore[a, b]` now reports individual unused rules.
+- `generated = [...]` configuration now applies consistently across all rules (instead of only `panic-reachable-from-pub` and `impl-away-from-type`), uses a linear-time Unicode-aware glob matcher, and config files are validated even when `--only` or `--profile` is passed.
+- Determinism and cross-compilation: replaced `HashSet` workspace package sets with `BTreeSet` for deterministic `NodeId` allocation, fixed unsorted diagnostic ordering in `panic-reachable-from-pub`, `unused-generic-param`, `single-impl-trait`, and `redundant-reexport`, switched `build.rs` from host `cfg!` to target `CARGO_CFG_*`, and handled `BrokenPipe` cleanly on `--help`, `--version`, and `fix`.
+- Driver & analysis soundness: fixed `fold_targets` missing `vis_scope` unsegmenting for folded targets; fixed `semver` partial-comparator prerelease matching (`<=1.2`) and `+build` validation; fixed `facts_file` suffix parsing on targets ending in hex words; fixed lock-section transitive-callee memoization and `unwrap_or_else` closure scanning; fixed `is_non_zero_constant` treating `const ZERO = 0` as non-zero; switched panic proof offset math to checked arithmetic and fixed right-shift bit-width bounds; added `visit_nested_body` `typeck` swaps for inline `const { ... }` blocks and `OnlyBodies` traversal for closures/`async` blocks; switched driver comment scanning to `rustc_lexer::tokenize` so URLs (`https://...`) are not treated as comments; fixed `GuardFinder` cache poisoning; fixed `fake-implementation` on `dev_only_packages`, `unwired-code` lead ordering and test-ref double counting, and `impl-away-from-type` shortest-cycle BFS.
+
 ## [0.9.9] - 2026-12-17
 
 ### Fixed

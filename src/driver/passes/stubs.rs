@@ -7,7 +7,10 @@ use rustc_ast::attr::data_structures::CfgEntry;
 use rustc_attr_ir::{Attribute, AttributeKind, LangItem};
 use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
-use rustc_hir::{self as hir, Expr, ExprKind, LocalSource, PatKind, QPath, StmtKind};
+use rustc_hir::{
+    self as hir, ClosureKind, CoroutineDesugaring, CoroutineKind, CoroutineSource, Expr, ExprKind,
+    LocalSource, PatKind, QPath, StmtKind,
+};
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
@@ -60,6 +63,13 @@ const TARGET_CFGS: [&str; 6] = [
     "target_env",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FnKind {
+    FreeOrInherent,
+    TraitImpl,
+    Skip,
+}
+
 pub fn collect(
     tcx: TyCtxt<'_>,
     keys: &KeyBuilder<'_, '_>,
@@ -84,7 +94,10 @@ fn stub(
 ) -> Option<RawStubFn> {
     let did = owner.to_def_id();
     let kind = tcx.def_kind(did);
-    if !matches!(kind, DefKind::Fn | DefKind::AssocFn) || tcx.def_span(did).from_expansion() {
+    if !matches!(kind, DefKind::Fn | DefKind::AssocFn)
+        || !tcx.has_typeck_results(owner)
+        || tcx.def_span(did).from_expansion()
+    {
         return None;
     }
     let body = tcx.hir_body_owned_by(owner);
@@ -93,14 +106,12 @@ fn stub(
         .params
         .get(usize::from(has_self)..)
         .filter(|params| !params.is_empty())?;
-    let trait_impl = trait_of(tcx, did)?;
-    let value = constant_body(
-        tcx,
-        tcx.typeck(owner),
-        body.value,
-        tcx.asyncness(did).is_async(),
-        models,
-    )?;
+    let trait_impl = match fn_kind(tcx, did) {
+        FnKind::FreeOrInherent => false,
+        FnKind::TraitImpl => true,
+        FnKind::Skip => return None,
+    };
+    let value = constant_body(tcx, tcx.typeck(owner), body.value, models)?;
     if is_noop_by_name(tcx, did) || is_platform_variant(tcx, owner) {
         return None;
     }
@@ -145,17 +156,18 @@ fn stub(
     })
 }
 
-/// Whether a function implements a trait method, or `None` when the rule never judges it: a
-/// trait's default method, an impl of a trait method that already has a default body, or a
-/// trait impl for a type that is not a struct, enum or union (`()`, `!`, `u8`).
-fn trait_of(tcx: TyCtxt<'_>, did: DefId) -> Option<bool> {
+/// Classifies a function: free/inherent, trait impl, or skipped (trait default method, impl of
+/// a trait method with a default body, or trait impl on a non-ADT like `()`, `!`, `u8`).
+fn fn_kind(tcx: TyCtxt<'_>, did: DefId) -> FnKind {
     let Some(parent) = tcx.opt_parent(did) else {
-        return Some(false);
+        return FnKind::FreeOrInherent;
     };
     match tcx.def_kind(parent) {
-        DefKind::Trait => None,
+        DefKind::Trait => FnKind::Skip,
         DefKind::Impl { of_trait: true } => {
-            let trait_item = tcx.trait_item_of(did)?;
+            let Some(trait_item) = tcx.trait_item_of(did) else {
+                return FnKind::Skip;
+            };
             // `impl FromArgMatches for ()`, `impl Subcommand for !`: nothing to do there.
             let self_ty = tcx
                 .type_of(parent)
@@ -164,11 +176,11 @@ fn trait_of(tcx: TyCtxt<'_>, did: DefId) -> Option<bool> {
             if tcx.defaultness(trait_item).has_value()
                 || !matches!(self_ty.peel_refs().kind(), ty::Adt(..))
             {
-                return None;
+                return FnKind::Skip;
             }
-            Some(true)
+            FnKind::TraitImpl
         }
-        _ => Some(false),
+        _ => FnKind::FreeOrInherent,
     }
 }
 
@@ -178,7 +190,6 @@ fn constant_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     typeck: &'tcx TypeckResults<'tcx>,
     mut expr: &'tcx Expr<'tcx>,
-    mut in_async_fn: bool,
     models: &ActiveModels,
 ) -> Option<&'tcx Expr<'tcx>> {
     loop {
@@ -202,8 +213,15 @@ fn constant_body<'tcx>(
                 last
             }
             ExprKind::DropTemps(inner) | ExprKind::Ret(Some(inner)) => inner,
-            ExprKind::Closure(closure) if in_async_fn => {
-                in_async_fn = false;
+            ExprKind::Closure(closure)
+                if matches!(
+                    closure.kind,
+                    ClosureKind::Coroutine(CoroutineKind::Desugared(
+                        CoroutineDesugaring::Async,
+                        CoroutineSource::Fn,
+                    ))
+                ) =>
+            {
                 tcx.hir_body(closure.body).value
             }
             _ => return is_constant(tcx, typeck, expr, Within::Bare).then_some(expr),
@@ -367,7 +385,9 @@ fn is_empty_constructor(tcx: TyCtxt<'_>, did: DefId) -> bool {
 /// implements is named like one (`NoopSink`, `MockStore`, `null_writer`), so "mock" or
 /// "stub" in its comments describes the type, not an unfinished body.
 fn is_noop_by_name(tcx: TyCtxt<'_>, did: DefId) -> bool {
-    let mut names = vec![tcx.item_name(did)];
+    if is_noop_name(tcx.item_name(did).as_str()) {
+        return true;
+    }
     if let Some(parent) = tcx.opt_parent(did)
         && matches!(tcx.def_kind(parent), DefKind::Impl { .. })
     {
@@ -375,35 +395,47 @@ fn is_noop_by_name(tcx: TyCtxt<'_>, did: DefId) -> bool {
             .type_of(parent)
             .instantiate_identity()
             .skip_normalization();
-        if let ty::Adt(adt, _) = self_ty.peel_refs().kind() {
-            names.push(tcx.item_name(adt.did()));
+        if let ty::Adt(adt, _) = self_ty.peel_refs().kind()
+            && is_noop_name(tcx.item_name(adt.did()).as_str())
+        {
+            return true;
         }
-        if let Some(trait_ref) = tcx.impl_opt_trait_ref(parent) {
-            names.push(tcx.item_name(trait_ref.skip_binder().def_id));
+        if let Some(trait_ref) = tcx.impl_opt_trait_ref(parent)
+            && is_noop_name(tcx.item_name(trait_ref.skip_binder().def_id).as_str())
+        {
+            return true;
         }
     }
-    names.iter().any(|name| is_noop_name(name.as_str()))
+    false
 }
 
-/// `NoopSink`, `NoOpSink`, `null_writer`, `MockStore`: split into lowercase words.
+/// `NoopSink`, `NoOpSink`, `null_writer`, `MockStore`: split into lowercase words without
+/// allocating a `Vec<String>`.
 fn is_noop_name(name: &str) -> bool {
-    let mut words: Vec<String> = Vec::new();
     let mut current = String::new();
+    let mut prev_was_no = false;
     let mut previous_lower = false;
+    let check_word = |word: &mut String, prev_was_no: &mut bool| -> bool {
+        if word.is_empty() {
+            return false;
+        }
+        let hit = NOOP_WORDS.contains(&word.as_str()) || (*prev_was_no && word == "op");
+        *prev_was_no = word == "no";
+        word.clear();
+        hit
+    };
     for ch in name.chars() {
-        if (ch == '_' || (ch.is_uppercase() && previous_lower)) && !current.is_empty() {
-            words.push(std::mem::take(&mut current));
+        if (ch == '_' || (ch.is_uppercase() && previous_lower))
+            && check_word(&mut current, &mut prev_was_no)
+        {
+            return true;
         }
         previous_lower = ch.is_lowercase() || ch.is_ascii_digit();
         if ch != '_' {
             current.extend(ch.to_lowercase());
         }
     }
-    words.push(current);
-    words.iter().any(|word| NOOP_WORDS.contains(&word.as_str()))
-        || words
-            .windows(2)
-            .any(|pair| pair[0] == "no" && pair[1] == "op")
+    check_word(&mut current, &mut prev_was_no)
 }
 
 /// A function that is one variant of several picked by `cfg` (on it, its `impl` or a module
@@ -477,7 +509,7 @@ fn is_word_char(ch: char) -> bool {
 }
 
 /// The comments inside `span` and in the comment and attribute lines right above it, one
-/// trimmed line each.
+/// trimmed line each, lexed with `rustc_lexer` so URLs in string literals never count as comments.
 fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
     let source_map = tcx.sess.source_map();
     let span = span.source_callsite();
@@ -487,9 +519,20 @@ fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
         return Vec::new();
     }
     let mut first = lo.line.saturating_sub(1);
+    let mut in_block = false;
     while let Some(above) = first.checked_sub(1).and_then(|at| lo.file.get_line(at)) {
-        let trimmed = above.trim_start();
-        if trimmed.starts_with("//")
+        let trimmed = above.trim();
+        if in_block {
+            first -= 1;
+            if trimmed.contains("/*") {
+                in_block = false;
+            }
+            continue;
+        }
+        if trimmed.ends_with("*/") && !trimmed.starts_with("/*") {
+            in_block = true;
+            first -= 1;
+        } else if trimmed.starts_with("//")
             || trimmed.starts_with("#[")
             || trimmed.starts_with("/*")
             || trimmed.starts_with('*')
@@ -499,25 +542,29 @@ fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
             break;
         }
     }
-    (first..hi.line)
-        .filter_map(|at| {
-            let line = lo.file.get_line(at)?;
-            let trimmed = line.trim_start();
-            let comment = if trimmed.starts_with("/*") || trimmed.starts_with('*') {
-                trimmed
-            } else {
-                &line[line.find("//")?..]
-            };
-            Some(
-                comment
-                    .trim_start_matches(['/', '*', '!'])
-                    .trim()
-                    .to_owned(),
-            )
-        })
+    let mut chunk = String::new();
+    for at in first..hi.line {
+        if let Some(line) = lo.file.get_line(at) {
+            chunk.push_str(&line);
+            chunk.push('\n');
+        }
+    }
+    crate::files::split_comments(&chunk)
+        .comments
+        .lines()
+        .map(|line| line.trim().trim_start_matches(['*', '!', '/']).trim())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
 fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }

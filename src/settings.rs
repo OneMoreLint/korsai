@@ -15,7 +15,7 @@ use crate::models::normalize_crate_name;
 use crate::models::schema::{InlineModels, ModelsConfig};
 use crate::rules::{Profile, RULES, parse_profile, parse_rule};
 
-pub const FILE_NAME: &str = "korsai.toml";
+const FILE_NAME: &str = "korsai.toml";
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -94,33 +94,6 @@ pub enum AllowPanic {
     Indexing,
 }
 
-impl AllowPanic {
-    #[must_use]
-    pub fn matches(self, site: &crate::facts::PanicSite) -> bool {
-        match self {
-            AllowPanic::Expect => site.expect_with_reason,
-            AllowPanic::Poisoned => site.kind == crate::facts::PanicKind::Poisoned,
-            AllowPanic::Assert => site.kind == crate::facts::PanicKind::Assert,
-            AllowPanic::Unreachable => {
-                site.kind == crate::facts::PanicKind::Macro
-                    && matches_macro_call(&site.call, "unreachable!")
-            }
-            AllowPanic::Panic => {
-                site.kind == crate::facts::PanicKind::Macro
-                    && matches_macro_call(&site.call, "panic!")
-            }
-            AllowPanic::Indexing => site.kind == crate::facts::PanicKind::Indexing,
-        }
-    }
-}
-
-fn matches_macro_call(call: &str, expected: &str) -> bool {
-    call == expected
-        || call
-            .strip_prefix(expected)
-            .is_some_and(|rest| rest.starts_with(" in "))
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ShimReexportOptions {
@@ -164,6 +137,33 @@ pub enum SelfScope {
 #[serde(deny_unknown_fields)]
 struct NoOptions {}
 
+/// A pre-split glob pattern for path matching (`*` and `?` within a segment, `**` across segments).
+struct GlobPattern {
+    segments: Vec<String>,
+}
+
+impl GlobPattern {
+    fn new(pattern: &str) -> Self {
+        Self {
+            segments: pattern
+                .trim_matches('/')
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+
+    /// Whether `path` or one of its ancestor directories matches this pattern.
+    fn matches(&self, path: &str) -> bool {
+        let path: Vec<&str> = path.split('/').collect();
+        (1..=path.len()).any(|end| {
+            path.get(..end)
+                .is_some_and(|ancestor| match_segments(&self.segments, ancestor))
+        })
+    }
+}
+
 /// What to run and what to drop, resolved from the command line and the settings.
 pub struct Settings {
     /// Directory holding the workspace's root `Cargo.toml`; diagnostic paths are
@@ -172,8 +172,8 @@ pub struct Settings {
     selected: BTreeSet<Lint>,
     options: RuleOptions,
     models: ModelsConfig,
-    exclude_paths: Vec<String>,
-    generated: Vec<String>,
+    exclude_paths: Vec<GlobPattern>,
+    generated: Vec<GlobPattern>,
 }
 
 impl Settings {
@@ -184,9 +184,9 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// Returns a message for an unreadable or malformed korsai.toml or root `Cargo.toml`,
-    /// settings in both, an unknown key, rule or profile in them, or `profile` and `only`
-    /// set together.
+    /// Returns an error for an unreadable or malformed korsai.toml or root `Cargo.toml`,
+    /// settings in multiple locations, an unknown key, rule or profile in them, or `profile`
+    /// and `only` set together.
     pub fn load(
         configuration: &Configuration,
         workspace: &Path,
@@ -194,21 +194,36 @@ impl Settings {
     ) -> Result<Settings, Error> {
         let workspace = workspace.to_path_buf();
         let (file, source) = read(&workspace)?;
-        let in_file = |error: Error| Error::new(format!("{source}: {error}"));
-        let (switches, options) = rule_tables(&file.rules).map_err(in_file)?;
-        let models = parse_models(&file).map_err(in_file)?;
-        let selected = select(configuration, &file, &switches).map_err(in_file)?;
+        let (switches, options) =
+            rule_tables(file.rules).map_err(|error| prefix_source(&source, error))?;
+        let models = parse_models(file.models, &file.disable_models)
+            .map_err(|error| prefix_source(&source, error))?;
+        let selected = select(
+            configuration,
+            file.only.as_deref(),
+            file.profile.as_ref(),
+            &file.ignore,
+            &switches,
+        )
+        .map_err(|error| prefix_source(&source, error))?;
+        let exclude_paths = file
+            .exclude_paths
+            .into_iter()
+            .chain(xtask.filter(|_| !file.include_xtask))
+            .map(|pattern| GlobPattern::new(&pattern))
+            .collect();
+        let generated = file
+            .generated
+            .into_iter()
+            .map(|pattern| GlobPattern::new(&pattern))
+            .collect();
         Ok(Settings {
             workspace,
             selected,
             options,
             models,
-            exclude_paths: file
-                .exclude_paths
-                .into_iter()
-                .chain(xtask.filter(|_| !file.include_xtask))
-                .collect(),
-            generated: file.generated,
+            exclude_paths,
+            generated,
         })
     }
 
@@ -227,18 +242,15 @@ impl Settings {
         &self.models
     }
 
-    #[must_use]
-    pub fn excluded(&self, file: &str) -> bool {
+    fn excluded(&self, file: &str) -> bool {
         self.exclude_paths
             .iter()
-            .any(|pattern| matches_path(pattern, file))
+            .any(|pattern| pattern.matches(file))
     }
 
     #[must_use]
     pub fn generated(&self, file: &str) -> bool {
-        self.generated
-            .iter()
-            .any(|pattern| matches_path(pattern, file))
+        self.generated.iter().any(|pattern| pattern.matches(file))
     }
 
     /// Code that no finding is about: excluded paths and generated files.
@@ -248,32 +260,61 @@ impl Settings {
     }
 }
 
+fn prefix_source(source: &str, error: Error) -> Error {
+    match error {
+        Error::Config(message) => Error::config(format!("{source}: {message}")),
+        Error::Toml {
+            source_name,
+            source: err,
+        } => Error::toml(format!("{source}: {source_name}"), err),
+        other => other,
+    }
+}
+
 /// The settings of the workspace and where they come from: the `[workspace.metadata.korsai]`
 /// (or `[package.metadata.korsai]`) table of the root `Cargo.toml`, or korsai.toml, read for
-/// the workspaces that adopted korsai before the table. Neither is the default settings; both
-/// is an error.
+/// the workspaces that adopted korsai before the table. Neither is the default settings; more
+/// than one is an error.
 fn read(workspace: &Path) -> Result<(File, String), Error> {
     let path = workspace.join(FILE_NAME);
     let own = text(&path)?
         .map(|text| {
-            toml::from_str::<File>(&text).map_err(|error| format!("{}: {error}", path.display()))
+            toml::from_str::<File>(&text)
+                .map_err(|error| Error::toml(path.display().to_string(), error))
         })
         .transpose()?;
     let manifest = workspace.join("Cargo.toml");
-    let table = match text(&manifest)? {
+    let mut table = match text(&manifest)? {
         Some(text) => toml::from_str::<toml::Table>(&text)
-            .map_err(|error| format!("{}: {error}", manifest.display()))?,
+            .map_err(|error| Error::toml(manifest.display().to_string(), error))?,
         None => toml::Table::new(),
     };
-    let section = ["workspace", "package"].into_iter().find_map(|owner| {
-        let value = table.get(owner)?.get("metadata")?.get("korsai")?;
+    let take_section = |table: &mut toml::Table, owner: &str| -> Option<(String, toml::Value)> {
+        let value = table
+            .get_mut(owner)?
+            .as_table_mut()?
+            .get_mut("metadata")?
+            .as_table_mut()?
+            .remove("korsai")?;
         Some((
             format!("{} [{owner}.metadata.korsai]", manifest.display()),
-            value.clone(),
+            value,
         ))
-    });
+    };
+    let workspace_section = take_section(&mut table, "workspace");
+    let package_section = take_section(&mut table, "package");
+    let section = match (workspace_section, package_section) {
+        (Some((ws_source, _)), Some((pkg_source, _))) => {
+            return Err(Error::config(format!(
+                "korsai settings are in both {ws_source} and {pkg_source}: keep one"
+            )));
+        }
+        (Some(ws), None) => Some(ws),
+        (None, Some(pkg)) => Some(pkg),
+        (None, None) => None,
+    };
     match (own, section) {
-        (Some(_), Some((source, _))) => Err(Error::new(format!(
+        (Some(_), Some((source, _))) => Err(Error::config(format!(
             "korsai settings are in both {} and {source}: keep one",
             path.display()
         ))),
@@ -281,7 +322,7 @@ fn read(workspace: &Path) -> Result<(File, String), Error> {
         (None, Some((source, value))) => {
             let file = value
                 .try_into::<File>()
-                .map_err(|error| format!("{source}: {error}"))?;
+                .map_err(|error| Error::toml(source.clone(), error))?;
             Ok((file, source))
         }
         (None, None) => Ok((File::default(), path.display().to_string())),
@@ -293,74 +334,72 @@ fn text(path: &Path) -> Result<Option<String>, Error> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Error::new(format!(
-            "cannot read {}: {error}",
-            path.display()
-        ))),
+        Err(error) => Err(Error::io(format!("cannot read {}", path.display()), error)),
     }
 }
 
 /// Reads each `[rules.<name>]` table: its `enabled` switch, and the options of that rule.
 fn rule_tables(
-    tables: &BTreeMap<String, toml::Table>,
+    tables: BTreeMap<String, toml::Table>,
 ) -> Result<(Vec<(Lint, bool)>, RuleOptions), Error> {
     let mut switches = Vec::new();
     let mut options = RuleOptions::default();
-    for (name, table) in tables {
-        let in_table = |error: String| Error::new(format!("[rules.{name}]: {error}"));
-        let lint = parse_rule(name).map_err(|error| in_table(error.to_string()))?;
-        let mut table = table.clone();
+    for (name, mut table) in tables {
+        let section = format!("[rules.{name}]");
+        let lint = parse_rule(&name).map_err(|error| prefix_source(&section, error))?;
         if let Some(enabled) = table.remove("enabled") {
             let enabled = enabled
                 .try_into::<bool>()
-                .map_err(|error| in_table(format!("`enabled`: {}", error.message())))?;
+                .map_err(|error| Error::toml(format!("{section}: `enabled`"), error))?;
             switches.push((lint, enabled));
         }
         match lint {
             Lint::PanicReachableFromPub => {
-                options.panic_reachable_from_pub = typed(table).map_err(in_table)?;
+                options.panic_reachable_from_pub = typed(table, &section)?;
             }
-            Lint::SingleImplTrait => options.single_impl_trait = typed(table).map_err(in_table)?,
-            Lint::ShimReexport => options.shim_reexport = typed(table).map_err(in_table)?,
-            _ => typed::<NoOptions>(table).map(|_| ()).map_err(in_table)?,
+            Lint::SingleImplTrait => options.single_impl_trait = typed(table, &section)?,
+            Lint::ShimReexport => options.shim_reexport = typed(table, &section)?,
+            _ => {
+                let _: NoOptions = typed(table, &section)?;
+            }
         }
     }
     Ok((switches, options))
 }
 
-fn typed<T: DeserializeOwned>(table: toml::Table) -> Result<T, String> {
+fn typed<T: DeserializeOwned>(table: toml::Table, section: &str) -> Result<T, Error> {
     table
         .try_into()
-        .map_err(|error: toml::de::Error| error.message().to_owned())
+        .map_err(|error| Error::toml(section, error))
 }
 
-fn parse_models(file: &File) -> Result<ModelsConfig, Error> {
+fn parse_models(
+    models: Option<toml::Value>,
+    disable_models: &[String],
+) -> Result<ModelsConfig, Error> {
     let mut config = ModelsConfig {
-        disable_models: file
-            .disable_models
+        disable_models: disable_models
             .iter()
             .map(|name| normalize_crate_name(name))
             .collect(),
         ..ModelsConfig::default()
     };
-    let Some(value) = &file.models else {
+    let Some(value) = models else {
         return Ok(config);
     };
     match value {
         toml::Value::Array(_) => {
             config.files = value
-                .clone()
                 .try_into::<Vec<String>>()
-                .map_err(|error| Error::new(format!("`models`: {}", error.message())))?;
+                .map_err(|error| Error::toml("`models`", error))?;
         }
         toml::Value::Table(_) => {
             config.inline = value
-                .clone()
                 .try_into::<InlineModels>()
-                .map_err(|error| Error::new(format!("[models]: {}", error.message())))?;
+                .map_err(|error| Error::toml("[models]", error))?;
         }
         _ => {
-            return Err(Error::new(
+            return Err(Error::config(
                 "`models` must be a list of file paths or a `[models]` table",
             ));
         }
@@ -370,9 +409,36 @@ fn parse_models(file: &File) -> Result<ModelsConfig, Error> {
 
 fn select(
     configuration: &Configuration,
-    file: &File,
+    file_only: Option<&[String]>,
+    file_profile: Option<&Names>,
+    file_ignore: &[String],
     switches: &[(Lint, bool)],
 ) -> Result<BTreeSet<Lint>, Error> {
+    // Validate the config file unconditionally before applying CLI overrides.
+    if file_only.is_some() && file_profile.is_some() {
+        return Err(Error::config("set `profile` or `only`, not both"));
+    }
+    let validated_only = file_only
+        .map(|only| {
+            only.iter()
+                .map(|name| parse_rule(name))
+                .collect::<Result<BTreeSet<_>, _>>()
+        })
+        .transpose()?;
+    let validated_profiles = file_profile
+        .map(|names| {
+            let mut profiles = Vec::new();
+            for name in names.list() {
+                profiles.extend_from_slice(parse_profile(name)?);
+            }
+            Ok::<_, Error>(profiles)
+        })
+        .transpose()?;
+    let validated_ignored: Vec<Lint> = file_ignore
+        .iter()
+        .map(|name| parse_rule(name))
+        .collect::<Result<_, _>>()?;
+
     if !configuration.only.is_empty() {
         return Ok(configuration
             .only
@@ -381,21 +447,14 @@ fn select(
             .copied()
             .collect());
     }
-    let mut selected = match (&file.only, &file.profile) {
-        _ if !configuration.profiles.is_empty() => in_profiles(&configuration.profiles),
-        (Some(_), Some(_)) => return Err(Error::new("set `profile` or `only`, not both")),
-        (Some(only), None) => only
-            .iter()
-            .map(|name| parse_rule(name))
-            .collect::<Result<_, _>>()?,
-        (None, Some(names)) => {
-            let mut profiles = Vec::new();
-            for name in names.list() {
-                profiles.extend(parse_profile(name)?);
-            }
-            in_profiles(&profiles)
-        }
-        (None, None) => RULES.iter().map(|rule| rule.lint).collect(),
+    let mut selected = if !configuration.profiles.is_empty() {
+        in_profiles(&configuration.profiles)
+    } else if let Some(only) = validated_only {
+        only
+    } else if let Some(profiles) = validated_profiles {
+        in_profiles(&profiles)
+    } else {
+        RULES.iter().map(|rule| rule.lint).collect()
     };
     for &(lint, enabled) in switches {
         if enabled {
@@ -404,8 +463,8 @@ fn select(
             selected.remove(&lint);
         }
     }
-    for name in &file.ignore {
-        selected.remove(&parse_rule(name)?);
+    for lint in validated_ignored {
+        selected.remove(&lint);
     }
     for lint in &configuration.ignored {
         selected.remove(lint);
@@ -421,48 +480,85 @@ fn in_profiles(profiles: &[Profile]) -> BTreeSet<Lint> {
         .collect()
 }
 
-/// Whether `path` or one of its ancestor directories matches the glob
-/// `pattern`: `*` and `?` stay within one path segment, `**` spans any number.
-fn matches_path(pattern: &str, path: &str) -> bool {
-    let pattern: Vec<&str> = pattern
-        .trim_matches('/')
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect();
-    let path: Vec<&str> = path.split('/').collect();
-    (1..=path.len()).any(|end| {
-        path.get(..end)
-            .is_some_and(|ancestor| segments(&pattern, ancestor))
-    })
-}
-
-fn segments(pattern: &[&str], path: &[&str]) -> bool {
-    match pattern.split_first() {
-        None => path.is_empty(),
-        Some((&"**", rest)) => {
-            (0..=path.len()).any(|skip| path.get(skip..).is_some_and(|tail| segments(rest, tail)))
+/// Iterative two-pointer segment matcher where `**` matches zero or more path segments.
+fn match_segments(mut pattern: &[String], mut path: &[&str]) -> bool {
+    let mut star: Option<(&[String], &[&str])> = None;
+    loop {
+        if let Some((first_p, rest_p)) = pattern.split_first() {
+            if first_p == "**" {
+                pattern = rest_p;
+                star = Some((rest_p, path));
+                continue;
+            }
+            if let Some((&first_t, rest_t)) = path.split_first()
+                && match_chars(first_p, first_t)
+            {
+                pattern = rest_p;
+                path = rest_t;
+                continue;
+            }
+        } else if path.is_empty() {
+            return true;
         }
-        Some((first, rest)) => path.split_first().is_some_and(|(segment, others)| {
-            glob(first.as_bytes(), segment.as_bytes()) && segments(rest, others)
-        }),
+        if let Some((star_p, star_t)) = star
+            && let Some((_, next_t)) = star_t.split_first()
+        {
+            pattern = star_p;
+            path = next_t;
+            star = Some((star_p, next_t));
+        } else {
+            return false;
+        }
     }
 }
 
-fn glob(pattern: &[u8], text: &[u8]) -> bool {
-    match pattern.split_first() {
-        None => text.is_empty(),
-        Some((b'*', rest)) => {
-            (0..=text.len()).any(|skip| text.get(skip..).is_some_and(|tail| glob(rest, tail)))
+/// Iterative two-pointer glob matcher over Unicode `char`s (`*` = 0+, `?` = 1 char).
+fn match_chars(mut pattern: &str, mut text: &str) -> bool {
+    let mut star: Option<(&str, &str)> = None;
+    loop {
+        if let Some((pc, rest_p)) = split_first_char(pattern) {
+            if pc == '*' {
+                pattern = rest_p;
+                star = Some((rest_p, text));
+                continue;
+            }
+            if let Some((tc, rest_t)) = split_first_char(text)
+                && (pc == '?' || pc == tc)
+            {
+                pattern = rest_p;
+                text = rest_t;
+                continue;
+            }
+        } else if text.is_empty() {
+            return true;
         }
-        Some((&expected, rest)) => text.split_first().is_some_and(|(&actual, others)| {
-            (expected == b'?' || expected == actual) && glob(rest, others)
-        }),
+        if let Some((star_p, star_t)) = star
+            && let Some((_, next_t)) = split_first_char(star_t)
+        {
+            pattern = star_p;
+            text = next_t;
+            star = Some((star_p, next_t));
+        } else {
+            return false;
+        }
     }
+}
+
+fn split_first_char(text: &str) -> Option<(char, &str)> {
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    Some((first, chars.as_str()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{File, matches_path, parse_models};
+    use super::{File, GlobPattern, parse_models, rule_tables, select};
+    use crate::config::Configuration;
+    use crate::diagnostic::Lint;
+
+    fn matches_path(pattern: &str, path: &str) -> bool {
+        GlobPattern::new(pattern).matches(path)
+    }
 
     #[test]
     fn globs_match_files_and_directories() {
@@ -481,6 +577,79 @@ mod tests {
     }
 
     #[test]
+    fn globs_handle_unicode_question_mark_and_many_wildcards_without_blowup() {
+        // `?` matches a single multi-byte Unicode character, not a single UTF-8 byte.
+        assert!(matches_path("src/l?b.rs", "src/lжb.rs"));
+        assert!(matches_path("src/?.rs", "src/🦀.rs"));
+        assert!(!matches_path("src/?.rs", "src/🦀🦀.rs"));
+
+        // Multiple `*` and `**` wildcards finish in polynomial time on non-matching input.
+        let many_stars = "*a".repeat(20) + "b";
+        let input = "a".repeat(40);
+        assert!(!matches_path(&many_stars, &input));
+
+        let many_doublestars = "**/a/".repeat(12) + "b.rs";
+        let deep_path = "a/".repeat(25) + "c.rs";
+        assert!(!matches_path(&many_doublestars, &deep_path));
+        assert!(matches_path("**/a/**/b/*.rs", "x/a/y/z/b/file.rs"));
+    }
+
+    #[test]
+    fn config_is_validated_even_when_cli_overrides_selection() {
+        let cfg = Configuration {
+            only: vec![Lint::Tangle],
+            ..Configuration::default()
+        };
+        let bad_profile: File = toml::from_str("profile = \"bogus\"\n").unwrap();
+        let err = select(
+            &cfg,
+            bad_profile.only.as_deref(),
+            bad_profile.profile.as_ref(),
+            &bad_profile.ignore,
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown profile `bogus`"), "{err}");
+
+        let both: File = toml::from_str("profile = \"slop\"\nonly = [\"tangle\"]\n").unwrap();
+        let err = select(
+            &cfg,
+            both.only.as_deref(),
+            both.profile.as_ref(),
+            &both.ignore,
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not both"), "{err}");
+    }
+
+    #[test]
+    fn rejects_both_workspace_and_package_metadata_tables() {
+        let dir = std::env::temp_dir().join(format!("korsai-both-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"
+[workspace.metadata.korsai]
+profile = "slop"
+
+[package.metadata.korsai]
+profile = "architecture"
+"#,
+        )
+        .unwrap();
+        let err = super::read(&dir).err().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            err.to_string().contains("keep one")
+                && err.to_string().contains("[workspace.metadata.korsai]")
+                && err.to_string().contains("[package.metadata.korsai]"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn models_list_and_disable_models_parse_and_normalize() {
         let file: File = toml::from_str(
             r#"
@@ -489,7 +658,7 @@ disable_models = ["hmac", "serde-json"]
 "#,
         )
         .unwrap();
-        let models = parse_models(&file).unwrap();
+        let models = parse_models(file.models, &file.disable_models).unwrap();
         assert_eq!(models.files, vec!["models/a.toml", "models/b.toml"]);
         assert!(models.disable_models.contains("hmac"));
         assert!(models.disable_models.contains("serde_json"));
@@ -517,7 +686,7 @@ calls = ["custom::sync_io"]
 "#,
         )
         .unwrap();
-        let models = parse_models(&file).unwrap();
+        let models = parse_models(file.models, &file.disable_models).unwrap();
         assert_eq!(models.inline.files, vec!["extra.toml"]);
         assert!(models.inline.time_in_test.sleep.contains("custom::sleep"));
         assert!(models.inline.time_in_test.now.contains("custom::now"));
@@ -535,11 +704,11 @@ calls = ["custom::sync_io"]
     #[test]
     fn unknown_field_or_bad_type_in_models_is_rejected() {
         let bad_field: File = toml::from_str("[models.panics]\nbogus = [\"a::b\"]\n").unwrap();
-        let err = parse_models(&bad_field).unwrap_err();
+        let err = parse_models(bad_field.models, &bad_field.disable_models).unwrap_err();
         assert!(err.to_string().contains("unknown field"), "{err}");
 
         let bad_type: File = toml::from_str("models = 123\n").unwrap();
-        let err = parse_models(&bad_type).unwrap_err();
+        let err = parse_models(bad_type.models, &bad_type.disable_models).unwrap_err();
         assert!(err.to_string().contains("list of file paths"), "{err}");
     }
 
@@ -553,7 +722,7 @@ ignore_error_types = ["std::sync::PoisonError"]
 "#,
         )
         .unwrap();
-        let (_, options) = super::rule_tables(&file.rules).unwrap();
+        let (_, options) = rule_tables(file.rules).unwrap();
         assert_eq!(
             options.panic_reachable_from_pub.allow,
             vec![
@@ -576,7 +745,7 @@ ignore_error_types = ["std::sync::PoisonError"]
             ))
             .unwrap();
             assert!(
-                super::rule_tables(&bad.rules).is_err(),
+                rule_tables(bad.rules).is_err(),
                 "`{invalid}` should be rejected"
             );
         }

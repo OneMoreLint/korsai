@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use rustc_attr_ir::LangItem;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
@@ -21,6 +22,7 @@ use rustc_span::{Span, sym};
 use korsai::wire::{WireLockData, WireScalar};
 
 use crate::keys::KeyBuilder;
+use crate::paths;
 
 /// Methods that take a guard out of a lock.
 pub const ACQUIRING: [&str; 6] = [
@@ -70,7 +72,7 @@ const INTEGER_METHODS: [&str; 18] = [
 ];
 
 /// Methods of the comparison traits of primitive types.
-const COMPARISON_METHODS: [&str; 11] = [
+const COMPARISON_METHODS: [&str; 10] = [
     "min",
     "max",
     "cmp",
@@ -81,21 +83,16 @@ const COMPARISON_METHODS: [&str; 11] = [
     "le",
     "gt",
     "ge",
-    "clone",
 ];
 
 /// Methods of collections that read a length and nothing else.
 const LENGTH_METHODS: [&str; 2] = ["len", "is_empty"];
-const COLLECTIONS: [&str; 8] = [
-    "Vec",
-    "String",
-    "VecDeque",
-    "HashMap",
-    "HashSet",
-    "BTreeMap",
-    "BTreeSet",
-    "BinaryHeap",
-];
+
+const STD_LOCKS: &[&str] = &["std::sync::Mutex", "std::sync::RwLock"];
+const STD_LOCK_METHODS: &[&str] = &["std::sync::Mutex::*", "std::sync::RwLock::*"];
+const CONDVAR_METHODS: &[&str] = &["std::sync::Condvar::*"];
+const POISON_INTO_INNER: &[&str] = &["std::sync::PoisonError::into_inner"];
+const MIN_MAX: &[&str] = &["core::cmp::min", "core::cmp::max"];
 
 const CONDITION_VARIABLE: &str = "a condition variable waits or notifies while this lock is held";
 
@@ -111,7 +108,10 @@ pub struct Blocker {
 /// What the analysis knows about a workspace function that code under a guard calls.
 pub enum Known {
     Running,
-    Done(Option<Blocker>),
+    Done {
+        blocker: Option<Blocker>,
+        callees: Vec<DefId>,
+    },
 }
 
 pub type Callees = HashMap<LocalDefId, Known>;
@@ -125,13 +125,20 @@ pub enum Lock {
     Opaque(String),
 }
 
+/// The first and last statement or expression that runs under a lock guard.
+#[derive(Clone, Copy)]
+pub struct LockScope {
+    pub start: Span,
+    pub end: Span,
+}
+
 pub struct Outcome {
     pub lock: Lock,
-    /// The `unwrap` or `expect` that takes the guard out of the result: its method name
-    /// through the closing parenthesis, and the whole call.
-    pub unwrapped: Option<(Span, Span)>,
+    /// The `unwrap` or `expect` that takes the guard out of the result, spanning from the
+    /// method name through the closing parenthesis of the call.
+    pub unwrapped: Option<Span>,
     /// The first and the last statement or expression that runs under the guard.
-    pub scope: Option<(Span, Span)>,
+    pub scope: Option<LockScope>,
     pub blocker: Option<Blocker>,
     pub callees: Vec<DefId>,
 }
@@ -152,12 +159,16 @@ impl Root<'_> {
     }
 }
 
+/// Where the live guard comes from: a bound local variable, or a temporary expression.
+#[derive(Clone, Copy)]
+enum GuardOrigin {
+    Local(HirId),
+    Temporary(HirId),
+}
+
 struct Live<'tcx> {
     roots: Vec<Root<'tcx>>,
-    /// The local that holds the guard.
-    guard: Option<HirId>,
-    /// The expression that yields a temporary guard.
-    source: Option<HirId>,
+    guard: GuardOrigin,
     /// Blocks whose locals drop while a temporary guard of their tail expression is live.
     drops_under: Vec<&'tcx Block<'tcx>>,
 }
@@ -189,7 +200,7 @@ pub fn acquisition<'a, 'tcx>(
         blocker: None,
         callees: Vec::new(),
     };
-    let taken = match guard_expr(tcx, call) {
+    let taken = match guard_expr(tcx, typeck, call) {
         Ok(taken) => taken,
         Err(reason) => {
             outcome.blocker = Some(Blocker {
@@ -211,15 +222,17 @@ pub fn acquisition<'a, 'tcx>(
         }
     };
     if let (Some(first), Some(last)) = (live.roots.first(), live.roots.last()) {
-        outcome.scope = Some((first.span(), last.span()));
+        outcome.scope = Some(LockScope {
+            start: first.span(),
+            end: last.span(),
+        });
     }
     let mut scan = Scan {
         tcx,
         typeck,
         keys,
         known,
-        guard: live.guard,
-        source: live.source,
+        guard: Some(live.guard),
         blocker: None,
         callees: Vec::new(),
     };
@@ -241,9 +254,18 @@ pub fn acquisition<'a, 'tcx>(
     outcome
 }
 
-fn is_std_lock(tcx: TyCtxt<'_>, did: DefId) -> bool {
-    tcx.crate_name(did.krate) == sym::std
-        && matches!(tcx.item_name(did).as_str(), "Mutex" | "RwLock")
+fn is_std_lock(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    paths::matches(tcx, def_id, STD_LOCKS)
+}
+
+fn is_collection(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    tcx.is_lang_item(def_id, LangItem::String)
+        || tcx.get_diagnostic_name(def_id).is_some_and(|name| {
+            matches!(
+                name.as_str(),
+                "Vec" | "VecDeque" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet" | "BinaryHeap"
+            )
+        })
 }
 
 /// Whether `expr` is a field of a lock type, by value, that is used other than to take a
@@ -270,30 +292,13 @@ pub fn identity<'a, 'tcx>(
     receiver: &'tcx Expr<'tcx>,
 ) -> Lock {
     let ty = typeck.expr_ty(receiver);
-    let ExprKind::Field(base, _) = receiver.kind else {
-        return Lock::Opaque(
-            match ty.kind() {
-                ty::Ref(..) => "the lock is behind a reference",
-                ty::Adt(adt, _) if is_std_lock(tcx, adt.did()) => {
-                    "the lock is a local, a parameter or a `static`, not a field of a struct"
-                }
-                ty::Adt(..) => {
-                    "the lock is held through a pointer such as an `Arc`, not as a field of a struct"
-                }
-                _ => "the lock is not a plain field of a struct",
-            }
-            .to_owned(),
-        );
-    };
     let ty::Adt(lock, lock_args) = ty.kind() else {
-        return Lock::Opaque(
-            if matches!(ty.kind(), ty::Ref(..)) {
-                "the lock is behind a reference"
-            } else {
-                "the lock is not a plain field of a struct"
-            }
-            .to_owned(),
-        );
+        let reason = if matches!(ty.kind(), ty::Ref(..)) {
+            "the lock is behind a reference"
+        } else {
+            "the lock is not a plain field of a struct"
+        };
+        return Lock::Opaque(reason.to_owned());
     };
     if !is_std_lock(tcx, lock.did()) {
         return Lock::Opaque(
@@ -301,6 +306,11 @@ pub fn identity<'a, 'tcx>(
                 .to_owned(),
         );
     }
+    let ExprKind::Field(base, _) = receiver.kind else {
+        return Lock::Opaque(
+            "the lock is a local, a parameter or a `static`, not a field of a struct".to_owned(),
+        );
+    };
     let ty::Adt(owner, _) = typeck.expr_ty_adjusted(base).peel_refs().kind() else {
         return Lock::Opaque(
             "the lock is a field of a tuple or another type that is not a struct".to_owned(),
@@ -322,7 +332,7 @@ pub fn identity<'a, 'tcx>(
 }
 
 /// The lock that the field `field` of the struct `owner` holds, with `guarded` as its data.
-pub fn field_lock<'a, 'tcx>(
+fn field_lock<'a, 'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     owner: ty::AdtDef<'tcx>,
@@ -470,10 +480,7 @@ fn scalars_in<'tcx>(
         ty::Adt(adt, _)
             if adt.is_enum()
                 && !adt.variants().is_empty()
-                && adt
-                    .variants()
-                    .iter()
-                    .all(|variant| variant.fields.is_empty())
+                && adt.is_payloadfree()
                 && tcx.generics_of(adt.did()).own_params.is_empty() =>
         {
             let bits = adt
@@ -521,11 +528,15 @@ fn scalars_in<'tcx>(
 struct Taken<'tcx> {
     /// The expression that yields the guard.
     expr: &'tcx Expr<'tcx>,
-    unwrapped: Option<(Span, Span)>,
+    unwrapped: Option<Span>,
 }
 
 /// How the result of the lock call becomes a guard, or why it does not.
-fn guard_expr<'tcx>(tcx: TyCtxt<'tcx>, call: &'tcx Expr<'tcx>) -> Result<Taken<'tcx>, String> {
+fn guard_expr<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    call: &'tcx Expr<'tcx>,
+) -> Result<Taken<'tcx>, String> {
     let Node::Expr(parent) = tcx.parent_hir_node(call.hir_id) else {
         return Err("the result of the lock call is not used as an expression".to_owned());
     };
@@ -536,12 +547,18 @@ fn guard_expr<'tcx>(tcx: TyCtxt<'tcx>, call: &'tcx Expr<'tcx>) -> Result<Taken<'
             match segment.ident.as_str() {
                 "unwrap" | "expect" => Ok(Taken {
                     expr: parent,
-                    unwrapped: Some((fn_span, parent.span)),
+                    unwrapped: Some(fn_span.to(parent.span)),
                 }),
-                "unwrap_or_else" if args.first().is_some_and(takes_inner) => Ok(Taken {
-                    expr: parent,
-                    unwrapped: None,
-                }),
+                "unwrap_or_else"
+                    if args
+                        .first()
+                        .is_some_and(|arg| takes_inner(tcx, typeck, arg)) =>
+                {
+                    Ok(Taken {
+                        expr: parent,
+                        unwrapped: None,
+                    })
+                }
                 other => Err(format!(
                     "the result of the lock call goes to `.{other}()`, which korsai does not follow"
                 )),
@@ -554,15 +571,59 @@ fn guard_expr<'tcx>(tcx: TyCtxt<'tcx>, call: &'tcx Expr<'tcx>) -> Result<Taken<'
     }
 }
 
-/// `PoisonError::into_inner`, or a closure.
-fn takes_inner(arg: &Expr<'_>) -> bool {
+/// `PoisonError::into_inner`, or a closure that only calls `PoisonError::into_inner` on its
+/// parameter (`|e| e.into_inner()` or `|e| PoisonError::into_inner(e)`).
+fn takes_inner(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, arg: &Expr<'_>) -> bool {
+    let is_into_inner_path = |expr: &Expr<'_>| {
+        let ExprKind::Path(ref qpath) = expr.kind else {
+            return false;
+        };
+        matches!(
+            typeck.qpath_res(qpath, expr.hir_id),
+            Res::Def(DefKind::Fn | DefKind::AssocFn, def_id)
+                if paths::matches(tcx, def_id, POISON_INTO_INNER)
+        )
+    };
     match arg.kind {
-        ExprKind::Path(QPath::Resolved(_, path)) => path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident.as_str() == "into_inner"),
-        ExprKind::Path(QPath::TypeRelative(_, segment)) => segment.ident.as_str() == "into_inner",
-        ExprKind::Closure(_) => true,
+        ExprKind::Path(_) => is_into_inner_path(arg),
+        ExprKind::Closure(closure) => {
+            let body = tcx.hir_body(closure.body);
+            let [param] = body.params else {
+                return false;
+            };
+            let PatKind::Binding(_, err_local, _, None) = param.pat.kind else {
+                return false;
+            };
+            let mut expr = body.value;
+            loop {
+                match expr.kind {
+                    ExprKind::DropTemps(inner) => expr = inner,
+                    ExprKind::Block(block, None) if block.stmts.is_empty() => {
+                        let Some(tail) = block.expr else {
+                            return false;
+                        };
+                        expr = tail;
+                    }
+                    _ => break,
+                }
+            }
+            let is_err_local = |e: &Expr<'_>| {
+                matches!(
+                    e.kind,
+                    ExprKind::Path(QPath::Resolved(None, path))
+                        if path.res == Res::Local(err_local)
+                )
+            };
+            match expr.kind {
+                ExprKind::MethodCall(_, receiver, [], _) if is_err_local(receiver) => typeck
+                    .type_dependent_def_id(expr.hir_id)
+                    .is_some_and(|def_id| paths::matches(tcx, def_id, POISON_INTO_INNER)),
+                ExprKind::Call(callee, [call_arg]) if is_err_local(call_arg) => {
+                    is_into_inner_path(callee)
+                }
+                _ => false,
+            }
+        }
         _ => false,
     }
 }
@@ -599,8 +660,7 @@ fn live_range<'tcx>(tcx: TyCtxt<'tcx>, guard: &'tcx Expr<'tcx>) -> Result<Live<'
         }
         return Ok(Live {
             roots,
-            guard: Some(binding),
-            source: None,
+            guard: GuardOrigin::Local(binding),
             drops_under: Vec::new(),
         });
     }
@@ -621,7 +681,7 @@ fn drops_local(tcx: TyCtxt<'_>, stmt: &Stmt<'_>, binding: HirId) -> bool {
     let ExprKind::Path(QPath::Resolved(None, arg_path)) = arg.kind else {
         return false;
     };
-    matches!(callee_path.res, Res::Def(DefKind::Fn, did) if tcx.is_diagnostic_item(sym::mem_drop, did))
+    matches!(callee_path.res, Res::Def(DefKind::Fn, def_id) if tcx.is_diagnostic_item(sym::mem_drop, def_id))
         && matches!(arg_path.res, Res::Local(id) if id == binding)
 }
 
@@ -698,8 +758,7 @@ fn temporary<'tcx>(tcx: TyCtxt<'tcx>, guard: &'tcx Expr<'tcx>) -> Result<Live<'t
             }
             return Ok(Live {
                 roots: vec![root],
-                guard: None,
-                source: Some(guard.hir_id),
+                guard: GuardOrigin::Temporary(guard.hir_id),
                 drops_under: through_tails,
             });
         }
@@ -754,17 +813,25 @@ struct Scan<'a, 'tcx> {
     typeck: &'tcx TypeckResults<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     known: &'a mut Callees,
-    guard: Option<HirId>,
-    source: Option<HirId>,
+    guard: Option<GuardOrigin>,
     blocker: Option<Blocker>,
     callees: Vec<DefId>,
 }
 
 impl<'tcx> Scan<'_, 'tcx> {
-    fn block(&mut self, reason: impl Into<String>, span: Span) {
+    fn block(&mut self, reason: &'static str, span: Span) {
         if self.blocker.is_none() {
             self.blocker = Some(Blocker {
-                reason: reason.into(),
+                reason: reason.to_owned(),
+                span,
+            });
+        }
+    }
+
+    fn block_with(&mut self, reason: impl FnOnce() -> String, span: Span) {
+        if self.blocker.is_none() {
+            self.blocker = Some(Blocker {
+                reason: reason(),
                 span,
             });
         }
@@ -779,14 +846,14 @@ impl<'tcx> Scan<'_, 'tcx> {
     }
 
     fn is_guard(&self, expr: &Expr<'_>) -> bool {
-        if Some(expr.hir_id) == self.source {
-            return true;
+        match self.guard {
+            Some(GuardOrigin::Temporary(source)) => expr.hir_id == source,
+            Some(GuardOrigin::Local(local)) => matches!(
+                expr.kind,
+                ExprKind::Path(QPath::Resolved(None, path)) if path.res == Res::Local(local)
+            ),
+            None => false,
         }
-        matches!(
-            expr.kind,
-            ExprKind::Path(QPath::Resolved(None, path))
-                if matches!(path.res, Res::Local(id) if Some(id) == self.guard)
-        )
     }
 
     fn primitive(ty: Ty<'_>) -> bool {
@@ -853,8 +920,10 @@ impl<'tcx> Scan<'_, 'tcx> {
                 let waits = matches!(
                     callee.kind,
                     ExprKind::Path(ref qpath)
-                        if matches!(self.typeck.qpath_res(qpath, callee.hir_id), Res::Def(_, did)
-                            if self.tcx.def_path_str(did).contains("Condvar"))
+                        if matches!(
+                            self.typeck.qpath_res(qpath, callee.hir_id),
+                            Res::Def(_, def_id) if paths::matches(self.tcx, def_id, CONDVAR_METHODS)
+                        )
                 );
                 self.block(guard_passed(waits), expr.span);
             }
@@ -862,7 +931,7 @@ impl<'tcx> Scan<'_, 'tcx> {
                 let waits = self
                     .typeck
                     .type_dependent_def_id(parent.hir_id)
-                    .is_some_and(|did| self.tcx.def_path_str(did).contains("Condvar"));
+                    .is_some_and(|def_id| paths::matches(self.tcx, def_id, CONDVAR_METHODS));
                 self.block(guard_passed(waits), expr.span);
             }
             _ => self.block("the guard is moved, returned or stored", expr.span),
@@ -872,7 +941,7 @@ impl<'tcx> Scan<'_, 'tcx> {
     fn path(&mut self, expr: &'tcx Expr<'tcx>, qpath: &QPath<'tcx>) {
         match self.typeck.qpath_res(qpath, expr.hir_id) {
             Res::Local(id) => {
-                if Some(id) == self.guard {
+                if matches!(self.guard, Some(GuardOrigin::Local(guard)) if guard == id) {
                     self.guard_use(expr);
                 }
             }
@@ -905,9 +974,8 @@ impl<'tcx> Scan<'_, 'tcx> {
         if let ExprKind::Path(ref qpath) = callee.kind {
             match self.typeck.qpath_res(qpath, callee.hir_id) {
                 Res::Def(DefKind::Ctor(..), _) | Res::SelfCtor(_) => {}
-                Res::Def(DefKind::Fn | DefKind::AssocFn, did) => {
-                    let operands: Vec<&'tcx Expr<'tcx>> = args.iter().collect();
-                    self.callee(expr.span, did, &operands);
+                Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) => {
+                    self.callee(expr.span, def_id, None, args);
                 }
                 Res::Local(_) => self.block(
                     "a call through a closure, a function pointer or `dyn`",
@@ -930,47 +998,66 @@ impl<'tcx> Scan<'_, 'tcx> {
         }
     }
 
-    fn callee(&mut self, span: Span, did: DefId, operands: &[&'tcx Expr<'tcx>]) {
-        if self.pure_std(did, operands) {
+    fn callee(
+        &mut self,
+        span: Span,
+        def_id: DefId,
+        receiver: Option<&'tcx Expr<'tcx>>,
+        args: &'tcx [Expr<'tcx>],
+    ) {
+        if self.pure_std(def_id, receiver, args) {
             return;
         }
-        let path = self.tcx.def_path_str(did);
-        if path.contains("Condvar") {
+        let tcx = self.tcx;
+        if paths::matches(tcx, def_id, CONDVAR_METHODS) {
             self.block(CONDITION_VARIABLE, span);
-        } else if path.contains("sync::Mutex") || path.contains("sync::RwLock") {
+        } else if paths::matches(tcx, def_id, STD_LOCK_METHODS) {
             self.block("another lock is taken while this lock is held", span);
-        } else if self.tcx.trait_of_assoc(did).is_some() {
-            self.block(format!("a call of the trait method `{path}`"), span);
-        } else if self.keys.is_workspace_def(did) {
-            match did.as_local() {
-                Some(local) => self.workspace_callee(span, local, &path),
-                None => self.block(
-                    format!("a call of `{path}` in another workspace crate"),
+        } else if tcx.trait_of_assoc(def_id).is_some() {
+            self.block_with(
+                || format!("a call of the trait method `{}`", tcx.def_path_str(def_id)),
+                span,
+            );
+        } else if self.keys.is_workspace_def(def_id) {
+            match def_id.as_local() {
+                Some(local) => self.workspace_callee(span, local),
+                None => self.block_with(
+                    || {
+                        format!(
+                            "a call of `{}` in another workspace crate",
+                            tcx.def_path_str(def_id)
+                        )
+                    },
                     span,
                 ),
             }
         } else {
-            self.block(
-                format!("a call of `{path}` from outside the workspace"),
+            self.block_with(
+                || {
+                    format!(
+                        "a call of `{}` from outside the workspace",
+                        tcx.def_path_str(def_id)
+                    )
+                },
                 span,
             );
         }
     }
 
     /// A function of the standard library that returns in every case on primitive types.
-    fn pure_std(&self, did: DefId, operands: &[&'tcx Expr<'tcx>]) -> bool {
+    fn pure_std(
+        &self,
+        def_id: DefId,
+        receiver: Option<&'tcx Expr<'tcx>>,
+        args: &'tcx [Expr<'tcx>],
+    ) -> bool {
         let tcx = self.tcx;
-        let krate = tcx.crate_name(did.krate);
-        if !matches!(krate.as_str(), "core" | "std" | "alloc") {
+        if !paths::is_std_crate(tcx, def_id.krate) {
             return false;
         }
-        let name = tcx.item_name(did);
+        let name = tcx.item_name(def_id);
         let name = name.as_str();
-        let primitive = !operands.is_empty()
-            && operands
-                .iter()
-                .all(|operand| Self::primitive(self.typeck.expr_ty_adjusted(operand).peel_refs()));
-        if let Some(imp) = tcx.inherent_impl_of_assoc(did) {
+        if let Some(imp) = tcx.inherent_impl_of_assoc(def_id) {
             let self_ty = tcx.type_of(imp).instantiate_identity().skip_normalization();
             return match self_ty.kind() {
                 ty::Int(_) | ty::Uint(_) => INTEGER_METHODS.contains(&name),
@@ -978,52 +1065,85 @@ impl<'tcx> Scan<'_, 'tcx> {
                     (tcx.is_diagnostic_item(sym::Option, adt.did())
                         || tcx.is_diagnostic_item(sym::Result, adt.did()))
                         && OPTION_METHODS.contains(&name)
-                        || LENGTH_METHODS.contains(&name)
-                            && COLLECTIONS.contains(&tcx.item_name(adt.did()).as_str())
+                        || LENGTH_METHODS.contains(&name) && is_collection(tcx, adt.did())
                 }
                 ty::Slice(_) | ty::Str => LENGTH_METHODS.contains(&name),
                 _ => false,
             };
         }
-        if let Some(trait_did) = tcx.trait_of_assoc(did) {
-            return matches!(
-                tcx.item_name(trait_did).as_str(),
-                "Ord" | "PartialOrd" | "PartialEq" | "Clone"
-            ) && primitive
-                && COMPARISON_METHODS.contains(&name);
+        let all_primitive = || {
+            (receiver.is_some() || !args.is_empty())
+                && receiver.into_iter().chain(args.iter()).all(|operand| {
+                    Self::primitive(self.typeck.expr_ty_adjusted(operand).peel_refs())
+                })
+        };
+        if let Some(trait_def_id) = tcx.trait_of_assoc(def_id) {
+            let allowed = if tcx.is_diagnostic_item(sym::Clone, trait_def_id) {
+                name == "clone"
+            } else {
+                tcx.get_diagnostic_name(trait_def_id)
+                    .is_some_and(|diag| matches!(diag, sym::Ord | sym::PartialOrd | sym::PartialEq))
+                    && COMPARISON_METHODS.contains(&name)
+            };
+            return allowed && all_primitive();
         }
-        matches!(name, "min" | "max") && primitive
+        paths::matches(tcx, def_id, MIN_MAX) && all_primitive()
     }
 
-    fn workspace_callee(&mut self, span: Span, local: LocalDefId, path: &str) {
+    fn workspace_callee(&mut self, span: Span, local: LocalDefId) {
         self.callees.push(local.to_def_id());
         let found = match self.known.get(&local) {
-            Some(Known::Done(found)) => found.clone(),
+            Some(Known::Done { blocker, callees }) => {
+                self.callees.extend_from_slice(callees);
+                blocker.clone()
+            }
             Some(Known::Running) => Some(Blocker {
                 reason: "a recursive call".to_owned(),
                 span,
             }),
             None => {
                 self.known.insert(local, Known::Running);
-                let found = self.analyze_body(local);
-                self.known.insert(local, Known::Done(found.clone()));
-                found
+                let (blocker, mut callees) = self.analyze_body(local);
+                callees
+                    .sort_unstable_by_key(|def_id| (def_id.krate.as_u32(), def_id.index.as_u32()));
+                callees.dedup();
+                self.callees.extend_from_slice(&callees);
+                self.known.insert(
+                    local,
+                    Known::Done {
+                        blocker: blocker.clone(),
+                        callees,
+                    },
+                );
+                blocker
             }
         };
         if let Some(found) = found {
-            let reason = format!("`{path}` runs {}", found.reason);
-            self.block(reason, found.span);
+            let tcx = self.tcx;
+            self.block_with(
+                || {
+                    format!(
+                        "`{}` runs {}",
+                        tcx.def_path_str(local.to_def_id()),
+                        found.reason
+                    )
+                },
+                found.span,
+            );
         }
     }
 
-    fn analyze_body(&mut self, local: LocalDefId) -> Option<Blocker> {
+    fn analyze_body(&mut self, local: LocalDefId) -> (Option<Blocker>, Vec<DefId>) {
         let tcx = self.tcx;
         let span = tcx.def_span(local);
         let refuse = |reason: &str| {
-            Some(Blocker {
-                reason: reason.to_owned(),
-                span,
-            })
+            (
+                Some(Blocker {
+                    reason: reason.to_owned(),
+                    span,
+                }),
+                Vec::new(),
+            )
         };
         if !matches!(tcx.def_kind(local), DefKind::Fn | DefKind::AssocFn) {
             return refuse("something that is not a function");
@@ -1037,20 +1157,20 @@ impl<'tcx> Scan<'_, 'tcx> {
         let Some(body) = tcx.hir_maybe_body_owned_by(local) else {
             return refuse("a function without a body");
         };
-        let saved = (
-            self.typeck,
-            self.guard.take(),
-            self.source.take(),
-            self.blocker.take(),
-        );
-        self.typeck = tcx.typeck(local);
+        let mut child = Scan {
+            tcx,
+            typeck: tcx.typeck(local),
+            keys: self.keys,
+            known: self.known,
+            guard: None,
+            blocker: None,
+            callees: Vec::new(),
+        };
         for param in body.params {
-            self.visit_pat(param.pat);
+            child.visit_pat(param.pat);
         }
-        self.visit_expr(body.value);
-        let found = self.blocker.take();
-        (self.typeck, self.guard, self.source, self.blocker) = saved;
-        found
+        child.visit_expr(body.value);
+        (child.blocker, child.callees)
     }
 
     fn operator(&mut self, expr: &'tcx Expr<'tcx>, operands: &[&'tcx Expr<'tcx>]) {
@@ -1108,8 +1228,8 @@ impl<'tcx> Scan<'_, 'tcx> {
             }
             ExprKind::Cast(operand, _) => {
                 let from = self.typeck.expr_ty(operand);
-                let fieldless = matches!(from.kind(), ty::Adt(adt, _)
-                    if adt.is_enum() && adt.variants().iter().all(|variant| variant.fields.is_empty()));
+                let fieldless =
+                    matches!(from.kind(), ty::Adt(adt, _) if adt.is_enum() && adt.is_payloadfree());
                 if !((Self::primitive(from) || fieldless)
                     && Self::primitive(self.typeck.expr_ty(expr)))
                 {
@@ -1146,7 +1266,7 @@ impl<'tcx> Visitor<'tcx> for Scan<'_, 'tcx> {
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        if Some(expr.hir_id) == self.source {
+        if matches!(self.guard, Some(GuardOrigin::Temporary(source)) if source == expr.hir_id) {
             return;
         }
         self.adjustments(expr);
@@ -1165,11 +1285,7 @@ impl<'tcx> Scan<'_, 'tcx> {
                     self.visit_expr(arg);
                 }
                 match self.typeck.type_dependent_def_id(expr.hir_id) {
-                    Some(did) => {
-                        let mut operands: Vec<&'tcx Expr<'tcx>> = vec![receiver];
-                        operands.extend(args.iter());
-                        self.callee(expr.span, did, &operands);
-                    }
+                    Some(def_id) => self.callee(expr.span, def_id, Some(receiver), args),
                     None => self.block("a method call that korsai cannot resolve", expr.span),
                 }
             }

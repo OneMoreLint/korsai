@@ -7,12 +7,13 @@ use serde::Deserialize;
 
 use super::cargo::{CargoCheck, toml_string};
 use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
+use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
 use crate::diagnostic::Error;
+use crate::models::normalize_crate_name;
 use crate::models::schema::ModelsConfig;
 use crate::wire::{
-    BUG_REPORT_URL, CrateFacts, PackageInfo, Role, StableHash, TargetInfo, TargetKind,
-    WorkspacePlan,
+    CrateFacts, PackageInfo, Role, StableHash, TargetInfo, TargetKind, WorkspacePlan,
 };
 
 #[derive(Deserialize)]
@@ -42,11 +43,26 @@ struct MetaPackage {
     features: BTreeMap<String, Vec<String>>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DepKind {
+    #[default]
+    Normal,
+    Dev,
+    Build,
+}
+
+fn deserialize_dep_kind<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<DepKind, D::Error> {
+    Ok(Option::<DepKind>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 struct MetaDep {
     name: String,
-    #[serde(default)]
-    kind: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_dep_kind")]
+    kind: DepKind,
     #[serde(default)]
     rename: Option<String>,
     #[serde(default)]
@@ -61,12 +77,12 @@ fn enabled() -> bool {
 
 pub(super) struct LoadedWorkspace {
     pub(super) crates: Vec<CrateFacts>,
-    pub(super) publishable_packages: HashSet<String>,
+    pub(super) publishable_packages: BTreeSet<String>,
     /// Publishable libraries that a registry would accept: `publish` names a registry, or the
     /// package has the `description` and `license` (or `license-file`) crates.io requires.
-    pub(super) registry_packages: HashSet<String>,
-    pub(super) dev_only_packages: HashSet<String>,
-    pub(super) build_only_packages: HashSet<String>,
+    pub(super) registry_packages: BTreeSet<String>,
+    pub(super) dev_only_packages: BTreeSet<String>,
+    pub(super) build_only_packages: BTreeSet<String>,
     pub(super) dependencies: Dependencies,
 }
 
@@ -157,21 +173,26 @@ pub(super) fn load(
         metadata,
         workspace_root,
     } = located;
+    let ws_members = WorkspaceMembers::from_metadata(&metadata);
     let WorkspaceTargets {
         packages,
         targets,
         publishable_packages,
         registry_packages,
-    } = collect_workspace_targets(&metadata, &workspace_root, &configuration.exclude)?;
+    } = collect_workspace_targets(&ws_members, &workspace_root, &configuration.exclude)?;
     let (dev_only_packages, build_only_packages) =
-        collect_non_production_packages(&metadata, &registry_packages);
-    let dependencies = collect_dependencies(&metadata, &dev_only_packages);
+        collect_non_production_packages(&ws_members, &registry_packages);
+    let dependencies = collect_dependencies(&ws_members, &dev_only_packages);
 
     let target_dir = workspace_root.join("target").join("korsai");
     let config_hash = fingerprint(configuration);
     let facts_dir = target_dir.join("facts").join(format!("{config_hash:016x}"));
-    fs::create_dir_all(&facts_dir)
-        .map_err(|e| format!("failed to create facts dir `{}`: {e}", facts_dir.display()))?;
+    fs::create_dir_all(&facts_dir).map_err(|e| {
+        Error::io(
+            format!("failed to create facts dir `{}`", facts_dir.display()),
+            e,
+        )
+    })?;
     mark_cache_dir(&target_dir);
 
     let plan = WorkspacePlan {
@@ -182,9 +203,9 @@ pub(super) fn load(
     };
     let plan_path = facts_dir.join("plan.json");
     let plan_bytes = serde_json::to_vec(&plan)
-        .map_err(|e| format!("failed to serialize workspace plan: {e}"))?;
+        .map_err(|e| Error::json("failed to serialize workspace plan", e))?;
     fs::write(&plan_path, &plan_bytes)
-        .map_err(|e| format!("failed to write workspace plan: {e}"))?;
+        .map_err(|e| Error::io("failed to write workspace plan", e))?;
 
     let lockfile = seed_lockfile(&workspace_root, &target_dir)?;
     let resolved_crates = query_resolved_crates(
@@ -197,16 +218,15 @@ pub(super) fn load(
     let active_models = crate::models::resolve(&resolved_crates, models_config, &workspace_root)?;
     let models_path = target_dir.join("models.json");
     let models_bytes = serde_json::to_vec(&active_models)
-        .map_err(|e| format!("failed to serialize crate models: {e}"))?;
+        .map_err(|e| Error::json("failed to serialize crate models", e))?;
     fs::write(&models_path, &models_bytes)
-        .map_err(|e| format!("failed to write crate models: {e}"))?;
+        .map_err(|e| Error::io("failed to write crate models", e))?;
 
     // Units of excluded members match no plan target and are skipped by `Build::units`.
-    let members: HashMap<String, String> = metadata
-        .packages
+    let members: HashMap<String, String> = ws_members
+        .list
         .iter()
-        .filter(|pkg| metadata.workspace_members.contains(&pkg.id))
-        .map(|pkg| (pkg.id.clone(), package_crate_name(pkg)))
+        .map(|(pkg, crate_name)| (pkg.id.clone(), crate_name.clone()))
         .collect();
     let check = CargoCheck {
         lockfile,
@@ -233,7 +253,7 @@ pub(super) fn load(
         }
         found = check.facts(&plan, &members, &facts_dir)?;
         if let Some(unit) = found.stale.first() {
-            return Err(Error::new(format!(
+            return Err(Error::cargo(format!(
                 "korsai-driver wrote no valid facts for `{}` ({}); please report this at {BUG_REPORT_URL}",
                 unit.crate_name, unit.target_src
             )));
@@ -250,36 +270,53 @@ pub(super) fn load(
     })
 }
 
+/// Indexed workspace members with their normalized crate names, built once from `cargo metadata`.
+struct WorkspaceMembers<'a> {
+    list: Vec<(&'a MetaPackage, String)>,
+    by_name: HashMap<&'a str, usize>,
+}
+
+impl<'a> WorkspaceMembers<'a> {
+    fn from_metadata(metadata: &'a Metadata) -> Self {
+        let mut list = Vec::new();
+        let mut by_name = HashMap::new();
+        for pkg in &metadata.packages {
+            if metadata.workspace_members.contains(&pkg.id) {
+                let idx = list.len();
+                by_name.insert(pkg.name.as_str(), idx);
+                list.push((pkg, package_crate_name(pkg)));
+            }
+        }
+        Self { list, by_name }
+    }
+
+    fn get_by_name(&self, name: &str) -> Option<(&'a MetaPackage, &str)> {
+        let &idx = self.by_name.get(name)?;
+        self.list
+            .get(idx)
+            .map(|(pkg, crate_name)| (*pkg, crate_name.as_str()))
+    }
+}
+
 /// A package's name in the plan and in facts: its lib target's crate name, else the package
 /// name, with `-` as `_`. `Build::units` matches Cargo units to plan targets by it.
 fn package_crate_name(pkg: &MetaPackage) -> String {
-    pkg.targets
-        .iter()
-        .find(|t| is_lib(&t.kind))
-        .map_or_else(|| pkg.name.replace('-', "_"), |t| t.name.replace('-', "_"))
+    pkg.targets.iter().find(|t| is_lib(&t.kind)).map_or_else(
+        || normalize_crate_name(&pkg.name),
+        |t| normalize_crate_name(&t.name),
+    )
 }
 
 /// Workspace library crates with no binary that only run in tests (`dev_only`) or at build time
 /// inside `build.rs` (`build_only`, excluding registry-publishable crates).
 fn collect_non_production_packages(
-    metadata: &Metadata,
-    registry_packages: &HashSet<String>,
-) -> (HashSet<String>, HashSet<String>) {
-    let mut ws_members: Vec<&MetaPackage> = Vec::new();
-    let mut pkg_name_to_crate: HashMap<&str, String> = HashMap::new();
-    for pkg in &metadata.packages {
-        if metadata.workspace_members.contains(&pkg.id) {
-            ws_members.push(pkg);
-            pkg_name_to_crate.insert(pkg.name.as_str(), package_crate_name(pkg));
-        }
-    }
-
+    ws_members: &WorkspaceMembers<'_>,
+    registry_packages: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut has_bin: HashSet<&str> = HashSet::new();
-    let mut dependents: HashMap<&str, Vec<(&str, Option<&str>)>> = HashMap::new();
-    for pkg in &ws_members {
-        let Some(parent) = pkg_name_to_crate.get(pkg.name.as_str()).map(String::as_str) else {
-            continue;
-        };
+    let mut dependents: HashMap<&str, Vec<(&str, DepKind)>> = HashMap::new();
+    for (pkg, parent) in &ws_members.list {
+        let parent = parent.as_str();
         if pkg
             .targets
             .iter()
@@ -288,11 +325,11 @@ fn collect_non_production_packages(
             has_bin.insert(parent);
         }
         for dep in &pkg.dependencies {
-            if let Some(child) = pkg_name_to_crate.get(dep.name.as_str()).map(String::as_str) {
+            if let Some((_, child)) = ws_members.get_by_name(&dep.name) {
                 dependents
                     .entry(child)
                     .or_default()
-                    .push((parent, dep.kind.as_deref()));
+                    .push((parent, dep.kind));
             }
         }
     }
@@ -301,7 +338,8 @@ fn collect_non_production_packages(
     let mut changed = true;
     while changed {
         changed = false;
-        for crate_name in pkg_name_to_crate.values().map(String::as_str) {
+        for (_, crate_name) in &ws_members.list {
+            let crate_name = crate_name.as_str();
             if dev_only.contains(crate_name) || has_bin.contains(crate_name) {
                 continue;
             }
@@ -309,7 +347,7 @@ fn collect_non_production_packages(
                 && !deps.is_empty()
                 && deps
                     .iter()
-                    .all(|&(parent, kind)| kind == Some("dev") || dev_only.contains(parent))
+                    .all(|&(parent, kind)| kind == DepKind::Dev || dev_only.contains(parent))
             {
                 dev_only.insert(crate_name);
                 changed = true;
@@ -321,7 +359,8 @@ fn collect_non_production_packages(
     let mut changed = true;
     while changed {
         changed = false;
-        for crate_name in pkg_name_to_crate.values().map(String::as_str) {
+        for (_, crate_name) in &ws_members.list {
+            let crate_name = crate_name.as_str();
             if build_only.contains(crate_name)
                 || has_bin.contains(crate_name)
                 || registry_packages.contains(crate_name)
@@ -332,7 +371,7 @@ fn collect_non_production_packages(
             if let Some(deps) = dependents.get(crate_name)
                 && !deps.is_empty()
                 && deps.iter().all(|&(parent, kind)| {
-                    matches!(kind, Some("build" | "dev"))
+                    matches!(kind, DepKind::Build | DepKind::Dev)
                         || build_only.contains(parent)
                         || dev_only.contains(parent)
                 })
@@ -352,23 +391,23 @@ fn collect_non_production_packages(
 struct WorkspaceTargets {
     packages: Vec<PackageInfo>,
     targets: Vec<TargetInfo>,
-    publishable_packages: HashSet<String>,
-    registry_packages: HashSet<String>,
+    publishable_packages: BTreeSet<String>,
+    registry_packages: BTreeSet<String>,
 }
 
 /// Excluded packages stay out of the plan: the driver compiles them like any
 /// other dependency and the lints see them as external crates.
 fn collect_workspace_targets(
-    metadata: &Metadata,
+    ws_members: &WorkspaceMembers<'_>,
     workspace_root: &Path,
     exclude: &[String],
-) -> Result<WorkspaceTargets, String> {
+) -> Result<WorkspaceTargets, Error> {
     let mut packages = Vec::new();
-    let mut publishable_packages = HashSet::new();
-    let mut registry_packages = HashSet::new();
+    let mut publishable_packages = BTreeSet::new();
+    let mut registry_packages = BTreeSet::new();
     let mut targets = Vec::new();
-    for pkg in &metadata.packages {
-        if !metadata.workspace_members.contains(&pkg.id) || exclude.contains(&pkg.name) {
+    for (pkg, package_name) in &ws_members.list {
+        if exclude.contains(&pkg.name) {
             continue;
         }
         let manifest_path = Path::new(&pkg.manifest_path);
@@ -386,10 +425,7 @@ fn collect_workspace_targets(
         own.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| a.src_path.cmp(&b.src_path)));
 
         let lib_target = own.iter().find(|(_, target)| is_lib(&target.kind));
-        let lib_crate = lib_target.map(|(_, target)| target.name.replace('-', "_"));
-        let package_name = lib_crate
-            .clone()
-            .unwrap_or_else(|| pkg.name.replace('-', "_"));
+        let lib_crate = lib_target.map(|(_, target)| normalize_crate_name(&target.name));
         let publishable_lib =
             lib_crate.is_some() && !matches!(&pkg.publish, Some(list) if list.is_empty());
         if publishable_lib {
@@ -413,7 +449,7 @@ fn collect_workspace_targets(
             targets.push(TargetInfo {
                 src_path: path_string(&src_path)?,
                 package: package_name.clone(),
-                crate_name: target.name.replace('-', "_"),
+                crate_name: normalize_crate_name(&target.name),
                 role: target_role(&target.kind),
                 target_kind: kind,
             });
@@ -440,26 +476,40 @@ fn driver_stamp(driver_bin: &Path) -> String {
     format!("{}-{len}-{mtime}", env!("CARGO_PKG_VERSION"))
 }
 
-fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Metadata, String> {
+fn run_cargo_metadata<T: serde::de::DeserializeOwned>(
+    cargo_bin: &Path,
+    rustc_bin: &Path,
+    configure: impl FnOnce(&mut Command),
+) -> Result<T, Error> {
     let mut cmd = Command::new(cargo_bin);
-    cmd.args(["metadata", "--format-version=1", "--no-deps"])
+    cmd.args(["metadata", "--format-version=1"])
         .env("RUSTC", rustc_bin)
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "");
-    if root.is_file() {
-        cmd.arg("--manifest-path").arg(root);
-    } else {
-        cmd.current_dir(root);
-    }
+    configure(&mut cmd);
     let output = cmd
         .output()
-        .map_err(|e| format!("failed to execute cargo metadata: {e}"))?;
+        .map_err(|e| Error::io("failed to execute cargo metadata", e))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("cargo metadata failed:\n{}", stderr.trim()));
+        return Err(Error::cargo(format!(
+            "cargo metadata failed:\n{}",
+            stderr.trim()
+        )));
     }
     serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("failed to parse cargo metadata: {e}"))
+        .map_err(|e| Error::json("failed to parse cargo metadata", e))
+}
+
+fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Metadata, Error> {
+    run_cargo_metadata(cargo_bin, rustc_bin, |cmd| {
+        cmd.arg("--no-deps");
+        if root.is_file() {
+            cmd.arg("--manifest-path").arg(root);
+        } else {
+            cmd.current_dir(root);
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -490,46 +540,32 @@ fn query_resolved_crates(
     workspace_root: &Path,
     lockfile: &Path,
     configuration: &Configuration,
-) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
     const HOST: &str = env!("KORSAI_HOST");
-    let mut cmd = Command::new(cargo_bin);
-    cmd.current_dir(workspace_root)
-        .args(["metadata", "--format-version=1"])
-        .arg("--config")
-        .arg(format!(
+    let resolved: ResolvedMetadata = run_cargo_metadata(cargo_bin, rustc_bin, |cmd| {
+        cmd.current_dir(workspace_root).arg("--config").arg(format!(
             "resolver.lockfile-path={}",
             toml_string(&lockfile.to_string_lossy())
-        ))
-        .env("RUSTC", rustc_bin)
-        .env("RUSTC_WRAPPER", "")
-        .env("RUSTC_WORKSPACE_WRAPPER", "");
-    let platform = configuration
-        .target
-        .as_deref()
-        .filter(|target| !target.is_empty())
-        .or_else(|| (!HOST.is_empty()).then_some(HOST));
-    if let Some(platform) = platform {
-        cmd.arg("--filter-platform").arg(platform);
-    }
-    if configuration.all_features {
-        cmd.arg("--all-features");
-    } else {
-        if configuration.no_default_features {
-            cmd.arg("--no-default-features");
+        ));
+        let platform = configuration
+            .target
+            .as_deref()
+            .filter(|target| !target.is_empty())
+            .or_else(|| (!HOST.is_empty()).then_some(HOST));
+        if let Some(platform) = platform {
+            cmd.arg("--filter-platform").arg(platform);
         }
-        if !configuration.features.is_empty() {
-            cmd.arg("--features").arg(configuration.features.join(","));
+        if configuration.all_features {
+            cmd.arg("--all-features");
+        } else {
+            if configuration.no_default_features {
+                cmd.arg("--no-default-features");
+            }
+            if !configuration.features.is_empty() {
+                cmd.arg("--features").arg(configuration.features.join(","));
+            }
         }
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("failed to execute cargo metadata: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("cargo metadata failed:\n{}", stderr.trim()));
-    }
-    let resolved: ResolvedMetadata = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("failed to parse cargo metadata: {e}"))?;
+    })?;
     let mut crates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for pkg in resolved.packages {
         let pkg_key = crate::models::normalize_crate_name(&pkg.name);
@@ -553,12 +589,12 @@ fn query_resolved_crates(
 /// korsai's nightly Cargo may rewrite or create `Cargo.lock` (a newer lockfile
 /// version), so Cargo uses a copy in `target/korsai` and the user's file stays
 /// byte-identical, or absent.
-fn seed_lockfile(workspace_root: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+fn seed_lockfile(workspace_root: &Path, target_dir: &Path) -> Result<PathBuf, Error> {
     let ours = target_dir.join("Cargo.lock");
     let theirs = workspace_root.join("Cargo.lock");
     if theirs.is_file() {
         fs::copy(&theirs, &ours)
-            .map_err(|e| format!("failed to copy `{}`: {e}", theirs.display()))?;
+            .map_err(|e| Error::io(format!("failed to copy `{}`", theirs.display()), e))?;
     }
     Ok(ours)
 }
@@ -576,14 +612,14 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     StableHash::new().bytes(bytes).finish()
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, String> {
-    crate::wire::canonicalize(path).map_err(|e| format!("`{}`: {e}", path.display()))
+fn canonical(path: &Path) -> Result<PathBuf, Error> {
+    crate::wire::canonicalize(path).map_err(|e| Error::io(format!("`{}`", path.display()), e))
 }
 
-fn path_string(path: &Path) -> Result<String, String> {
+fn path_string(path: &Path) -> Result<String, Error> {
     path.to_str()
         .map(str::to_owned)
-        .ok_or_else(|| format!("`{}` is not valid UTF-8", path.display()))
+        .ok_or_else(|| Error::cargo(format!("`{}` is not valid UTF-8", path.display())))
 }
 
 /// Names the facts directory of one build configuration, the same for every korsai build.
@@ -640,28 +676,25 @@ fn target_kind(kinds: &[String]) -> TargetKind {
     }
 }
 
-fn collect_dependencies(metadata: &Metadata, dev_only_packages: &HashSet<String>) -> Dependencies {
-    let members: HashMap<&str, (&MetaPackage, String)> = metadata
-        .packages
-        .iter()
-        .filter(|pkg| metadata.workspace_members.contains(&pkg.id))
-        .map(|pkg| (pkg.name.as_str(), (pkg, package_crate_name(pkg))))
-        .collect();
+fn collect_dependencies(
+    ws_members: &WorkspaceMembers<'_>,
+    dev_only_packages: &BTreeSet<String>,
+) -> Dependencies {
     let mut workspace_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (pkg, crate_name) in members.values() {
+    for (pkg, crate_name) in &ws_members.list {
         let deps = pkg
             .dependencies
             .iter()
-            .filter(|dep| dep.kind.is_none())
-            .filter_map(|dep| members.get(dep.name.as_str()))
-            .map(|(_, dep_crate)| dep_crate.clone());
+            .filter(|dep| dep.kind == DepKind::Normal)
+            .filter_map(|dep| ws_members.get_by_name(&dep.name))
+            .map(|(_, dep_crate)| dep_crate.to_owned());
         workspace_deps
             .entry(crate_name.clone())
             .or_default()
             .extend(deps);
     }
-    let production = enabled_features(&members, dev_only_packages, EdgeKinds::Production);
-    let with_dev = enabled_features(&members, dev_only_packages, EdgeKinds::WithDev);
+    let production = enabled_features(ws_members, dev_only_packages, EdgeKinds::Production);
+    let with_dev = enabled_features(ws_members, dev_only_packages, EdgeKinds::WithDev);
     let mut dev_only_features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (crate_name, feature) in with_dev.difference(&production) {
         dev_only_features
@@ -685,15 +718,16 @@ enum EdgeKinds {
 /// package's own `default`, the features its workspace dependents ask for, and what those
 /// features imply. A feature asked for through an optional dependency counts as switched on.
 fn enabled_features<'a>(
-    members: &'a HashMap<&str, (&'a MetaPackage, String)>,
-    dev_only_packages: &HashSet<String>,
+    ws_members: &'a WorkspaceMembers<'a>,
+    dev_only_packages: &BTreeSet<String>,
     edges: EdgeKinds,
 ) -> BTreeSet<(&'a str, &'a str)> {
-    let by_crate: HashMap<&str, &MetaPackage> = members
-        .values()
+    let by_crate: HashMap<&str, &MetaPackage> = ws_members
+        .list
+        .iter()
         .map(|(pkg, name)| (name.as_str(), *pkg))
         .collect();
-    let follows = |dep: &MetaDep| edges == EdgeKinds::WithDev || dep.kind.as_deref() != Some("dev");
+    let follows = |dep: &MetaDep| edges == EdgeKinds::WithDev || dep.kind != DepKind::Dev;
     let feature_of = |crate_name: &'a str, pkg: &'a MetaPackage, name: &str| {
         pkg.features
             .get_key_value(name)
@@ -701,13 +735,13 @@ fn enabled_features<'a>(
     };
     let mut enabled: BTreeSet<(&str, &str)> = BTreeSet::new();
     let mut pending: Vec<(&str, &str)> = Vec::new();
-    for (pkg, crate_name) in members.values() {
+    for (pkg, crate_name) in &ws_members.list {
         if edges == EdgeKinds::Production && dev_only_packages.contains(crate_name) {
             continue;
         }
         pending.extend(feature_of(crate_name, pkg, "default"));
         for dep in pkg.dependencies.iter().filter(|dep| follows(dep)) {
-            let Some((dep_pkg, dep_crate)) = members.get(dep.name.as_str()) else {
+            let Some((dep_pkg, dep_crate)) = ws_members.get_by_name(&dep.name) else {
                 continue;
             };
             let defaults = dep.uses_default_features.then_some("default");
@@ -731,7 +765,7 @@ fn enabled_features<'a>(
                     for dep in pkg.dependencies.iter().filter(|dep| {
                         follows(dep) && dep.rename.as_deref().unwrap_or(&dep.name) == dep_name
                     }) {
-                        if let Some((dep_pkg, dep_crate)) = members.get(dep.name.as_str()) {
+                        if let Some((dep_pkg, dep_crate)) = ws_members.get_by_name(&dep.name) {
                             pending.extend(feature_of(dep_crate, dep_pkg, dep_feature));
                         }
                     }

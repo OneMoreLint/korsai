@@ -1,11 +1,11 @@
-use crate::facts::{ItemId, ItemKind, NodeId, Program, Reference, Wrapper};
+use crate::facts::{ItemId, ItemKind, NodeId, Program, RefFlags, Reference, Wrapper};
 
 pub struct Graph {
-    pub things: Vec<Thing>,
-    pub thing_of: Vec<Option<ThingId>>,
+    things: Vec<Thing>,
+    thing_of: Vec<Option<ThingId>>,
     pub uses: Vec<Use>,
     pub tangles: Vec<Vec<ThingId>>,
-    pub tangle_of: Vec<Option<TangleId>>,
+    tangle_of: Vec<Option<TangleId>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -90,8 +90,7 @@ fn things(program: &Program) -> (Vec<Thing>, Vec<Option<ThingId>>) {
     let mut things = Vec::new();
     let mut of_root: Vec<Option<ThingId>> = vec![None; program.items.len()];
     let mut thing_of = vec![None; program.items.len()];
-    for (index, part) in thing_of.iter_mut().enumerate() {
-        let id = ItemId::new(index);
+    for ((id, part_item), part) in program.iter_items().zip(&mut thing_of) {
         let mut root = id;
         for _ in 0..64 {
             match program.item(root).and_then(|item| item.parent) {
@@ -99,7 +98,7 @@ fn things(program: &Program) -> (Vec<Thing>, Vec<Option<ThingId>>) {
                 None => break,
             }
         }
-        let (Some(part_item), Some(item)) = (program.item(id), program.item(root)) else {
+        let Some(item) = program.item(root) else {
             continue;
         };
         let is_thing = matches!(
@@ -128,7 +127,11 @@ fn uses(program: &Program, thing_of: &[Option<ThingId>]) -> Vec<Use> {
     let is_wrapper = |id: ItemId| program.wrappers.contains_key(&id);
     let mut uses = Vec::new();
     for (index, reference) in program.references.iter().enumerate() {
-        if reference.test || reference.foreign_macro || reference.holder.is_some_and(is_wrapper) {
+        if reference
+            .flags
+            .intersects(RefFlags::TEST | RefFlags::FOREIGN_MACRO)
+            || reference.holder.is_some_and(is_wrapper)
+        {
             continue;
         }
         let from = reference
@@ -282,7 +285,7 @@ impl ThingId {
         ThingId(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
-    pub fn index(self) -> usize {
+    fn index(self) -> usize {
         self.0 as usize
     }
 }

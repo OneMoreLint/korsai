@@ -2,11 +2,12 @@
 //! fills in, every read of a workspace field outside derive-generated code, and the types that
 //! production code deserializes or serializes.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rustc_ast::tokenstream::TokenTree;
 use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind};
-use rustc_hir::def::{DefKind, Res};
+use rustc_hir::def::{CtorKind, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{Expr, ExprKind, ItemKind, Node, Param, Pat, PatKind};
@@ -15,13 +16,14 @@ use rustc_span::{ExpnKind, MacroKind, Span};
 
 use korsai::models::schema::ActiveModels;
 use korsai::wire::{
-    CanonicalKey, ConfigSource, CrateFacts, RawConfigField, RawConfigUse, RawFieldRead,
+    CanonicalKey, ConfigFieldFlags, ConfigSource, CrateFacts, RawConfigField, RawConfigUse,
+    RawFieldRead,
 };
 
-use crate::errors::{self, DeadCodeSuppression};
+use crate::attrs::{self, DeadCodeSuppression};
 use crate::files::FilePathCache;
 use crate::keys::KeyBuilder;
-use crate::{paths, types};
+use crate::paths;
 
 /// Adds this unit's config fields, field reads and config uses to `facts`.
 pub fn extract<'tcx>(
@@ -35,26 +37,28 @@ pub fn extract<'tcx>(
     if production {
         facts.config_fields = config_fields(tcx, keys, models, paths);
     }
-    let mut walker = Walker {
+    let mut state = State {
         tcx,
         keys,
         models,
         paths,
         production,
-        typeck: None,
         reads: BTreeMap::new(),
         uses: BTreeSet::new(),
         callee_has_config_bound: HashMap::new(),
     };
     for owner in tcx.hir_body_owners() {
-        if in_derived_code(tcx, owner) {
+        if in_derived_code(tcx, owner) || !tcx.has_typeck_results(owner) {
             continue;
         }
         let body = tcx.hir_body_owned_by(owner);
-        walker.typeck = Some(tcx.typeck(owner));
+        let mut walker = BodyWalker {
+            state: &mut state,
+            typeck: tcx.typeck(owner),
+        };
         walker.visit_body(body);
     }
-    facts.field_reads = walker
+    facts.field_reads = state
         .reads
         .into_iter()
         .map(|(field, (file, line, column))| RawFieldRead {
@@ -65,7 +69,7 @@ pub fn extract<'tcx>(
             test: !production,
         })
         .collect();
-    facts.config_uses = walker.uses.into_iter().collect();
+    facts.config_uses = state.uses.into_iter().collect();
 }
 
 /// Crates whose deserializing functions read configuration (files, the environment), as
@@ -207,6 +211,9 @@ fn config_fields(
         let adt = tcx.adt_def(adt_did);
         let exported = tcx.effective_visibilities(()).is_reachable(adt_local);
         for variant in adt.variants() {
+            if variant.ctor_kind() == Some(CtorKind::Fn) {
+                continue;
+            }
             let owner_name = if adt.is_enum() {
                 format!("{}::{}", tcx.item_name(adt_did), variant.name)
             } else {
@@ -216,9 +223,6 @@ fn config_fields(
                 let Some(field_local) = field.did.as_local() else {
                     continue;
                 };
-                if field.name.as_str().parse::<usize>().is_ok() {
-                    continue;
-                }
                 let Some(key) = keys.key_for_def(field.did) else {
                     continue;
                 };
@@ -231,6 +235,25 @@ fn config_fields(
                     .type_of(field.did)
                     .instantiate_identity()
                     .skip_normalization();
+                let mut flags = ConfigFieldFlags::EMPTY;
+                flags.set(
+                    ConfigFieldFlags::SKIPPED,
+                    helper_flag(
+                        attrs,
+                        &["serde", "arg", "clap"],
+                        &["skip", "skip_deserializing"],
+                    ),
+                );
+                flags.set(
+                    ConfigFieldFlags::FLATTEN,
+                    helper_flag(attrs, &["serde", "command", "clap"], &["flatten"]),
+                );
+                flags.set(
+                    ConfigFieldFlags::JUSTIFIED,
+                    attrs::dead_code_suppression(tcx, field_local)
+                        == DeadCodeSuppression::Justified,
+                );
+                flags.set(ConfigFieldFlags::EXPORTED, exported);
                 fields.push(RawConfigField {
                     field: key,
                     owner: owner.clone(),
@@ -239,15 +262,7 @@ fn config_fields(
                     file,
                     line,
                     column,
-                    skipped: helper_flag(
-                        attrs,
-                        &["serde", "arg", "clap"],
-                        &["skip", "skip_deserializing"],
-                    ),
-                    flatten: helper_flag(attrs, &["serde", "command", "clap"], &["flatten"]),
-                    justified: errors::dead_code_suppression(tcx, field_local)
-                        == DeadCodeSuppression::Justified,
-                    exported,
+                    flags,
                     nested: workspace_types(keys, ty),
                 });
             }
@@ -281,7 +296,6 @@ fn workspace_types(keys: &KeyBuilder<'_, '_>, ty: Ty<'_>) -> Vec<CanonicalKey> {
     for arg in ty.walk() {
         if let ty::GenericArgKind::Type(inner) = arg.kind()
             && let ty::Adt(adt, _) = inner.kind()
-            && keys.is_workspace_def(adt.did())
             && let Some(key) = keys.key_for_def(adt.did())
         {
             found.insert(key);
@@ -290,21 +304,20 @@ fn workspace_types(keys: &KeyBuilder<'_, '_>, ty: Ty<'_>) -> Vec<CanonicalKey> {
     found.into_iter().collect()
 }
 
-struct Walker<'a, 'tcx> {
+struct State<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     models: &'a ActiveModels,
     paths: &'a FilePathCache,
     production: bool,
-    typeck: Option<&'tcx TypeckResults<'tcx>>,
     reads: BTreeMap<CanonicalKey, (String, u32, u32)>,
     uses: BTreeSet<RawConfigUse>,
     callee_has_config_bound: HashMap<DefId, bool>,
 }
 
-impl<'tcx> Walker<'_, 'tcx> {
+impl State<'_, '_> {
     fn read(&mut self, field: DefId, span: Span) {
-        if !self.keys.is_workspace_def(field) || is_derive_span(span) {
+        if is_derive_span(span) {
             return;
         }
         let Some(key) = self.keys.key_for_def(field) else {
@@ -314,68 +327,14 @@ impl<'tcx> Walker<'_, 'tcx> {
             return;
         };
         let at = (file, line, column);
-        self.reads
-            .entry(key)
-            .and_modify(|first| {
-                if at < *first {
-                    first.clone_from(&at);
+        match self.reads.entry(key) {
+            Entry::Occupied(mut entry) => {
+                if at < *entry.get() {
+                    *entry.get_mut() = at;
                 }
-            })
-            .or_insert(at);
-    }
-
-    fn projection(
-        &mut self,
-        typeck: &'tcx TypeckResults<'tcx>,
-        expr: &'tcx Expr<'tcx>,
-        base: &'tcx Expr<'tcx>,
-    ) {
-        if matches!(
-            self.tcx.parent_hir_node(expr.hir_id),
-            Node::Expr(Expr {
-                kind: ExprKind::Assign(lhs, ..),
-                ..
-            }) if lhs.hir_id == expr.hir_id
-        ) {
-            return;
-        }
-        let ty::Adt(adt, _) = types::peel_refs(typeck.expr_ty_adjusted(base)).kind() else {
-            return;
-        };
-        if adt.is_enum() {
-            return;
-        }
-        let index = typeck.field_index(expr.hir_id);
-        if let Some(field) = adt.non_enum_variant().fields.get(index) {
-            self.read(field.did, expr.span);
-        }
-    }
-
-    fn pattern(&mut self, typeck: &'tcx TypeckResults<'tcx>, pat: &'tcx Pat<'tcx>) {
-        let PatKind::Struct(qpath, fields, _) = &pat.kind else {
-            return;
-        };
-        let ty::Adt(adt, _) = types::peel_refs(typeck.pat_ty(pat)).kind() else {
-            return;
-        };
-        let res = typeck.qpath_res(qpath, pat.hir_id);
-        if !matches!(
-            res,
-            Res::Def(
-                DefKind::Struct | DefKind::Variant | DefKind::TyAlias | DefKind::Union,
-                _
-            ) | Res::SelfTyAlias { .. }
-        ) {
-            return;
-        }
-        let variant = adt.variant_of_res(res);
-        for field in *fields {
-            if matches!(field.pat.kind, PatKind::Wild) {
-                continue;
             }
-            let index = typeck.field_index(field.hir_id);
-            if let Some(def) = variant.fields.get(index) {
-                self.read(def.did, field.span);
+            Entry::Vacant(entry) => {
+                entry.insert(at);
             }
         }
     }
@@ -395,12 +354,70 @@ impl<'tcx> Walker<'_, 'tcx> {
         self.callee_has_config_bound.insert(callee, found);
         found
     }
+}
+
+struct BodyWalker<'a, 'b, 'tcx> {
+    state: &'a mut State<'b, 'tcx>,
+    typeck: &'tcx TypeckResults<'tcx>,
+}
+
+impl<'tcx> BodyWalker<'_, '_, 'tcx> {
+    fn projection(&mut self, expr: &'tcx Expr<'tcx>, base: &'tcx Expr<'tcx>) {
+        if matches!(
+            self.state.tcx.parent_hir_node(expr.hir_id),
+            Node::Expr(Expr {
+                kind: ExprKind::Assign(lhs, ..),
+                ..
+            }) if lhs.hir_id == expr.hir_id
+        ) {
+            return;
+        }
+        let ty::Adt(adt, _) = self.typeck.expr_ty_adjusted(base).peel_refs().kind() else {
+            return;
+        };
+        if adt.is_enum() {
+            return;
+        }
+        let index = self.typeck.field_index(expr.hir_id);
+        if let Some(field) = adt.non_enum_variant().fields.get(index) {
+            self.state.read(field.did, expr.span);
+        }
+    }
+
+    fn pattern(&mut self, pat: &'tcx Pat<'tcx>) {
+        let PatKind::Struct(qpath, fields, _) = &pat.kind else {
+            return;
+        };
+        let ty::Adt(adt, _) = self.typeck.pat_ty(pat).peel_refs().kind() else {
+            return;
+        };
+        let res = self.typeck.qpath_res(qpath, pat.hir_id);
+        if !matches!(
+            res,
+            Res::Def(
+                DefKind::Struct | DefKind::Variant | DefKind::TyAlias | DefKind::Union,
+                _
+            ) | Res::SelfTyAlias { .. }
+        ) {
+            return;
+        }
+        let variant = adt.variant_of_res(res);
+        for field in *fields {
+            if matches!(field.pat.kind, PatKind::Wild) {
+                continue;
+            }
+            let index = self.typeck.field_index(field.hir_id);
+            if let Some(def) = variant.fields.get(index) {
+                self.state.read(def.did, field.span);
+            }
+        }
+    }
 
     /// Records a production call whose callee is bounded by a config or `Serialize` trait.
-    fn call(&mut self, typeck: &'tcx TypeckResults<'tcx>, expr: &'tcx Expr<'tcx>) {
+    fn call(&mut self, expr: &'tcx Expr<'tcx>) {
         let (callee, args_at) = match expr.kind {
             ExprKind::MethodCall(..) => {
-                let Some(did) = typeck.type_dependent_def_id(expr.hir_id) else {
+                let Some(did) = self.typeck.type_dependent_def_id(expr.hir_id) else {
                     return;
                 };
                 (did, expr.hir_id)
@@ -410,7 +427,7 @@ impl<'tcx> Walker<'_, 'tcx> {
                     return;
                 };
                 let Res::Def(DefKind::Fn | DefKind::AssocFn, did) =
-                    typeck.qpath_res(qpath, func.hir_id)
+                    self.typeck.qpath_res(qpath, func.hir_id)
                 else {
                     return;
                 };
@@ -418,33 +435,35 @@ impl<'tcx> Walker<'_, 'tcx> {
             }
             _ => return,
         };
-        if !self.has_config_bound(callee) {
+        if !self.state.has_config_bound(callee) {
             return;
         }
-        let Some(args) = typeck.node_args_opt(args_at) else {
+        let Some(args) = self.typeck.node_args_opt(args_at) else {
             return;
         };
-        if args.len() != self.tcx.generics_of(callee).count() {
+        let tcx = self.state.tcx;
+        if args.len() != tcx.generics_of(callee).count() {
             return;
         }
-        let clauses = self.tcx.clauses_of(callee).instantiate(self.tcx, args);
+        let callee_krate = tcx.crate_name(callee.krate);
+        let config_crate = DEFAULT_CONFIG_CRATES.contains(&callee_krate.as_str())
+            || self
+                .state
+                .models
+                .config
+                .config_crates
+                .contains(callee_krate.as_str());
+        let clauses = tcx.clauses_of(callee).instantiate(tcx, args);
         for clause in clauses.clauses {
             let Some(bound) = clause.skip_normalization().as_trait_clause() else {
                 continue;
             };
             let bound = bound.skip_binder();
-            let Some(direction) = bound_direction(self.tcx, bound.def_id(), self.models) else {
+            let Some(direction) = bound_direction(tcx, bound.def_id(), self.state.models) else {
                 continue;
             };
-            let callee_krate = self.tcx.crate_name(callee.krate);
-            let config_crate = DEFAULT_CONFIG_CRATES.contains(&callee_krate.as_str())
-                || self
-                    .models
-                    .config
-                    .config_crates
-                    .contains(callee_krate.as_str());
-            for owner in workspace_types(self.keys, bound.self_ty()) {
-                self.uses.insert(RawConfigUse {
+            for owner in workspace_types(self.state.keys, bound.self_ty()) {
+                self.state.uses.insert(RawConfigUse {
                     owner,
                     output: direction == BoundDirection::Output,
                     config_crate,
@@ -455,16 +474,20 @@ impl<'tcx> Walker<'_, 'tcx> {
 
     /// Records the types a handler parameter such as `Json<GlobalSettings>` or
     /// `Parameters<PulseArgs>` makes its framework deserialize.
-    fn extractor(&mut self, typeck: &'tcx TypeckResults<'tcx>, param: &'tcx Param<'tcx>) {
-        for arg in typeck.pat_ty(param.pat).walk() {
+    fn extractor(&mut self, param: &'tcx Param<'tcx>) {
+        let tcx = self.state.tcx;
+        for arg in self.typeck.pat_ty(param.pat).walk() {
             if let ty::GenericArgKind::Type(inner) = arg.kind()
                 && let ty::Adt(adt, args) = inner.kind()
-                && (paths::lookup(self.tcx, adt.did(), &DEFAULT_EXTRACTORS, |path| path).is_some()
-                    || paths::lookup_set(self.tcx, adt.did(), &self.models.config.extractors)
+                && (paths::matches(tcx, adt.did(), &DEFAULT_EXTRACTORS)
+                    || paths::lookup_set(tcx, adt.did(), &self.state.models.config.extractors)
                         .is_some())
             {
-                for loaded in args.types().flat_map(|ty| workspace_types(self.keys, ty)) {
-                    self.uses.insert(RawConfigUse {
+                for loaded in args
+                    .types()
+                    .flat_map(|ty| workspace_types(self.state.keys, ty))
+                {
+                    self.state.uses.insert(RawConfigUse {
                         owner: loaded,
                         output: false,
                         config_crate: false,
@@ -475,31 +498,29 @@ impl<'tcx> Walker<'_, 'tcx> {
     }
 }
 
-impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
+impl<'tcx> Visitor<'tcx> for BodyWalker<'_, '_, 'tcx> {
     fn visit_param(&mut self, param: &'tcx Param<'tcx>) {
-        if self.production
-            && let Some(typeck) = self.typeck.filter(|t| t.hir_owner == param.hir_id.owner)
-        {
-            self.extractor(typeck, param);
+        if self.state.production && self.typeck.hir_owner == param.hir_id.owner {
+            self.extractor(param);
         }
         intravisit::walk_param(self, param);
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        if let Some(typeck) = self.typeck.filter(|t| t.hir_owner == expr.hir_id.owner) {
+        if self.typeck.hir_owner == expr.hir_id.owner {
             if let ExprKind::Field(base, _) = expr.kind {
-                self.projection(typeck, expr, base);
+                self.projection(expr, base);
             }
-            if self.production {
-                self.call(typeck, expr);
+            if self.state.production {
+                self.call(expr);
             }
         }
         intravisit::walk_expr(self, expr);
     }
 
     fn visit_pat(&mut self, pat: &'tcx Pat<'tcx>) {
-        if let Some(typeck) = self.typeck.filter(|t| t.hir_owner == pat.hir_id.owner) {
-            self.pattern(typeck, pat);
+        if self.typeck.hir_owner == pat.hir_id.owner {
+            self.pattern(pat);
         }
         intravisit::walk_pat(self, pat);
     }

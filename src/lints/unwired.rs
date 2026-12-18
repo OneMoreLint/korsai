@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 
-use super::report::{HELD_IN_MIND, counted, delete_items, item_display, item_location};
+use super::report::{
+    HELD_IN_MIND, ancestors, bare_name, counted, delete_items, item_display, item_location,
+    push_overflow,
+};
 use super::{Diagnostic, Lint, Location};
 use crate::diagnostic::Edit;
-use crate::facts::{Item, ItemId, ItemKind, Program, Visibility};
-
-const MAX_ANCESTOR_DEPTH: usize = 8;
+use crate::facts::{ItemFlags, ItemId, ItemKind, Program, RefFlags, Visibility};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CrateAllowPolicy {
@@ -23,10 +24,12 @@ pub struct Liveness {
 }
 
 impl Liveness {
-    pub fn new(program: &Program) -> Self {
+    pub fn new(program: &Program, check_crate_allow: bool) -> Self {
         let refs = collect_refs(program);
         let (judged, alive) = compute_liveness(program, &refs, CrateAllowPolicy::Honor);
-        let hidden_by_crate_allow = if program.items.iter().any(|item| item.crate_allow.is_some()) {
+        let hidden_by_crate_allow = if check_crate_allow
+            && program.items.iter().any(|item| item.crate_allow.is_some())
+        {
             let (judged_all, alive_all) = compute_liveness(program, &refs, CrateAllowPolicy::Judge);
             program
                 .items
@@ -50,7 +53,7 @@ impl Liveness {
     }
 
     pub fn has_hidden_by_crate_allow(&self) -> bool {
-        !self.hidden_by_crate_allow.is_empty()
+        self.hidden_by_crate_allow.iter().any(|&hidden| hidden)
     }
 
     pub fn is_hidden_by_crate_allow(&self, id: ItemId) -> bool {
@@ -71,30 +74,25 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
 
     let dead = |id: ItemId| is_set(judged, id) && !is_set(alive, id);
     let mut diagnostics = Vec::new();
-    let mut groups = Groups::new(program.items.len());
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
+    let mut groups = Groups::new(program);
+    for (id, item) in program.iter_items() {
         if !dead(id) {
             continue;
         }
-        if item.allow_dead_code {
+        if item.flags.contains(ItemFlags::ALLOW_DEAD_CODE) {
             diagnostics.extend(report_suppressed(program, id));
             continue;
         }
         if let Some(parent) = nearest_judged_ancestor(program, judged, id)
-            && dead(parent)
-            && program
-                .item(parent)
-                .is_some_and(|parent| !parent.allow_dead_code)
+            && groupable(program, parent, &dead)
         {
             groups.join(id, parent);
         }
     }
     // Dead code reached only from other dead code belongs to the same group; fields,
     // variants and trait impl members speak for the nearest judged item that holds them.
-    for (holder, used) in refs.uses.iter().enumerate() {
-        let holder = ItemId::new(holder);
-        if is_set(alive, holder) || program.item(holder).is_none_or(Item::is_test) {
+    for ((holder, holder_item), used) in program.iter_items().zip(&refs.uses) {
+        if is_set(alive, holder) || holder_item.is_test() {
             continue;
         }
         let Some(from) = anchor(program, judged, holder).filter(|&a| groupable(program, a, &dead))
@@ -110,17 +108,27 @@ pub fn check(program: &Program, liveness: &Liveness) -> Vec<Diagnostic> {
         }
     }
 
+    let mut test_refs = vec![0usize; program.items.len()];
+    for (id, _) in program.iter_items() {
+        let count = refs.test_direct.get(id.index()).copied().unwrap_or(0);
+        if count > 0
+            && let Some(target) = anchor(program, judged, id)
+            && let Some(slot) = test_refs.get_mut(target.index())
+        {
+            *slot += count;
+        }
+    }
+
     let mut members: BTreeMap<ItemId, Vec<ItemId>> = BTreeMap::new();
-    for (index, item) in program.items.iter().enumerate() {
-        let id = ItemId::new(index);
-        if dead(id) && !item.allow_dead_code {
+    for (id, item) in program.iter_items() {
+        if dead(id) && !item.flags.contains(ItemFlags::ALLOW_DEAD_CODE) {
             members.entry(groups.find(id)).or_default().push(id);
         }
     }
     diagnostics.extend(
         members
             .into_values()
-            .filter_map(|group| report_group(program, refs, &group)),
+            .filter_map(|group| report_group(program, refs, &test_refs, &group)),
     );
     diagnostics
 }
@@ -133,8 +141,9 @@ fn compute_liveness(
     refs: &Refs,
     policy: CrateAllowPolicy,
 ) -> (Vec<bool>, Vec<bool>) {
-    let judged: Vec<bool> = (0..program.items.len())
-        .map(|index| is_judged(program, ItemId::new(index), policy))
+    let judged: Vec<bool> = program
+        .iter_items()
+        .map(|(id, _)| is_judged(program, id, policy))
         .collect();
     let alive = sweep(program, refs, &judged);
     (judged, alive)
@@ -145,8 +154,8 @@ struct Refs {
     uses: Vec<Vec<ItemId>>,
     /// Production references to each item, from any holder.
     prod: Vec<usize>,
-    /// Test references to each item or to one of its members.
-    test: Vec<usize>,
+    /// Direct test references to each item (not rolled up to parents).
+    test_direct: Vec<usize>,
 }
 
 fn collect_refs(program: &Program) -> Refs {
@@ -154,7 +163,7 @@ fn collect_refs(program: &Program) -> Refs {
     let mut refs = Refs {
         uses: vec![Vec::new(); count],
         prod: vec![0; count],
-        test: vec![0; count],
+        test_direct: vec![0; count],
     };
     for reference in &program.references {
         if reference.holder == Some(reference.item) {
@@ -166,12 +175,14 @@ fn collect_refs(program: &Program) -> Refs {
         {
             continue;
         }
-        let is_prod = !reference.test
+        let is_prod = !reference.flags.contains(RefFlags::TEST)
             && reference
                 .holder
                 .is_none_or(|holder| program.item(holder).is_some_and(|item| !item.is_test()));
         if !is_prod {
-            mark_with_parents(program, &mut refs.test, reference.item);
+            if let Some(count) = refs.test_direct.get_mut(reference.item.index()) {
+                *count += 1;
+            }
             continue;
         }
         // Production references without a holder come from `impl` headers: naming a type
@@ -202,7 +213,7 @@ fn is_judged(program: &Program, id: ItemId, policy: CrateAllowPolicy) -> bool {
             item.kind,
             ItemKind::Function | ItemKind::Type | ItemKind::Constant
         )
-        || item.trait_impl
+        || item.flags.contains(ItemFlags::TRAIT_IMPL)
         || (item.visibility != Visibility::Private && program.dev_only_gate(id).is_some())
     {
         return false;
@@ -216,14 +227,12 @@ fn is_judged(program: &Program, id: ItemId, policy: CrateAllowPolicy) -> bool {
         return false;
     }
     let judge_crate_allowed = policy == CrateAllowPolicy::Judge;
-    if item.is_entry_or_ffi
-        || item.from_macro
-        || (item.dead_code_justified && !(judge_crate_allowed && item.crate_allow.is_some()))
-        || item
-            .name
-            .rsplit("::")
-            .next()
-            .is_some_and(|leaf| leaf.starts_with('_'))
+    if item
+        .flags
+        .intersects(ItemFlags::ENTRY_OR_FFI | ItemFlags::FROM_MACRO)
+        || (item.flags.contains(ItemFlags::DEAD_CODE_JUSTIFIED)
+            && !(judge_crate_allowed && item.crate_allow.is_some()))
+        || bare_name(program, id).is_some_and(|leaf| leaf.starts_with('_'))
     {
         return false;
     }
@@ -237,7 +246,8 @@ fn is_judged(program: &Program, id: ItemId, policy: CrateAllowPolicy) -> bool {
     let package = program.tree.package_of(item.owner);
     let is_pub_lib = package.is_some_and(|pkg| program.publishable_packages.contains(&pkg));
     let is_dev_only = package.is_some_and(|pkg| program.dev_only_packages.contains(&pkg));
-    !(((item.exported && is_pub_lib) || is_dev_only) && !item.allow_dead_code)
+    !(((item.flags.contains(ItemFlags::EXPORTED) && is_pub_lib) || is_dev_only)
+        && !item.flags.contains(ItemFlags::ALLOW_DEAD_CODE))
 }
 
 fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
@@ -247,13 +257,14 @@ fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
     if item.is_test() || is_set(judged, id) {
         return false;
     }
+    let is_trait_impl = item.flags.contains(ItemFlags::TRAIT_IMPL);
     match item.kind {
         // Fields and variants live with their type; trait impl members with their self
         // type, unless the impl is for a foreign or generic type (no local parent).
         ItemKind::Field | ItemKind::Variant => false,
-        ItemKind::Impl => item.trait_impl && item.parent.is_none(),
+        ItemKind::Impl => is_trait_impl && item.parent.is_none(),
         ItemKind::Function | ItemKind::Constant | ItemKind::Type => {
-            !item.trait_impl || item.parent.is_none()
+            !is_trait_impl || item.parent.is_none()
         }
     }
 }
@@ -261,8 +272,9 @@ fn is_root(program: &Program, judged: &[bool], id: ItemId) -> bool {
 fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
     let count = program.items.len();
     let mut alive = vec![false; count];
-    let mut stack: Vec<ItemId> = (0..count)
-        .map(ItemId::new)
+    let mut stack: Vec<ItemId> = program
+        .iter_items()
+        .map(|(id, _)| id)
         .filter(|&id| is_root(program, judged, id))
         .chain(program.derive_used.iter().copied())
         .collect();
@@ -284,7 +296,8 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
         }
         stack.extend(program.children(id).iter().copied().filter(|&child| {
             program.item(child).is_some_and(|child| {
-                matches!(child.kind, ItemKind::Field | ItemKind::Variant) || child.trait_impl
+                matches!(child.kind, ItemKind::Field | ItemKind::Variant)
+                    || child.flags.contains(ItemFlags::TRAIT_IMPL)
             })
         }));
     }
@@ -292,7 +305,10 @@ fn sweep(program: &Program, refs: &Refs, judged: &[bool]) -> Vec<bool> {
 }
 
 fn groupable(program: &Program, id: ItemId, dead: &impl Fn(ItemId) -> bool) -> bool {
-    dead(id) && program.item(id).is_some_and(|item| !item.allow_dead_code)
+    dead(id)
+        && program
+            .item(id)
+            .is_some_and(|item| !item.flags.contains(ItemFlags::ALLOW_DEAD_CODE))
 }
 
 /// The judged item that speaks for `id`: itself, or its nearest judged ancestor.
@@ -303,49 +319,44 @@ fn anchor(program: &Program, judged: &[bool], id: ItemId) -> Option<ItemId> {
     nearest_judged_ancestor(program, judged, id)
 }
 
-fn strict_ancestors(program: &Program, id: ItemId) -> impl Iterator<Item = ItemId> + '_ {
-    std::iter::successors(program.item(id).and_then(|item| item.parent), |&parent| {
-        program.item(parent)?.parent
-    })
-    .take(MAX_ANCESTOR_DEPTH)
-}
-
 fn nearest_judged_ancestor(program: &Program, judged: &[bool], id: ItemId) -> Option<ItemId> {
-    strict_ancestors(program, id).find(|&parent| is_set(judged, parent))
+    ancestors(program, id)
+        .skip(1)
+        .find(|&parent| is_set(judged, parent))
 }
 
 struct Groups {
-    parent: Vec<usize>,
+    parent: Vec<ItemId>,
 }
 
 impl Groups {
-    fn new(count: usize) -> Groups {
+    fn new(program: &Program) -> Groups {
         Groups {
-            parent: (0..count).collect(),
+            parent: program.iter_items().map(|(id, _)| id).collect(),
         }
     }
 
     fn find(&mut self, id: ItemId) -> ItemId {
-        let mut root = id.index();
-        while let Some(&up) = self.parent.get(root)
+        let mut root = id;
+        while let Some(&up) = self.parent.get(root.index())
             && up != root
         {
             root = up;
         }
-        let mut at = id.index();
-        while let Some(up) = self.parent.get_mut(at)
+        let mut at = id;
+        while let Some(up) = self.parent.get_mut(at.index())
             && *up != root
         {
             at = std::mem::replace(up, root);
         }
-        ItemId::new(root)
+        root
     }
 
     fn join(&mut self, a: ItemId, b: ItemId) {
         let (a, b) = (self.find(a), self.find(b));
         let (low, high) = if a <= b { (a, b) } else { (b, a) };
         if let Some(up) = self.parent.get_mut(high.index()) {
-            *up = low.index();
+            *up = low;
         }
     }
 }
@@ -380,11 +391,15 @@ fn kept_on_purpose(what: &str) -> String {
 struct MemberPlace<'a> {
     path: &'a str,
     line: u32,
-    name: String,
     column: u32,
+    name: String,
 }
 
-fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diagnostic> {
+fn order_group_members<'a>(
+    program: &'a Program,
+    refs: &Refs,
+    group: &[ItemId],
+) -> Vec<(ItemId, MemberPlace<'a>)> {
     let in_group: HashSet<ItemId> = group.iter().copied().collect();
     let mut entered: HashSet<ItemId> = HashSet::new();
     for &holder in group {
@@ -405,28 +420,41 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
             let place = MemberPlace {
                 path,
                 line: item.line,
-                name: item_display(program, id)?,
                 column: item.column,
+                name: item_display(program, id)?,
             };
             Some((id, place))
         })
         .collect();
     members.sort_by(|(_, a), (_, b)| a.cmp(b));
-
     // Lead with what nothing else in the group uses, types first: deleting it frees the rest.
-    let &(lead, ref lead_place) = members.iter().min_by_key(|&&(id, _)| {
+    if let Some((lead_index, _)) = members.iter().enumerate().min_by_key(|&(_, &(id, _))| {
         (
             entered.contains(&id),
             program
                 .item(id)
                 .is_none_or(|item| item.kind != ItemKind::Type),
         )
-    })?;
+    }) {
+        let lead_entry = members.remove(lead_index);
+        members.insert(0, lead_entry);
+    }
+    members
+}
+
+fn report_group(
+    program: &Program,
+    refs: &Refs,
+    test_refs: &[usize],
+    group: &[ItemId],
+) -> Option<Diagnostic> {
+    let members = order_group_members(program, refs, group);
+    let &(lead, ref lead_place) = members.first()?;
     let name = lead_place.name.clone();
     let location = item_location(program, lead);
     let test_count: usize = group
         .iter()
-        .filter_map(|id| refs.test.get(id.index()))
+        .filter_map(|id| test_refs.get(id.index()))
         .sum();
 
     if let [(only, _)] = members.as_slice() {
@@ -448,7 +476,7 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
         .iter()
         .take(HELD_IN_MIND)
         .map(|(id, place)| {
-            let tests = refs.test.get(id.index()).copied().unwrap_or_default();
+            let tests = test_refs.get(id.index()).copied().unwrap_or_default();
             let tested = if tests > 0 {
                 format!(" ({})", counted(tests, "test reference"))
             } else {
@@ -465,12 +493,7 @@ fn report_group(program: &Program, refs: &Refs, group: &[ItemId]) -> Option<Diag
             }
         })
         .collect();
-    if members.len() > HELD_IN_MIND {
-        evidence.push(format!(
-            "and {}",
-            counted(members.len() - HELD_IN_MIND, "more item")
-        ));
-    }
+    push_overflow(&mut evidence, members.len(), "more item");
     let ids: Vec<ItemId> = members.iter().map(|&(id, _)| id).collect();
     Some(Diagnostic {
         edits: deletion(program, test_count, &ids),
@@ -556,19 +579,10 @@ fn report_single(
     }
 }
 
-fn mark_with_parents(program: &Program, bucket: &mut [usize], start: ItemId) {
-    for id in std::iter::once(start)
-        .chain(strict_ancestors(program, start))
-        .take(MAX_ANCESTOR_DEPTH)
-    {
-        if let Some(slot) = bucket.get_mut(id.index()) {
-            *slot += 1;
-        }
-    }
-}
-
 fn is_ancestor(program: &Program, child: ItemId, candidate: ItemId) -> bool {
-    strict_ancestors(program, child).any(|parent| parent == candidate)
+    ancestors(program, child)
+        .skip(1)
+        .any(|parent| parent == candidate)
 }
 
 fn is_set(flags: &[bool], id: ItemId) -> bool {

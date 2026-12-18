@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::{GeneratedScope, is_all_generated};
 use crate::facts::{ItemKind, NodeId, Program, Visibility};
 use crate::graph::{Graph, ThingId};
 use crate::lints::report::{HELD_IN_MIND, Tie, circle_report, counted, full_name, legit, listed};
@@ -12,6 +13,9 @@ struct Written {
 }
 
 pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
+    if graph.tangles.is_empty() {
+        return Vec::new();
+    }
     let mut written: Vec<Written> = graph
         .tangles
         .iter()
@@ -51,16 +55,13 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         let tie = written.ties.entry((from, to)).or_default();
         tie.add(program, usage.item, reference, reference.from);
     }
-    if graph.tangles.is_empty() {
-        return Vec::new();
-    }
     let mut diagnostics = Vec::new();
     for (members, written) in graph.tangles.iter().zip(written) {
         let non_helper_members = members
             .iter()
             .filter(|&&member| !is_private_free_fn(program, graph, member))
             .count();
-        if !is_all_generated(program, &written.modules)
+        if !is_all_generated(program, &written.modules, GeneratedScope::Direct)
             && !is_single_module_recursion(program, graph, &written.modules, members)
             && !is_static_lookup_table(program, graph, members)
             && (written.modules.len() > 1 || non_helper_members > HELD_IN_MIND)
@@ -69,18 +70,6 @@ pub fn check(program: &Program, graph: &Graph) -> Vec<Diagnostic> {
         }
     }
     diagnostics
-}
-
-fn is_all_generated(program: &Program, modules: &BTreeSet<NodeId>) -> bool {
-    !modules.is_empty()
-        && modules.iter().all(|&module| {
-            let mut files = program
-                .files
-                .iter()
-                .filter(|f| f.module == module)
-                .peekable();
-            files.peek().is_some() && files.all(|f| f.generated)
-        })
 }
 
 fn is_single_module_recursion(

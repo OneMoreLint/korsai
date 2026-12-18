@@ -2,6 +2,7 @@
 //! and trait impls.
 
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use rustc_abi::ExternAbi;
 use rustc_attr_ir::{Attribute, AttributeKind};
@@ -13,15 +14,17 @@ use rustc_hir::{
 };
 use rustc_lexer::{FrontmatterAllowed, TokenKind};
 use rustc_middle::ty::{self, GenericArgKind, TyCtxt};
-use rustc_span::{BytePos, ExpnKind, Ident, MacroKind, Span, Symbol, kw};
+use rustc_span::{BytePos, Ident, Span, Symbol, kw};
 
 use korsai::wire::{
-    CanonicalKey, CrateFacts, RawCrateAllow, RawImportPath, RawItem, RawReexport, RawTraitImpl,
-    RawTraitInfo, ReexportKind, WireFieldFacts, WireItemKind, WirePoint, WireVis,
+    CanonicalKey, CrateFacts, ItemFlags, RawCrateAllow, RawImportPath, RawItem, RawReexport,
+    RawTraitImpl, RawTraitInfo, ReexportKind, WireFieldFacts, WireItemKind, WirePoint, WireVis,
 };
 
-use crate::blocking;
+use crate::attrs::{self, DeadCodeSuppression};
 use crate::errors;
+use crate::files::one_based;
+use crate::hir_util;
 use crate::keys::KeyBuilder;
 use crate::types;
 use crate::walk::scan::{self, CrateScan};
@@ -38,6 +41,7 @@ pub struct Definitions<'a> {
     reexports: Vec<RawReexport>,
     import_paths: Vec<RawImportPath>,
     cfg_tokens: HashMap<BytePos, Vec<CodeToken>>,
+    cfg_features_cache: HashMap<LocalDefId, Rc<[String]>>,
 }
 
 impl<'a> Definitions<'a> {
@@ -52,7 +56,31 @@ impl<'a> Definitions<'a> {
             reexports: Vec::new(),
             import_paths: Vec::new(),
             cfg_tokens: HashMap::new(),
+            cfg_features_cache: HashMap::new(),
         }
+    }
+
+    fn cfg_features(&mut self, tcx: TyCtxt<'_>, local_did: LocalDefId) -> Rc<[String]> {
+        if let Some(cached) = self.cfg_features_cache.get(&local_did) {
+            return Rc::clone(cached);
+        }
+        let parent_features = tcx
+            .opt_local_parent(local_did)
+            .map(|parent| self.cfg_features(tcx, parent));
+        let (_, own) = scan::hir_cfg_gate(tcx, tcx.local_def_id_to_hir_id(local_did));
+        let result: Rc<[String]> = match (parent_features, own.is_empty()) {
+            (Some(parent), true) => parent,
+            (None, true) => Rc::from([]),
+            (parent, false) => {
+                let mut merged: BTreeSet<String> =
+                    parent.map_or_default(|p| p.iter().cloned().collect());
+                merged.extend(own);
+                merged.into_iter().collect::<Vec<_>>().into()
+            }
+        };
+        self.cfg_features_cache
+            .insert(local_did, Rc::clone(&result));
+        result
     }
 }
 
@@ -117,9 +145,7 @@ impl Definitions<'_> {
             }),
             test: self.test_target,
             self_key: match self_ty.kind() {
-                ty::Adt(adt, _) if cx.keys.is_workspace_def(adt.did()) => {
-                    cx.keys.key_for_def(adt.did())
-                }
+                ty::Adt(adt, _) => cx.keys.key_for_def(adt.did()),
                 _ => None,
             },
         });
@@ -175,7 +201,7 @@ impl Definitions<'_> {
         };
         if target_package == current
             || !cx.tcx.visibility(def_id).is_public()
-            || is_macro_support(cx.tcx, def_id, name.map(|ident| ident.name))
+            || is_macro_support(cx.tcx, def_id, name.as_ref().map(Ident::as_str))
             || name.is_some_and(|ident| {
                 self.has_cfg_sibling(
                     cx.tcx,
@@ -333,7 +359,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                 self.out.items.push(raw);
             }
             ItemKind::Const(_, _, ty, _) | ItemKind::Static(_, _, ty, _) => {
-                let ffi = errors::is_entry_or_ffi(self.tcx, local_did, &key.name, item.span);
+                let ffi = attrs::is_entry_or_ffi(self.tcx, local_did, &key.name, item.span);
                 let mut raw = self.raw(local_did, key, None, &written);
                 if self.out.production && written.exported {
                     let item_ty = self
@@ -344,7 +370,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                     raw.sig_types = self.keys.ty_item_sig_types(item_ty, ty);
                 }
                 self.set_dead_code(&mut raw, local_did);
-                raw.is_entry_or_ffi = ffi;
+                raw.flags.set(ItemFlags::ENTRY_OR_FFI, ffi);
                 self.out.items.push(raw);
             }
             ItemKind::Fn { sig, body, .. } => self.function(item, key, &written, sig, *body),
@@ -372,7 +398,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         };
         if target_package == key.package
             || !self.tcx.visibility(local_did).is_public()
-            || is_macro_support(self.tcx, local_did, Some(Symbol::intern(&key.name)))
+            || is_macro_support(self.tcx, local_did, Some(&key.name))
         {
             return;
         }
@@ -412,11 +438,17 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             raw.sig_types = self.keys.hir_bounds_sig_types(generics, &[], None);
         }
         self.set_dead_code(&mut raw, local_did);
-        raw.is_entry_or_ffi = errors::is_entry_or_ffi(self.tcx, local_did, &key.name, span)
-            || self
-                .scan
-                .is_uniffi_export(&["INTERFACE", "RECORD", "ENUM", "ERROR"], &key.name);
-        raw.is_cli_dto = self.scan.cli_dto_types.contains(&local_did.to_def_id());
+        raw.flags.set(
+            ItemFlags::ENTRY_OR_FFI,
+            attrs::is_entry_or_ffi(self.tcx, local_did, &key.name, span)
+                || self
+                    .scan
+                    .is_uniffi_export(&["INTERFACE", "RECORD", "ENUM", "ERROR"], &key.name),
+        );
+        raw.flags.set(
+            ItemFlags::CLI_DTO,
+            self.scan.cli_dto_types.contains(&local_did.to_def_id()),
+        );
         self.out.items.push(raw);
     }
 
@@ -454,7 +486,10 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                 };
                 let mut raw =
                     self.raw(trait_item.owner_id.def_id, item_key, Some(key.clone()), &at);
-                raw.takes_self = matches!(&trait_item.kind, TraitItemKind::Fn(sig, _) if sig.decl.implicit_self().has_implicit_self());
+                raw.flags.set(
+                    ItemFlags::TAKES_SELF,
+                    matches!(&trait_item.kind, TraitItemKind::Fn(sig, _) if sig.decl.implicit_self().has_implicit_self()),
+                );
                 if self.out.production && written.exported {
                     raw.sig_types = match &trait_item.kind {
                         TraitItemKind::Fn(..) => self.keys.fn_sig_types(trait_item.owner_id.def_id),
@@ -489,21 +524,29 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         let is_async = sig.header.is_async();
         let is_extern = !matches!(sig.header.abi, ExternAbi::Rust);
         let ffi = is_extern
-            || errors::is_entry_or_ffi(self.tcx, local_did, &key.name, item.span)
+            || attrs::is_entry_or_ffi(self.tcx, local_did, &key.name, item.span)
             || is_wasm_bindgen_export(&self.scan.wasm_exports, &key.name)
             || self.scan.is_uniffi_export(&["FUNC"], &key.name);
         let mut raw = self.raw(local_did, key, None, written);
-        raw.takes_self = sig.decl.implicit_self().has_implicit_self();
-        raw.own_test = own_test;
+        raw.flags.set(
+            ItemFlags::TAKES_SELF,
+            sig.decl.implicit_self().has_implicit_self(),
+        );
+        raw.flags.set(ItemFlags::OWN_TEST, own_test);
         self.set_dead_code(&mut raw, local_did);
-        raw.is_entry_or_ffi = ffi;
-        raw.is_async = is_async;
-        raw.async_like =
-            !is_async && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(body));
-        raw.stringly_error = !own_test
-            && self.tcx.visibility(local_did).is_public()
-            && !ffi
-            && errors::is_stringly_error_fn(self.tcx, local_did, is_async);
+        raw.flags.set(ItemFlags::ENTRY_OR_FFI, ffi);
+        raw.flags.set(ItemFlags::ASYNC, is_async);
+        raw.flags.set(
+            ItemFlags::ASYNC_LIKE,
+            !is_async && hir_util::is_async_like(self.tcx, local_did, self.tcx.hir_body(body)),
+        );
+        raw.flags.set(
+            ItemFlags::STRINGLY_ERROR,
+            !own_test
+                && self.tcx.visibility(local_did).is_public()
+                && !ffi
+                && errors::is_stringly_error_fn(self.tcx, local_did, is_async),
+        );
         self.out.items.push(raw);
     }
 
@@ -564,7 +607,7 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             local_target.clone(),
             &header,
         );
-        raw.trait_impl = trait_impl;
+        raw.flags.set(ItemFlags::TRAIT_IMPL, trait_impl);
         self.out.items.push(raw);
         let parent = local_target.unwrap_or(impl_key);
         let parent_exported = !trait_impl && impl_target_is_exported(self.tcx, impl_did);
@@ -599,31 +642,39 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
             );
             let name = impl_item.ident.as_str();
             let ffi = is_extern
-                || errors::is_entry_or_ffi(self.tcx, local_did, name, impl_item.span)
+                || attrs::is_entry_or_ffi(self.tcx, local_did, name, impl_item.span)
                 || is_wasm_bindgen_export(&self.scan.wasm_exports, name)
                 || object.is_some_and(|object| {
                     self.scan
                         .is_uniffi_export(&["METHOD", "CONSTRUCTOR"], &format!("{object}_{name}"))
                 });
             let mut raw = self.raw(local_did, key, Some(parent.clone()), &written);
-            raw.trait_impl = trait_impl;
+            raw.flags.set(ItemFlags::TRAIT_IMPL, trait_impl);
             self.set_dead_code(&mut raw, local_did);
-            raw.is_entry_or_ffi = ffi;
+            raw.flags.set(ItemFlags::ENTRY_OR_FFI, ffi);
             if let ImplItemKind::Fn(sig, body) = &impl_item.kind {
                 let is_async = sig.header.is_async();
-                raw.takes_self = sig.decl.implicit_self().has_implicit_self();
-                raw.is_async = is_async;
-                raw.async_like = !is_async
-                    && blocking::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body));
-                raw.stringly_error =
-                    public && !ffi && errors::is_stringly_error_fn(self.tcx, local_did, is_async);
+                raw.flags.set(
+                    ItemFlags::TAKES_SELF,
+                    sig.decl.implicit_self().has_implicit_self(),
+                );
+                raw.flags.set(ItemFlags::ASYNC, is_async);
+                raw.flags.set(
+                    ItemFlags::ASYNC_LIKE,
+                    !is_async
+                        && hir_util::is_async_like(self.tcx, local_did, self.tcx.hir_body(*body)),
+                );
+                raw.flags.set(
+                    ItemFlags::STRINGLY_ERROR,
+                    public && !ffi && errors::is_stringly_error_fn(self.tcx, local_did, is_async),
+                );
             }
             self.out.items.push(raw);
         }
     }
 
     fn raw(
-        &self,
+        &mut self,
         local_did: LocalDefId,
         key: CanonicalKey,
         parent: Option<CanonicalKey>,
@@ -635,31 +686,21 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         } else {
             visibility(self.tcx, self.keys, local_did)
         };
+        let mut flags = ItemFlags::EMPTY;
+        flags.set(ItemFlags::EXPORTED, written.exported);
+        flags.set(ItemFlags::FROM_MACRO, written.from_macro);
         RawItem {
             visibility,
             vis_scope,
-            cfg_features: cfg_features(self.tcx, local_did),
+            cfg_features: self.out.cfg_features(self.tcx, local_did).to_vec(),
             pub_at: pub_at(self.tcx, local_did),
             extent: extent(self.tcx, local_did),
-            name: key.name.clone(),
             owner: written.owner.clone(),
-            kind: key.kind,
             parent,
             file,
             line,
             column,
-            trait_impl: false,
-            takes_self: false,
-            own_test: false,
-            exported: written.exported,
-            allow_dead_code: false,
-            dead_code_justified: false,
-            is_entry_or_ffi: false,
-            is_async: false,
-            async_like: false,
-            stringly_error: false,
-            from_macro: written.from_macro,
-            is_cli_dto: false,
+            flags,
             field: None,
             crate_allow: None,
             sig_types: Vec::new(),
@@ -670,10 +711,14 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
     /// Records how `dead_code` is suppressed at an item: a bare allow, a justified one, or a
     /// bare crate-root allow (reported once at the attribute).
     fn set_dead_code(&self, raw: &mut RawItem, local_did: LocalDefId) {
-        use errors::DeadCodeSuppression::{Bare, CrateRoot, Justified};
-        let suppression = errors::dead_code_suppression(self.tcx, local_did);
-        raw.allow_dead_code = suppression == Bare;
-        raw.dead_code_justified = matches!(suppression, Justified | CrateRoot { .. });
+        use DeadCodeSuppression::{Bare, CrateRoot, Justified};
+        let suppression = attrs::dead_code_suppression(self.tcx, local_did);
+        raw.flags
+            .set(ItemFlags::ALLOW_DEAD_CODE, suppression == Bare);
+        raw.flags.set(
+            ItemFlags::DEAD_CODE_JUSTIFIED,
+            matches!(suppression, Justified | CrateRoot { .. }),
+        );
         raw.crate_allow = match suppression {
             CrateRoot { span, lint } => {
                 let (file, line, column) = self.sites.definition(span);
@@ -691,9 +736,9 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
 
 /// A name that only macro output writes: `#[doc(hidden)]`, or `__`-prefixed, on the item or on
 /// a module around it.
-fn is_macro_support(tcx: TyCtxt<'_>, local_did: LocalDefId, name: Option<Symbol>) -> bool {
+fn is_macro_support(tcx: TyCtxt<'_>, local_did: LocalDefId, name: Option<&str>) -> bool {
     let hidden_name = |name: &str| name.starts_with("__");
-    name.is_some_and(|name| hidden_name(name.as_str()))
+    name.is_some_and(hidden_name)
         || std::iter::successors(Some(local_did.to_def_id()), |&did| tcx.opt_parent(did)).any(
             |did| {
                 tcx.is_doc_hidden(did)
@@ -754,28 +799,16 @@ fn extent(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Option<(WirePoint, WirePoin
 fn point(tcx: TyCtxt<'_>, at: rustc_span::BytePos) -> WirePoint {
     let loc = tcx.sess.source_map().lookup_char_pos(at);
     WirePoint {
-        line: u32::try_from(loc.line).unwrap_or(u32::MAX),
-        column: u32::try_from(loc.col.0 + 1).unwrap_or(u32::MAX),
+        line: one_based(loc.line),
+        column: one_based(loc.col.0 + 1),
     }
-}
-
-/// The features named by the `cfg`s on the definition and on every item and module around it
-/// that a build without `cfg(test)` needs on.
-fn cfg_features(tcx: TyCtxt<'_>, local_did: LocalDefId) -> Vec<String> {
-    let mut features = BTreeSet::new();
-    for local in std::iter::successors(Some(local_did), |&local| tcx.opt_local_parent(local)) {
-        let (_, found) = scan::hir_cfg_gate(tcx, tcx.local_def_id_to_hir_id(local));
-        features.extend(found);
-    }
-    features.into_iter().collect()
 }
 
 fn self_type(tcx: TyCtxt<'_>, impl_did: DefId) -> ty::Ty<'_> {
-    types::peel_refs(
-        tcx.type_of(impl_did)
-            .instantiate_identity()
-            .skip_normalization(),
-    )
+    tcx.type_of(impl_did)
+        .instantiate_identity()
+        .skip_normalization()
+        .peel_refs()
 }
 
 fn impl_target_is_exported(tcx: TyCtxt<'_>, impl_did: DefId) -> bool {
@@ -789,11 +822,7 @@ fn impl_target_is_exported(tcx: TyCtxt<'_>, impl_did: DefId) -> bool {
 }
 
 fn is_non_include_macro(span: Span) -> bool {
-    span.from_expansion()
-        && !matches!(
-            span.ctxt().outer_expn_data().kind,
-            ExpnKind::Macro(MacroKind::Bang, name) if name.as_str() == "include"
-        )
+    span.from_expansion() && !hir_util::is_include_expansion(span)
 }
 
 fn is_wasm_bindgen_export(exports: &[String], fn_name: &str) -> bool {
@@ -885,15 +914,17 @@ fn has_cfg_sibling_in_tokens(
     kind: ReexportKind,
     name: &str,
 ) -> bool {
-    let mut depth: usize = 0;
-    let mut active_depth: Option<usize> = None;
-    let mut cfg_depth: Option<usize> = None;
-    let mut candidates: Vec<(usize, u32)> = Vec::new();
+    let mut next_scope: u32 = 1;
+    let mut scope_stack: Vec<u32> = vec![0];
+    let mut active_scope: Option<u32> = None;
+    let mut cfg_scope: Option<u32> = None;
+    let mut candidates: Vec<(u32, u32)> = Vec::new();
     let mut i = 0;
 
     while let Some(&tok) = tokens.get(i) {
-        if active_depth.is_none() && tok.line >= active_line {
-            active_depth = Some(depth);
+        let current_scope = *scope_stack.last().unwrap_or(&0);
+        if active_scope.is_none() && tok.line >= active_line {
+            active_scope = Some(current_scope);
         }
         match tok.kind {
             TokenKind::Pound
@@ -903,7 +934,7 @@ fn has_cfg_sibling_in_tokens(
                     == Some("cfg")
                     && tokens.get(i + 3).map(|t| t.kind) == Some(TokenKind::OpenParen);
                 if is_cfg {
-                    cfg_depth = Some(depth);
+                    cfg_scope = Some(current_scope);
                 }
                 i += 2;
                 let mut brackets = 1usize;
@@ -917,16 +948,18 @@ fn has_cfg_sibling_in_tokens(
                 }
                 continue;
             }
-            TokenKind::Ident if token_str(src, tok) == "pub" && cfg_depth == Some(depth) => {
+            TokenKind::Ident
+                if token_str(src, tok) == "pub" && cfg_scope == Some(current_scope) =>
+            {
                 if kind == ReexportKind::TypeAlias
                     && tokens.get(i + 1).copied().and_then(|t| ident_text(src, t)) == Some("type")
                     && let Some(&next) = tokens.get(i + 2)
                     && let Some(decl) = ident_text(src, next)
                 {
                     if decl == name {
-                        candidates.push((depth, next.line));
+                        candidates.push((current_scope, next.line));
                     }
-                    cfg_depth = None;
+                    cfg_scope = None;
                     i += 3;
                     continue;
                 }
@@ -944,36 +977,40 @@ fn has_cfg_sibling_in_tokens(
                     if let Some(slice) = tokens.get(start..end)
                         && let Some(decl_line) = use_tree_exports(src, slice, name)
                     {
-                        candidates.push((depth, decl_line));
+                        candidates.push((current_scope, decl_line));
                     }
-                    cfg_depth = None;
+                    cfg_scope = None;
                     i = end.saturating_add(1);
                     continue;
                 }
-                cfg_depth = None;
+                cfg_scope = None;
             }
             TokenKind::OpenBrace => {
-                depth += 1;
-                cfg_depth = None;
+                let id = next_scope;
+                next_scope = next_scope.saturating_add(1);
+                scope_stack.push(id);
+                cfg_scope = None;
             }
             TokenKind::CloseBrace => {
-                depth = depth.saturating_sub(1);
-                cfg_depth = None;
+                if scope_stack.len() > 1 {
+                    scope_stack.pop();
+                }
+                cfg_scope = None;
             }
             TokenKind::Semi => {
-                cfg_depth = None;
+                cfg_scope = None;
             }
             _ => {}
         }
         i += 1;
     }
 
-    let Some(target_depth) = active_depth else {
+    let Some(target_scope) = active_scope else {
         return false;
     };
     candidates
         .iter()
-        .any(|&(d, l)| d == target_depth && l != active_line)
+        .any(|&(s, l)| s == target_scope && l != active_line)
 }
 
 fn token_str(src: &str, tok: CodeToken) -> &str {
@@ -1000,4 +1037,51 @@ fn use_tree_exports(src: &str, tokens: &[CodeToken], name: &str) -> Option<u32> 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cfg_sibling_distinguishes_separate_modules_at_same_depth() {
+        let src = "\
+mod a {
+    #[cfg(feature = \"x\")]
+    pub use foo::Bar;
+}
+mod b {
+    #[cfg(feature = \"y\")]
+    pub use baz::Bar;
+}
+";
+        let tokens = lex_code_tokens(src);
+        assert!(!has_cfg_sibling_in_tokens(
+            src,
+            &tokens,
+            3,
+            ReexportKind::Use,
+            "Bar"
+        ));
+    }
+
+    #[test]
+    fn cfg_sibling_matches_same_scope_pair() {
+        let src = "\
+mod a {
+    #[cfg(feature = \"x\")]
+    pub use foo::Bar;
+    #[cfg(not(feature = \"x\"))]
+    pub use baz::Bar;
+}
+";
+        let tokens = lex_code_tokens(src);
+        assert!(has_cfg_sibling_in_tokens(
+            src,
+            &tokens,
+            3,
+            ReexportKind::Use,
+            "Bar"
+        ));
+    }
 }

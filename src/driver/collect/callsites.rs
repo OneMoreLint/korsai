@@ -10,7 +10,7 @@ use rustc_hir::{
     StmtKind,
 };
 use rustc_middle::ty::{self, TyCtxt};
-use rustc_span::{Ident, sym};
+use rustc_span::{Ident, kw, sym};
 
 use korsai::wire::{BoolArgVia, CanonicalKey, CrateFacts, RawBoolArg, RawTupleIndex};
 
@@ -72,6 +72,8 @@ impl<'tcx> Collector<'tcx> for CallSites {
         let names = tcx.fn_arg_idents(call.def_id);
         // A method call's arguments leave out the receiver, which the signature counts.
         let offset = usize::from(call.receiver.is_some());
+        let call_span = call.span.to(call.expr.span);
+        let mut site = None;
         for (index, arg) in call.args.iter().enumerate() {
             let param_index = index + offset;
             if !inputs
@@ -84,12 +86,11 @@ impl<'tcx> Collector<'tcx> for CallSites {
             let Some(via) = self.written_bool(cx, arg) else {
                 continue;
             };
-            let Some(param_name) = names
+            let Some(ident) = names
                 .get(param_index)
                 .copied()
                 .flatten()
-                .map(|ident| ident.name.to_string())
-                .filter(|name| name != "_")
+                .filter(|ident| ident.name != kw::Underscore)
             else {
                 continue;
             };
@@ -99,22 +100,27 @@ impl<'tcx> Collector<'tcx> for CallSites {
             let Ok(param_index) = u32::try_from(param_index) else {
                 continue;
             };
-            let Some(site) = cx.position(call.span.to(call.expr.span)) else {
-                continue;
+            if site.is_none() {
+                let Some(found) = cx.position(call_span) else {
+                    return;
+                };
+                site = Some(found);
+            }
+            let Some(site) = site.as_ref() else {
+                return;
             };
             self.bool_args.push(RawBoolArg {
-                file: site.file,
+                file: site.file.clone(),
                 line: site.line,
                 column: site.column,
-                end: site.end,
                 module: cx.scope.module(),
                 holder: cx.scope.holder(),
                 callee: callee.clone(),
                 param_index,
-                param_name,
+                param_name: ident.name.to_string(),
                 code,
                 via,
-                test: cx.scope.test,
+                test: cx.scope.is_test(),
             });
         }
     }
@@ -189,7 +195,7 @@ impl CallSites {
             holder: cx.scope.holder(),
             callee,
             index,
-            test: cx.scope.test,
+            test: cx.scope.is_test(),
         });
     }
 

@@ -1,12 +1,12 @@
 //! `inert-config-field`: a field that a derived `Deserialize` or clap parser fills in from user
 //! input, and that nothing but derived impls reads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use super::report::{key_path, legit};
+use super::report::{key_path, leaf_name, legit};
 use super::{Diagnostic, Lint, Location};
 use crate::facts::Program;
-use crate::wire::{CanonicalKey, ConfigSource};
+use crate::wire::{CanonicalKey, ConfigFieldFlags, ConfigSource};
 
 pub fn check(program: &Program) -> Vec<Diagnostic> {
     let generated: BTreeSet<&str> = program
@@ -15,16 +15,17 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         .filter(|file| file.generated)
         .map(|file| file.path.as_str())
         .collect();
-    let loaded = reached(program, configs(program));
-    let written = reached(program, outputs(program));
+    let nesting = build_nesting(program);
+    let loaded = reached(&nesting, configs(program));
+    let written = reached(&nesting, outputs(program, &nesting));
     let mut diagnostics = Vec::new();
     for config in &program.config_fields {
         let raw = &config.raw;
         if !loaded.contains(&raw.owner)
             || written.contains(&raw.owner)
-            || raw.skipped
-            || raw.flatten
-            || raw.justified
+            || raw.flags.intersects(
+                ConfigFieldFlags::SKIPPED | ConfigFieldFlags::FLATTEN | ConfigFieldFlags::JUSTIFIED,
+            )
             || config.public_api
         {
             continue;
@@ -53,17 +54,18 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
                 "older command lines keep working",
             ),
         };
-        let field = format!(
-            "{}::{}",
-            raw.owner_name,
-            raw.field.name.rsplit("::").next().unwrap_or_default()
-        );
+        let field = format!("{}::{}", raw.owner_name, leaf_name(&raw.field.name));
         let mut evidence = vec![format!(
             "production code {verb} `{}`, but nothing outside derived impls (`{derived}`, `Debug`, `Clone`, ...) reads `{field}`",
             raw.owner_name,
         )];
-        if let Some((file, line, column)) = reads.and_then(|reads| reads.test.as_ref()) {
-            evidence.push(format!("read only by tests, at {file}:{line}:{column}"));
+        if let Some((file_id, line, column)) = reads.and_then(|reads| reads.test)
+            && let Some(file) = program.file(file_id)
+        {
+            evidence.push(format!(
+                "read only by tests, at {}:{line}:{column}",
+                file.path
+            ));
         }
         diagnostics.push(Diagnostic {
             edits: Vec::new(),
@@ -113,9 +115,12 @@ fn configs(program: &Program) -> BTreeSet<&CanonicalKey> {
 /// Types that production code serializes and never deserializes, such as a status report. A
 /// type it also deserializes makes a round trip (settings loaded from a store and saved back,
 /// a loaded config printed back): writing a field out again does not make it take effect.
-fn outputs(program: &Program) -> BTreeSet<&CanonicalKey> {
+fn outputs<'a>(
+    program: &'a Program,
+    nesting: &HashMap<&'a CanonicalKey, Vec<&'a CanonicalKey>>,
+) -> BTreeSet<&'a CanonicalKey> {
     let deserialized = reached(
-        program,
+        nesting,
         program
             .config_uses
             .iter()
@@ -150,20 +155,31 @@ fn named_like_config(name: &str) -> bool {
     SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
-/// `reached` and every config type nested in the fields of one reached.
-fn reached<'a>(
-    program: &'a Program,
-    mut reached: BTreeSet<&'a CanonicalKey>,
-) -> BTreeSet<&'a CanonicalKey> {
-    loop {
-        let before = reached.len();
-        for config in &program.config_fields {
-            if reached.contains(&config.raw.owner) && !config.raw.skipped {
-                reached.extend(config.raw.nested.iter());
-            }
-        }
-        if reached.len() == before {
-            return reached;
+fn build_nesting(program: &Program) -> HashMap<&CanonicalKey, Vec<&CanonicalKey>> {
+    let mut nesting: HashMap<&CanonicalKey, Vec<&CanonicalKey>> = HashMap::new();
+    for config in &program.config_fields {
+        if !config.raw.flags.contains(ConfigFieldFlags::SKIPPED) && !config.raw.nested.is_empty() {
+            nesting
+                .entry(&config.raw.owner)
+                .or_default()
+                .extend(config.raw.nested.iter());
         }
     }
+    nesting
+}
+
+/// `reached` and every config type nested in the fields of one reached.
+fn reached<'a>(
+    nesting: &HashMap<&'a CanonicalKey, Vec<&'a CanonicalKey>>,
+    mut reached: BTreeSet<&'a CanonicalKey>,
+) -> BTreeSet<&'a CanonicalKey> {
+    let mut stack: Vec<&'a CanonicalKey> = reached.iter().copied().collect();
+    while let Some(owner) = stack.pop() {
+        for &nested in nesting.get(owner).into_iter().flatten() {
+            if reached.insert(nested) {
+                stack.push(nested);
+            }
+        }
+    }
+    reached
 }
