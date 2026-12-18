@@ -171,7 +171,10 @@ impl std::fmt::Display for Error {
             Error::Toml {
                 source_name,
                 source,
-            } => write!(f, "{source_name}: {source}"),
+            } => {
+                // `toml` ends its messages with a line break.
+                write!(f, "{source_name}: {}", source.to_string().trim_end())
+            }
             Error::Json { context, source } => write!(f, "{context}: {source}"),
         }
     }
