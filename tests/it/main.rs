@@ -6162,3 +6162,62 @@ fn panic_reachable_locals_hold_the_value_of_their_let() {
         ])
     );
 }
+
+const SATURATING_SRC: &str = r"
+pub fn bad_saturated_index(v: &[u8], i: usize) -> u8 {
+    if i <= v.len() { v[i.saturating_sub(1)] } else { 0 }
+}
+
+pub fn bad_saturated_index_plus_one(v: &[u8], i: usize) -> u8 {
+    if i < v.len() { v[i.saturating_sub(1) + 1] } else { 0 }
+}
+
+pub fn bad_saturated_remove(v: &mut Vec<u8>, i: usize) -> u8 {
+    if i <= v.len() { v.remove(i.saturating_sub(1)) } else { 0 }
+}
+
+pub fn bad_at_most_saturated_length(v: &[u8], i: usize) -> u8 {
+    if i <= v.len().saturating_sub(1) { v[i] } else { 0 }
+}
+
+pub fn bad_inclusive_loop_to_saturated_length(v: &[u8]) -> u32 {
+    let mut sum = 0;
+    for i in 0..=v.len().saturating_sub(1) {
+        sum += u32::from(v[i]);
+    }
+    sum
+}
+
+pub fn good_below_saturated_length(v: &[u8], i: usize) -> u8 {
+    if i < v.len().saturating_sub(1) { v[i + 1] } else { 0 }
+}
+
+pub fn good_above_saturated_length(v: &[u8], i: usize) -> u8 {
+    if v.len().saturating_sub(2) > i { v[i + 2] } else { 0 }
+}
+
+pub fn good_loop_to_saturated_length(v: &[u8]) -> u32 {
+    let mut sum = 0;
+    for i in 0..v.len().saturating_sub(1) {
+        sum += u32::from(v[i + 1]);
+    }
+    sum
+}
+";
+
+/// `x.saturating_sub(k)` is `x - k` only where that does not go below zero: it bounds a value
+/// that is strictly below it, but as an index or a bound that the value may reach it can be
+/// zero on an empty sequence.
+#[test]
+fn panic_reachable_saturating_sub_bounds_only_from_above() {
+    assert_eq!(
+        panic_reach_keys_of("saturating", SATURATING_SRC),
+        BTreeSet::from([
+            "saturating::bad_at_most_saturated_length".to_owned(),
+            "saturating::bad_inclusive_loop_to_saturated_length".to_owned(),
+            "saturating::bad_saturated_index".to_owned(),
+            "saturating::bad_saturated_index_plus_one".to_owned(),
+            "saturating::bad_saturated_remove".to_owned(),
+        ])
+    );
+}
