@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-18
+
 ### Added
 
 - A built-in `gpui` model: discarding the error of `WeakEntity::update`, `update_in` and `read_with`, of `WindowHandle` and `AnyWindowHandle` updates and reads, of `AsyncWindowContext::update` and `AppContext::update_window` is not a `silent-error` (the only error is that the entity or window is gone), and `BackgroundExecutor::spawn` and `AppContext::background_spawn` run their work off the window thread for `blocking-in-async`.
@@ -455,7 +457,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.10.0...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/PfauLabs/korsai/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/PfauLabs/korsai/compare/v0.9.9...v0.10.0
 [0.9.9]: https://github.com/PfauLabs/korsai/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/PfauLabs/korsai/compare/v0.9.7...v0.9.8
