@@ -2,7 +2,7 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Error discipline
 
-Catches panics in production code reachable from a library crate's public API through workspace calls. A library cannot know what its caller can tolerate; returning `Option` or `Result` lets callers handle failures instead of crashing.
+Catches panics in production code reachable from a library crate's public API through workspace calls. A finding says that nothing the compiler checks rules the panic out: a check elsewhere in the code may keep it from happening today, and the fix moves that knowledge into a type or a shape the compiler holds. A library cannot know what its caller can tolerate; returning `Option` or `Result` lets callers handle failures instead of crashing.
 
 ## What it catches
 
@@ -23,7 +23,7 @@ fn digits(text: &str) -> u32 {
 ## Example
 
 ```text
-warning[panic-reachable-from-pub]: `app::digits` can panic (`Result::unwrap`) and the public `app::parse` reaches it
+warning[panic-reachable-from-pub]: `app::digits` has a panic the compiler does not rule out (`Result::unwrap`), and the public `app::parse` reaches it
   --> app/src/lib.rs:14:5
    |
 14 |     text.parse().unwrap()
@@ -60,7 +60,7 @@ A poisoned lock means that an earlier holder panicked while it held the lock. Fo
 
 | What korsai finds in all sections of the lock | The fix |
 |---|---|
-| A section can panic: a panic site is inside it, or a workspace function that it calls reaches one | Make the critical section unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay. The fix names the holder and the place. |
+| A section has a panic the compiler does not rule out: a panic site is inside it, or a workspace function that it calls reaches one | Make the critical section unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay. The fix names the holder and the place. |
 | No section can panic, and the guarded data is only integers, `bool` and fieldless enums of at most 64 bits in total | The lock is not necessary: pack the fields into one atomic word and change it with `fetch_update`. |
 | No section can panic, and the guarded data is anything else | Move the data into one task or thread that owns it, and send requests to it through a channel. |
 | korsai cannot see all the code under the lock | The fix names the reason and the place, then gives the general advice for a poisoned lock. |

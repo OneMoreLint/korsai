@@ -272,7 +272,7 @@ fn report(
             format!("one of them is the public `{root}`")
         };
         let message = format!(
-            "`{name}` writes code that can panic ({}) into {}, and {reach}",
+            "`{name}` writes code with a panic the compiler does not rule out ({}) into {}, and {reach}",
             summary.labels,
             counted(callers, "function")
         );
@@ -280,12 +280,15 @@ fn report(
     } else if names.len() > 1 {
         summary.notes = std::iter::once(call_path).chain(summary.notes).collect();
         let message = format!(
-            "`{holder}` can panic ({}) and the public `{root}` reaches it",
+            "`{holder}` has a panic the compiler does not rule out ({}), and the public `{root}` reaches it",
             summary.labels
         );
         (holder.clone(), holder.clone(), message)
     } else {
-        let message = format!("the public `{root}` can panic: {}", summary.labels);
+        let message = format!(
+            "the public `{root}` has a panic the compiler does not rule out: {}",
+            summary.labels
+        );
         (holder.clone(), holder.clone(), message)
     };
     if compiled_into > 1 {

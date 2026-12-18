@@ -3358,7 +3358,7 @@ fn poisoned_lock_fix_follows_the_code_under_the_guard() {
         let text = fix(key);
         assert!(
             text.contains(
-                "`app::Ledger::put` can panic while it holds this lock (`app/src/lib.rs:"
+                "`app::Ledger::put` has a panic the compiler does not rule out while it holds this lock (`app/src/lib.rs:"
             ),
             "{key}: {text}"
         );
@@ -3382,7 +3382,10 @@ fn poisoned_lock_fix_follows_the_code_under_the_guard() {
             text.contains(&format!("{undecided}{reason}")),
             "{key}: {text}"
         );
-        assert!(!text.contains("can panic while it holds"), "{key}: {text}");
+        assert!(
+            !text.contains("does not rule out while it holds"),
+            "{key}: {text}"
+        );
     }
 
     let designs = [
