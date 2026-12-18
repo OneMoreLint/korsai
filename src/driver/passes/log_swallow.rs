@@ -926,13 +926,15 @@ fn says_something(comment: &str) -> bool {
 }
 
 /// Words of a doc comment that describe what happens on failure (at the start of a word).
-const FAILURE_WORDS: [&str; 13] = [
+const FAILURE_WORDS: [&str; 15] = [
     "fail",
     "error",
     "panic",
     "unread",
     "not read",
     "unavailable",
+    "missing",
+    "without",
     "fallback",
     "fall back",
     "falls back",
@@ -1123,5 +1125,25 @@ fn body_output(tcx: TyCtxt<'_>, owner: LocalDefId) -> Option<Ty<'_>> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::doc_speaks_of_failure;
+
+    #[test]
+    fn doc_speaks_of_failure_reads_missing_and_without() {
+        assert!(doc_speaks_of_failure(
+            "Loads the settings, or the defaults when the file is missing."
+        ));
+        assert!(doc_speaks_of_failure(
+            "Starts the server, without the cache when it cannot open."
+        ));
+        assert!(doc_speaks_of_failure("A failed read keeps the last price."));
+        assert!(!doc_speaks_of_failure("Loads the settings."));
+        assert!(!doc_speaks_of_failure(
+            "Loads the settings.\n\n# Errors\n\nWhen the file is missing."
+        ));
     }
 }
