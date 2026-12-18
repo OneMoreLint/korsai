@@ -372,35 +372,48 @@ fn field_lock<'a, 'tcx>(
 }
 
 /// The locks that a struct pattern binds out of the struct, other than through a field
-/// access.
+/// access. A `_` or a `..` in its place takes nothing out of the struct.
 pub fn bound_locks<'a, 'tcx>(
     tcx: TyCtxt<'tcx>,
     keys: &'a KeyBuilder<'a, 'tcx>,
     typeck: &TypeckResults<'tcx>,
     pat: &Pat<'tcx>,
 ) -> Vec<Lock> {
-    let named: Option<Vec<usize>> = match pat.kind {
-        PatKind::Struct(_, fields, _) => Some(
-            fields
-                .iter()
-                .map(|field| typeck.field_index(field.hir_id).index())
-                .collect(),
-        ),
-        PatKind::TupleStruct(..) => None,
-        _ => return Vec::new(),
-    };
+    let binds = |sub: &Pat<'_>| !matches!(sub.kind, PatKind::Wild);
+    if !matches!(pat.kind, PatKind::Struct(..) | PatKind::TupleStruct(..)) {
+        return Vec::new();
+    }
     let ty::Adt(owner, args) = typeck.pat_ty(pat).peel_refs().kind() else {
         return Vec::new();
     };
     if !owner.is_struct() {
         return Vec::new();
     }
-    owner
-        .non_enum_variant()
-        .fields
+    let fields = &owner.non_enum_variant().fields;
+    let bound: Vec<usize> = match pat.kind {
+        PatKind::Struct(_, pat_fields, _) => pat_fields
+            .iter()
+            .filter(|field| binds(field.pat))
+            .map(|field| typeck.field_index(field.hir_id).index())
+            .collect(),
+        PatKind::TupleStruct(_, pats, dot_dot) => {
+            // The fields that `..` stands for come between the patterns around it.
+            let skipped = fields.len().saturating_sub(pats.len());
+            pats.iter()
+                .enumerate()
+                .filter(|(_, sub)| binds(sub))
+                .map(|(at, _)| match dot_dot.as_opt_usize() {
+                    Some(rest) if at >= rest => at + skipped,
+                    _ => at,
+                })
+                .collect()
+        }
+        _ => return Vec::new(),
+    };
+    fields
         .iter()
         .enumerate()
-        .filter(|(index, _)| named.as_ref().is_none_or(|named| named.contains(index)))
+        .filter(|(index, _)| bound.contains(index))
         .filter_map(|(_, field)| {
             let ty = field.ty(tcx, args).skip_normalization();
             match ty.kind() {

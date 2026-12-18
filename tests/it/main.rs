@@ -6003,3 +6003,30 @@ fn untyped_json_catches_chains_and_multi_key_extraction() {
         "untyped-json must not run under --profile slop"
     );
 }
+
+#[test]
+fn lock_patterns_skip_wildcards_and_rest() {
+    let found = reports(workspace("lock_patterns", None), "panic-reachable-from-pub");
+    let lock_analysis = |key: &str| {
+        report(&found, key)
+            .evidence
+            .iter()
+            .find(|line| line.starts_with("lock analysis"))
+            .cloned()
+            .unwrap_or_else(|| panic!("no lock analysis for {key}"))
+    };
+    for key in ["app::Skipped::bump", "app::Named::bump"] {
+        let text = lock_analysis(key);
+        assert!(
+            text.contains("1 critical section; no section can panic"),
+            "{key}: {text}"
+        );
+    }
+    for key in ["app::Bound::bump", "app::BoundNamed::bump"] {
+        let text = lock_analysis(key);
+        assert!(
+            text.contains("the lock is bound by a pattern"),
+            "{key}: {text}"
+        );
+    }
+}
