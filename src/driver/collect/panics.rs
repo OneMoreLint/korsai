@@ -4,10 +4,10 @@ use rustc_span::Span;
 
 use korsai::wire::{CrateFacts, RawDispatch, RawMacroBody, RawPanicSite, WirePanicKind, WireSpan};
 
-use crate::hir_util;
 use crate::panics::bounds::Bounds;
 use crate::panics::{self, Bound};
 use crate::walk::{Call, Collector, Cx};
+use crate::{errors, hir_util};
 
 /// Places in production code that panic, and calls of trait methods that run a workspace
 /// implementation: with the references, they are the call graph from public functions to
@@ -81,6 +81,7 @@ fn enclosing_closure(cx: &Cx<'_, '_>, at: HirId) -> Option<WireSpan> {
 fn skipped(cx: &Cx<'_, '_>, span: Span) -> bool {
     cx.scope.is_test()
         || cx.scope.debug_only()
+        || errors::is_proc_macro_crate(cx.tcx)
         || panics::from_dependency_macro(cx.tcx, span, |def_id| cx.keys.is_workspace_def(def_id))
 }
 

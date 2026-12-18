@@ -33,7 +33,7 @@ use rustc_ast::attr::data_structures::CfgEntry;
 use rustc_attr_ir::{Attribute, AttributeKind, LangItem};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
-use rustc_hir::{ConstContext, Expr, ExprKind, HirId, QPath};
+use rustc_hir::{ConstContext, Expr, ExprKind, HirId, Pat, PatKind, QPath};
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 
@@ -458,9 +458,25 @@ fn is_poisoned_lock(tcx: TyCtxt<'_>, ty: Ty<'_>) -> bool {
 
 /// The `Option` or `Result` `value` holds what `unwrap` takes out: see [`Spared::Checked`].
 fn holds_value<'tcx>(bounds: &Bounds<'_, 'tcx>, value: &'tcx Expr<'tcx>) -> bool {
-    proofs::unwrap_proven(bounds.tcx, bounds.typeck, value, bounds.models)
+    cannot_fail(bounds.tcx, bounds.typeck, value)
+        || proofs::unwrap_proven(bounds.tcx, bounds.typeck, value, bounds.models)
         || writes_to_string(bounds.tcx, bounds.typeck, value)
         || is_infallible_call(bounds.tcx, bounds.typeck, value, bounds.models, 0)
+}
+
+/// A `Result` whose error type has no values (`Infallible`, `!`, an empty enum, or a
+/// reference to one), so it is always `Ok`.
+fn cannot_fail<'tcx>(tcx: TyCtxt<'tcx>, typeck: &TypeckResults<'tcx>, value: &Expr<'tcx>) -> bool {
+    let ty::Adt(result, args) = typeck.expr_ty(value).peel_refs().kind() else {
+        return false;
+    };
+    let module = tcx.parent_module(value.hir_id);
+    let env = ty::TypingEnv::non_body_analysis(tcx, typeck.hir_owner.def_id);
+    tcx.is_diagnostic_item(sym::Result, result.did())
+        && !args
+            .type_at(1)
+            .peel_refs()
+            .is_inhabited_from(tcx, module, env)
 }
 
 /// A call (or an immutable local bound to one) whose return is guaranteed `Ok`/`Some` by an
@@ -664,6 +680,37 @@ pub fn is_literal_false(cond: &Expr<'_>) -> bool {
     }
 }
 
+/// A pattern that no value matches, because it needs a value of an uninhabited type: the arm
+/// `Call::__Ignore(_, never) => unreachable!()` of a variant that holds a `Never` or a `!`.
+/// An or-pattern matches nothing only when none of its alternatives does.
+pub fn matches_nothing<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typeck: &TypeckResults<'tcx>,
+    pat: &Pat<'tcx>,
+) -> bool {
+    let module = tcx.parent_module(pat.hir_id);
+    let env = ty::TypingEnv::non_body_analysis(tcx, typeck.hir_owner.def_id);
+    let uninhabited = typeck
+        .node_type_opt(pat.hir_id)
+        .is_some_and(|ty| !ty.peel_refs().is_inhabited_from(tcx, module, env));
+    uninhabited
+        || match pat.kind {
+            PatKind::Struct(_, fields, _) => fields
+                .iter()
+                .any(|field| matches_nothing(tcx, typeck, field.pat)),
+            PatKind::TupleStruct(_, pats, _) | PatKind::Tuple(pats, _) => {
+                pats.iter().any(|pat| matches_nothing(tcx, typeck, pat))
+            }
+            PatKind::Or(pats) => pats.iter().all(|pat| matches_nothing(tcx, typeck, pat)),
+            PatKind::Binding(.., Some(inner))
+            | PatKind::Deref(inner)
+            | PatKind::Ref(inner, ..)
+            | PatKind::Guard(inner, _) => matches_nothing(tcx, typeck, inner),
+            PatKind::Never => true,
+            _ => false,
+        }
+}
+
 /// The condition of `if cfg!(debug_assertions)`, written by the user or by `debug_assert!`.
 pub fn is_debug_condition(tcx: TyCtxt<'_>, cond: &Expr<'_>) -> bool {
     cond.span.macro_backtrace().any(|expn| match expn.kind {
@@ -680,8 +727,10 @@ pub fn is_debug_condition(tcx: TyCtxt<'_>, cond: &Expr<'_>) -> bool {
     })
 }
 
-/// The workspace `macro_rules!` whose body writes the code at `span`, and the span of that
-/// code in the body. The macros of `core`, `std` and `alloc` that the body calls are looked
+/// The workspace macro that writes the code at `span`, and where to report it: the span of that
+/// code in the body of a `macro_rules!`, or the definition of a macro of another workspace crate
+/// whose code is not in its body, such as a proc macro, which writes the same code into every
+/// item it expands on. The macros of `core`, `std` and `alloc` that the body calls are looked
 /// through. `None` for code that the caller of the macro passes to it.
 pub fn written_by_workspace_macro(
     tcx: TyCtxt<'_>,
@@ -694,21 +743,23 @@ pub fn written_by_workspace_macro(
         let expn = at.ctxt().outer_expn_data();
         let def_id = expn.macro_def_id?;
         if is_workspace(def_id) {
-            let ExpnKind::Macro(MacroKind::Bang, _) = expn.kind else {
+            let ExpnKind::Macro(kind, name) = expn.kind else {
                 return None;
             };
+            let krate = tcx.crate_name(def_id.krate);
+            // A derive goes by its own name, not by the name of the function that implements it.
+            let written = name.as_str().rsplit("::").next().unwrap_or(name.as_str());
+            let bang = || format!("{krate}::{}!", tcx.item_name(def_id));
+            let defined = tcx.def_span(def_id);
             let in_body = source_map.lookup_source_file(at.lo()).start_pos
-                == source_map
-                    .lookup_source_file(tcx.def_span(def_id).lo())
-                    .start_pos;
-            return in_body.then(|| {
-                let name = format!(
-                    "{}::{}!",
-                    tcx.crate_name(def_id.krate),
-                    tcx.item_name(def_id)
-                );
-                (at, name)
-            });
+                == source_map.lookup_source_file(defined.lo()).start_pos;
+            return match kind {
+                MacroKind::Bang if in_body => Some((at, bang())),
+                _ if def_id.is_local() => None,
+                MacroKind::Bang => Some((defined, bang())),
+                MacroKind::Attr => Some((defined, format!("#[{krate}::{written}]"))),
+                MacroKind::Derive => Some((defined, format!("#[derive({krate}::{written})]"))),
+            };
         }
         if !paths::is_std_crate(tcx, def_id.krate) {
             return None;

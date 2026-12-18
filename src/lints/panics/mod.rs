@@ -59,7 +59,7 @@ enum Subject<'p> {
 }
 
 pub fn check(program: &Program, options: &PanicReachableOptions) -> Vec<Diagnostic> {
-    let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
+    let mut kept: Vec<&PanicSite> = Vec::new();
     for site in &program.panic_sites {
         if is_ignored(site, options) {
             continue;
@@ -70,27 +70,44 @@ pub fn check(program: &Program, options: &PanicReachableOptions) -> Vec<Diagnost
         if file.generated || file.test {
             continue;
         }
-        if let Some(holder) = site.holder
-            && is_production_fn(program, holder)
+        if site
+            .holder
+            .is_some_and(|holder| is_production_fn(program, holder))
         {
-            let subject = site
-                .macro_body
-                .as_deref()
-                .map_or(Subject::Function(holder), Subject::Macro);
-            sites.entry((subject, site.file)).or_default().push(site);
+            kept.push(site);
         }
     }
-    if sites.is_empty() {
+    if kept.is_empty() {
         return Vec::new();
     }
     let callees = production_callees(program);
     let reached = reach_from_public_api(program, &callees);
     let locks = Locks::build(program, &callees);
+    let copies = one_function_per_place(&reached, &kept);
+    let mut sites: BTreeMap<(Subject<'_>, FileId), Vec<&PanicSite>> = BTreeMap::new();
+    for site in kept {
+        let subject = match site.macro_body.as_deref() {
+            Some(name) => Subject::Macro(name),
+            None => match copies.get(&(site.file, site.line, site.column)) {
+                Some(&(function, _)) => Subject::Function(function),
+                None => continue,
+            },
+        };
+        sites.entry((subject, site.file)).or_default().push(site);
+    }
     sites
         .into_iter()
         .filter_map(|((subject, file), mut found)| {
-            let (path, written_in) = match subject {
-                Subject::Function(holder) => (path_to(&reached, holder)?, None),
+            let (path, written_in, compiled_into) = match subject {
+                Subject::Function(holder) => {
+                    let compiled_into = found
+                        .iter()
+                        .filter_map(|site| copies.get(&(site.file, site.line, site.column)))
+                        .map(|&(_, count)| count)
+                        .max()
+                        .unwrap_or(1);
+                    (path_to(&reached, holder)?, None, compiled_into)
+                }
                 Subject::Macro(name) => {
                     let mut holders: Vec<ItemId> =
                         found.iter().filter_map(|site| site.holder).collect();
@@ -112,12 +129,56 @@ pub fn check(program: &Program, options: &PanicReachableOptions) -> Vec<Diagnost
                             .min_by_key(|path| (path.len(), path.last().copied()))
                     };
                     let path = shortest(true).or_else(|| shortest(false))?.clone();
-                    found.sort_by_key(|site| (site.line, site.column));
-                    found.dedup_by_key(|site| (site.line, site.column));
-                    (path, Some((name, holder_count)))
+                    (path, Some((name, holder_count)), 1)
                 }
             };
-            report(program, &locks, file, &path, &found, written_in)
+            found.sort_by(|a, b| (a.line, a.column, &a.call).cmp(&(b.line, b.column, &b.call)));
+            found.dedup_by(|a, b| (a.line, a.column, &a.call) == (b.line, b.column, &b.call));
+            report(
+                program,
+                &locks,
+                file,
+                &path,
+                &found,
+                written_in,
+                compiled_into,
+            )
+        })
+        .collect()
+}
+
+/// One place of the source can be compiled into many functions: a macro that writes the
+/// code it is given once per tuple arity, or a file that two modules include. For every place
+/// outside a workspace macro, the function its finding goes to, the one closest to the public
+/// API, and the number of reached functions that the place is compiled into.
+fn one_function_per_place(
+    reached: &HashMap<ItemId, Option<ItemId>>,
+    kept: &[&PanicSite],
+) -> HashMap<(FileId, u32, u32), (ItemId, usize)> {
+    let mut holders: HashMap<(FileId, u32, u32), Vec<ItemId>> = HashMap::new();
+    for site in kept {
+        if let Some(holder) = site.holder
+            && site.macro_body.is_none()
+            && reached.contains_key(&holder)
+        {
+            holders
+                .entry((site.file, site.line, site.column))
+                .or_default()
+                .push(holder);
+        }
+    }
+    holders
+        .into_iter()
+        .filter_map(|(place, mut holders)| {
+            holders.sort_unstable();
+            holders.dedup();
+            let closest = holders.iter().copied().min_by_key(|&holder| {
+                (
+                    path_to(reached, holder).map_or(usize::MAX, |p| p.len()),
+                    holder,
+                )
+            })?;
+            Some((place, (closest, holders.len())))
         })
         .collect()
 }
@@ -183,6 +244,7 @@ fn report(
     path: &[ItemId],
     found: &[&PanicSite],
     written_in: Option<(&str, usize)>,
+    compiled_into: usize,
 ) -> Option<Diagnostic> {
     let names = path
         .iter()
@@ -226,6 +288,12 @@ fn report(
         let message = format!("the public `{root}` can panic: {}", summary.labels);
         (holder.clone(), holder.clone(), message)
     };
+    if compiled_into > 1 {
+        summary.notes.push(format!(
+            "this code is written once and compiled into {} that the public API reaches; this finding stands for all of them",
+            counted(compiled_into, "function")
+        ));
+    }
     let analysed = lock_analysis(program, locks, found);
     let mut evidence = summary.notes;
     evidence.extend(analysed.evidence);

@@ -51,7 +51,8 @@ impl ScopeFlags {
     const IN_IO_POOL: Self = Self(1 << 4);
     /// A `saturating_*` function, which clamps on purpose.
     const IN_SATURATING: Self = Self(1 << 5);
-    /// Runs only with debug assertions on or never (`if false`).
+    /// Runs only with debug assertions on, or never (`if false`, an arm whose pattern matches
+    /// nothing).
     const DEBUG_ONLY: Self = Self(1 << 6);
 
     const BODY_MASK: u8 = Self::IN_ASYNC.0
@@ -976,7 +977,11 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
 
     fn visit_arm(&mut self, arm: &'tcx hir::Arm<'tcx>) {
         let (gated, cfg_features) = scan::hir_cfg_gate(self.tcx, arm.hir_id);
-        self.gated_scope(gated, cfg_features, |walker| {
+        let never_runs = self
+            .scope()
+            .typeck_of(arm.hir_id)
+            .is_some_and(|typeck| panics::matches_nothing(self.tcx, typeck, arm.pat));
+        self.gated_scope(gated || never_runs, cfg_features, |walker| {
             intravisit::walk_arm(walker, arm);
         });
     }

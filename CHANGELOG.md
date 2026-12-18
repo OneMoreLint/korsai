@@ -9,13 +9,17 @@ All notable changes to `korsai` are documented here. The format follows
 ### Changed
 
 - A workspace in which some packages do not compile (a build script that needs a missing `protoc`, say) is no longer all or nothing: `korsai check` prints the errors and which packages failed, reports the findings of the rules that judge code where it is written (`silent-error`, `blocking-in-async`, `module-cycle`, ...) for the packages that compiled, skips the rules that need the whole workspace (`unwired-code`, `pub-without-workspace-user`, `shim-reexport`, ...), and still exits with code `2`. `korsai fix` and `--write-baseline` still need a workspace that compiles.
-- Facts wire format updated (`WIRE_VERSION` 53).
+- `panic-reachable-from-pub`: code that a proc macro of another workspace crate writes is reported once, at the macro's definition, like a workspace `macro_rules!` body, instead of once per item the macro expands on.
+- `panic-reachable-from-pub`: one place of the source that a macro compiles into many functions (one impl per tuple arity with `impl_for_tuples`) is one finding, in the function closest to the public API, with the number of functions as evidence.
+- Facts wire format updated (`WIRE_VERSION` 54).
 
 ### Fixed
 
 - Code that build scripts generate under `OUT_DIR` and that the workspace `include!`s is treated as generated: no finding is located in it any more (before, `silent-error`, `impl-away-from-type`, `tangle`, `unwired-code` and others reported in `target/korsai/debug/build/.../out/*.rs`), while what it calls still counts as used.
 - The errors korsai prints for a failed `cargo check` no longer include the `help:` suggestions of Cargo's warnings.
 - `shim-reexport`: a `pub use` in an `include!`d file that holds nothing else no longer comes out without a location, or merged with another such `pub use` on the same line and column; it points at the `pub use`, and is not reported when the file is build script output.
+- `panic-reachable-from-pub`: a match arm whose pattern needs a value of an uninhabited type (`Self::Unused(_, Never) => unreachable!()`) and `unwrap`/`expect` on a `Result` whose error type is uninhabited (`Infallible`, `!`, an empty enum) are no longer reported.
+- `panic-reachable-from-pub`: panics in a `proc-macro = true` crate are no longer reported: they run in the compiler and fail the build of the crate that uses the macro.
 
 ## [0.10.0] - 2026-12-18
 

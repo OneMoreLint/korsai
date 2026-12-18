@@ -6414,3 +6414,134 @@ fn panic_reachable_saturating_sub_bounds_only_from_above() {
         ])
     );
 }
+
+const UNINHABITED_SRC: &str = r#"
+use std::convert::Infallible;
+use std::marker::PhantomData;
+
+#[derive(Debug)]
+pub enum Never {}
+
+pub enum Call<T> {
+    Run(u32),
+    Pair(u32, u32),
+    __Ignore(PhantomData<T>, Never),
+}
+
+pub struct Wrapped {
+    pub never: Never,
+}
+
+pub enum Holder {
+    Some(u32),
+    Wrapped(Wrapped),
+}
+
+pub fn good_ignored_arm<T>(call: &Call<T>) -> u32 {
+    match call {
+        Call::Run(n) => *n,
+        Call::Pair(a, b) => a + b,
+        Call::__Ignore(_, _) => unreachable!("`__Ignore` can never be constructed"),
+    }
+}
+
+pub fn good_bound_never<T>(call: Call<T>) -> u32 {
+    match call {
+        Call::Run(n) | Call::Pair(n, _) => n,
+        Call::__Ignore(_, never) => match never {},
+    }
+}
+
+pub fn good_never_in_struct(holder: &Holder) -> u32 {
+    match holder {
+        Holder::Some(n) => *n,
+        Holder::Wrapped(Wrapped { never: _ }) => panic!("no `Never` exists"),
+    }
+}
+
+pub fn good_infallible_expect(text: &str) -> String {
+    let parsed: Result<String, Infallible> = text.parse();
+    parsed.expect("`Infallible` can not be constructed; qed")
+}
+
+pub fn good_never_unwrap(n: u32) -> u32 {
+    Ok::<u32, Never>(n + 1).unwrap()
+}
+
+pub fn bad_or_with_live_arm<T>(call: &Call<T>) -> u32 {
+    match call {
+        Call::Run(n) => *n,
+        Call::Pair(..) | Call::__Ignore(..) => unreachable!("`Pair` is live"),
+    }
+}
+
+pub fn bad_live_arm<T>(call: &Call<T>) -> u32 {
+    match call {
+        Call::Run(n) => *n,
+        _ => unreachable!("`Pair` is live"),
+    }
+}
+
+pub fn bad_fallible_expect(text: &str) -> u32 {
+    text.parse::<u32>().expect("a number")
+}
+
+pub fn bad_never_unwrap_err(n: u32) -> Never {
+    Ok::<u32, Never>(n).unwrap_err()
+}
+"#;
+
+/// An arm whose pattern needs a value of an uninhabited type never runs, and an `unwrap` of a
+/// `Result` with an uninhabited error never fails: `__Ignore(_, Never)` arms and
+/// `Ok::<_, Never>(..).expect(..)`.
+#[test]
+fn panic_reachable_skips_uninhabited_arms_and_errors() {
+    assert_eq!(
+        panic_reach_keys_of("uninhabited", UNINHABITED_SRC),
+        BTreeSet::from([
+            "uninhabited::bad_fallible_expect".to_owned(),
+            "uninhabited::bad_live_arm".to_owned(),
+            "uninhabited::bad_never_unwrap_err".to_owned(),
+            "uninhabited::bad_or_with_live_arm".to_owned(),
+        ])
+    );
+}
+
+/// Code that a workspace proc macro writes is reported once, at the macro; code a macro is
+/// given and writes into one impl per type is reported once, at the place it is written; the
+/// panics of the proc macro itself are compile errors of its users, not reported.
+#[test]
+fn panic_reachable_reports_expanded_code_once() {
+    let found = reports(
+        workspace("panic_reach_expanded", None),
+        "panic-reachable-from-pub",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "#[codegen::with_index]",
+            "app::<A as Pick>::pick",
+            "app::Third::by_hand",
+            "app::own",
+        ])
+    );
+    let generated = report(&found, "#[codegen::with_index]");
+    assert!(
+        generated.message.contains("into 3 functions"),
+        "{}",
+        generated.message
+    );
+    assert_eq!(
+        generated.location.as_ref().map(|at| at.file.as_str()),
+        Some("codegen/src/lib.rs")
+    );
+    let copied = report(&found, "app::<A as Pick>::pick");
+    assert_eq!(
+        copied.evidence,
+        [
+            "`indexing` panics when the index is out of bounds or the key is missing",
+            "this code is written once and compiled into 3 functions that the public API reaches; this finding stands for all of them",
+        ]
+    );
+}
