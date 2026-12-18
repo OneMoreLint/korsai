@@ -46,6 +46,10 @@ const WRITTEN: &str = "
             let _ = only_generated_uses();
             <u8 as ::core::convert::TryFrom<u32>>::try_from(value).expect(\"fits\")
         }
+
+        pub fn first(values: &[u8]) -> u8 {
+            values[0]
+        }
     }
 
     pub type Linked = base::Extra;

@@ -15,8 +15,10 @@ use crate::wire::{
 impl Merger {
     pub(super) fn merge_traits(&mut self, crates: &[CrateFacts]) {
         let mut seen_traits: HashMap<ItemId, usize> = HashMap::new();
-        let mut seen_prod_impls: HashSet<&CanonicalKey> = HashSet::new();
-        let mut seen_test_impls: HashSet<&CanonicalKey> = HashSet::new();
+        // An impl goes by `<Self as Trait>`, which two traits of one name share: the trait
+        // tells them apart.
+        let mut seen_prod_impls: HashSet<(&CanonicalKey, &CanonicalKey)> = HashSet::new();
+        let mut seen_test_impls: HashSet<(&CanonicalKey, &CanonicalKey)> = HashSet::new();
 
         for krate in crates {
             let production = krate.is_production_unit();
@@ -58,15 +60,14 @@ impl Merger {
                     continue;
                 };
                 let test = !production || raw.test;
-                if seen_prod_impls.contains(&raw.impl_key)
-                    || (test && seen_test_impls.contains(&raw.impl_key))
-                {
+                let key = (&raw.impl_key, &raw.trait_key);
+                if seen_prod_impls.contains(&key) || (test && seen_test_impls.contains(&key)) {
                     continue;
                 }
                 if test {
-                    seen_test_impls.insert(&raw.impl_key);
+                    seen_test_impls.insert(key);
                 } else {
-                    seen_prod_impls.insert(&raw.impl_key);
+                    seen_prod_impls.insert(key);
                 }
                 self.program.trait_impls.push(TraitImpl {
                     trait_item,

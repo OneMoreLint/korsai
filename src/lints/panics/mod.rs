@@ -259,7 +259,15 @@ fn report(
             column: site.column,
             end: site.end,
             label: site.call.as_str(),
-            here: format!("`{}` {}", site.call, when_it_panics(site)),
+            here: if site.const_input {
+                format!(
+                    "`{}` {}; its input is constant and only `const fn`s compute it",
+                    site.call,
+                    when_it_panics(site)
+                )
+            } else {
+                format!("`{}` {}", site.call, when_it_panics(site))
+            },
         })
         .collect();
     let mut summary = summarize_sites(&program.file(file)?.path, sites, "more panic");
@@ -327,6 +335,9 @@ const REFCELL_FIX: &str = "keep the `RefCell` borrow out of reentrant calls (clo
 /// How to avoid a `Duration::from_secs_f32` / `from_secs_f64` panic.
 const DURATION_FIX: &str = "use `Duration::try_from_secs_f32` / `Duration::try_from_secs_f64` and propagate the error, or build the duration from integer units (`from_millis`, `from_secs`)";
 
+/// How to let the compiler compute a value that only `const fn`s build from constants.
+const CONST_FIX: &str = "compute the constant input where the compiler checks it: move the expression into a named `const` item, which `cargo check` evaluates, or wrap it in `const { .. }`, which the build evaluates; a value that cannot be built then stops the build instead of the program";
+
 /// What the analysis of the locks says about the poisoned-lock sites of a finding.
 struct LockAnalysis {
     /// The advice for the locks, when a site is a poisoned lock.
@@ -393,7 +404,12 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) 
     let mut has_index = false;
     let mut has_type = false;
     let mut has_poisoned = false;
+    let mut has_const = false;
     for site in found {
+        if site.const_input {
+            has_const = true;
+            continue;
+        }
         match site.kind {
             PanicKind::Indexing => has_index = true,
             PanicKind::Call => match classify_call_panic(&site.call) {
@@ -410,6 +426,7 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) 
         (has_type, TYPE_FIX),
         (has_refcell, REFCELL_FIX),
         (has_duration, DURATION_FIX),
+        (has_const, CONST_FIX),
     ]
     .into_iter()
     .filter_map(|(matched, text)| matched.then_some(text))
@@ -444,7 +461,7 @@ fn legit_if(root: &str, found: &[&PanicSite]) -> String {
         "a holder of this lock panics on purpose, and stopping is safer than a read of the broken data".to_owned()
     } else {
         format!(
-            "no input of `{root}` can make it panic and no type of this code can carry why: a contract of another crate, or a constant that the code parses at run time; a check elsewhere in the code is a reason to restructure, not to suppress"
+            "no input of `{root}` can make it panic and no type of this code can carry why: a contract of another crate, or a constant that a function korsai does not know to depend only on its arguments parses at run time (list that function under `pure` in `[models.panics]`); a check elsewhere in the code is a reason to restructure, not to suppress"
         )
     }
 }
@@ -578,6 +595,7 @@ mod tests {
             call: call.to_owned(),
             error_type: None,
             expect_with_reason: false,
+            const_input: false,
             closure: None,
             macro_body: None,
         };

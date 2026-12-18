@@ -272,6 +272,8 @@ pub struct PanicSite {
     pub error_type: Option<String>,
     /// Whether the site is `.expect(...)` / `.expect_err(...)` with a non-empty reason.
     pub expect_with_reason: bool,
+    /// The input is built from constants by `const fn`s only, so a `const` item can hold it.
+    pub const_input: bool,
     /// The workspace `macro_rules!` whose body the place is in, such as `dep::must!`.
     pub macro_body: Option<String>,
     /// The innermost closure that holds the place, inside its function.

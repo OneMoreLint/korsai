@@ -1344,6 +1344,15 @@ fn unwired_code_follows_reachability_and_reports_dead_groups() {
 }
 
 #[test]
+fn unwired_code_counts_range_patterns_and_foreign_signatures() {
+    check(&[case(
+        "unwired_patterns_ffi",
+        None,
+        &["unwired-code unwired_patterns_ffi::UNUSED_LIMIT"],
+    )]);
+}
+
+#[test]
 fn blocking_in_async_tables_offloads_and_future_returning_roots() {
     let found = reports(workspace("prec_async", None), "blocking-in-async");
     let keys: BTreeSet<&str> = found
@@ -1549,6 +1558,27 @@ fn ident_impls_keep_generic_arguments_apart() {
             "unwired-code impls::Wrap<u16>::widen",
         ],
     )]);
+}
+
+/// One type implements two traits of one name (`alpha::Config`, `beta::Config`) in one module,
+/// in production and in a test: each trait has its own implementation and its own double.
+#[test]
+fn single_impl_trait_tells_traits_of_one_name_apart() {
+    let found = reports(
+        workspace("single_impl_same_name", None),
+        "single-impl-trait",
+    );
+    let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(keys, ["app::gamma::Lonely"]);
+}
+
+/// A trait that a macro writes is not reported: the user cannot change one use of the macro.
+/// The handwritten trait beside it still is.
+#[test]
+fn single_impl_trait_skips_macro_written_traits() {
+    let found = reports(workspace("single_impl_macro", None), "single-impl-trait");
+    let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(keys, ["app::Handwritten"]);
 }
 
 #[test]
@@ -2795,6 +2825,15 @@ fn synonym_function_getters() {
     ]);
 }
 
+/// Proc-macro entry points go by their names, and functions whose body only panics are stubs:
+/// neither is a synonym of another. Two plain functions that make one call still are.
+#[test]
+fn synonym_function_skips_entry_points_and_panic_stubs() {
+    let found = reports(workspace("synonym_fwd_stubs", None), "synonym-function");
+    let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(keys, ["app::double::app::doubled,app::twice"]);
+}
+
 #[test]
 fn synonym_function_forwarders() {
     check(&[
@@ -2868,6 +2907,32 @@ fn shim_reexport() {
             ],
         ),
     ]);
+}
+
+/// A package that gathers the API of three or more workspace packages and defines next to
+/// nothing itself (one item per ten re-exports at most) is a facade, and a `prelude` module
+/// gathers names on purpose: neither is reported. Re-exports in other modules, of a package
+/// that re-exports one package only, or beside code of its own are still reported.
+#[test]
+fn shim_reexport_skips_facades_and_preludes() {
+    let found: BTreeSet<String> = reports(workspace("shim_reexport_gather", None), "shim-reexport")
+        .into_iter()
+        .map(|diagnostic| diagnostic.key)
+        .collect();
+    assert_eq!(
+        found,
+        BTreeSet::from(
+            [
+                "mixed::compat::A2",
+                "shim::A3",
+                "shim::A4",
+                "toolkit::A1",
+                "toolkit::B1",
+                "toolkit::G1",
+            ]
+            .map(str::to_owned)
+        )
+    );
 }
 
 #[test]
@@ -3136,7 +3201,6 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::header_past_end",
     "panic-reachable-from-pub app::header_shifted",
     "panic-reachable-from-pub app::header_unbounded",
-    "panic-reachable-from-pub app::huge_seconds",
     "panic-reachable-from-pub app::in_vendored_args",
     "panic-reachable-from-pub app::inclusive_guard",
     "panic-reachable-from-pub app::insert_second",
@@ -6200,6 +6264,46 @@ fn lock_patterns_skip_wildcards_and_rest() {
     }
 }
 
+/// A panic whose input is the same on every run is not reported when a function that is not a
+/// `const fn` computes it (a test that runs the code once shows the failure), and is reported
+/// with the fix to compute it in a constant when only `const fn`s do. Input that can differ
+/// between runs (a parameter, the environment, a file, a local that changes, a call that is not
+/// known to depend only on its arguments) is reported as before.
+#[test]
+fn panic_reachable_constant_input() {
+    let found = reports(
+        workspace("panic_reach_constant", None),
+        "panic-reachable-from-pub",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "app::const_local",
+            "app::const_split",
+            "app::const_unwrap",
+            "app::environment",
+            "app::file",
+            "app::interior_mutability",
+            "app::mixed",
+            "app::mutable_local",
+            "app::not_modeled",
+            "app::optional_constant",
+            "app::parameter",
+        ])
+    );
+    for diagnostic in &found {
+        let constant = diagnostic.key.starts_with("app::const_");
+        assert_eq!(
+            diagnostic.fix.contains("const { .. }"),
+            constant,
+            "{}: {}",
+            diagnostic.key,
+            diagnostic.fix
+        );
+    }
+}
+
 /// The functions `panic-reachable-from-pub` reports in a one-file crate `name` with `src`.
 fn panic_reach_keys_of(name: &str, src: &str) -> BTreeSet<String> {
     let root = workspace("prec_clock", None);
@@ -6685,6 +6789,7 @@ fn discards_of_uninhabited_errors_and_explained_blocks() {
             "error-source-erasure swallow_explained::read_as_text std::fs::read_to_string",
             "log-and-swallow swallow_explained::write_logged std::fs::write",
             "silent-error swallow_explained::explained_above_a_blank_line",
+            "silent-error swallow_explained::described_without_a_reason",
             "silent-error swallow_explained::explained_above_other_code",
             "silent-error swallow_explained::write_dropped",
         ],

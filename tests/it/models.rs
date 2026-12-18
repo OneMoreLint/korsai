@@ -461,3 +461,88 @@ fn external_model_file_invalidates_cache_and_reports_errors() {
         "expected missing file error, got: {err}"
     );
 }
+
+const GPUI_SRC: &str = r"pub mod app {
+    pub mod entity_map {
+        #[derive(Debug)]
+        pub struct Released;
+
+        pub struct WeakEntity<T>(pub Option<T>);
+
+        impl<T> WeakEntity<T> {
+            pub fn update<R>(&mut self, update: impl FnOnce(&mut T) -> R) -> Result<R, Released> {
+                self.0.as_mut().map(update).ok_or(Released)
+            }
+        }
+    }
+}
+
+pub mod executor {
+    pub struct Task<R>(pub Option<R>);
+
+    pub struct BackgroundExecutor;
+
+    impl BackgroundExecutor {
+        pub fn spawn<R>(&self, _future: impl core::future::Future<Output = R> + Send + 'static) -> Task<R> {
+            Task(None)
+        }
+    }
+}
+
+pub use app::entity_map::WeakEntity;
+pub use executor::{BackgroundExecutor, Task};
+";
+
+const GPUI_APP_SRC: &str = r#"pub fn update_released(entity: &mut gpui::WeakEntity<u32>) {
+    let _ = entity.update(|count| *count += 1);
+}
+
+pub fn remove_marker() {
+    let _ = std::fs::remove_file("marker");
+}
+
+pub fn read_off_the_window_thread(executor: &gpui::BackgroundExecutor) -> gpui::Task<usize> {
+    executor.spawn(async move { std::fs::read("data").map_or(0, |bytes| bytes.len()) })
+}
+
+pub async fn read_on_the_window_thread() -> usize {
+    std::fs::read("data").map_or(0, |bytes| bytes.len())
+}
+"#;
+
+#[test]
+fn gpui_released_entities_and_background_executor() {
+    let root = temp_dir("gpui");
+    write_file(
+        &root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+    );
+    write_file(
+        &root.join("stubs/gpui/Cargo.toml"),
+        "[package]\nname = \"gpui\"\nversion = \"0.3.0\"\nedition = \"2021\"\n",
+    );
+    write_file(&root.join("stubs/gpui/src/lib.rs"), GPUI_SRC);
+    write_file(
+        &root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ngpui = { path = \"../stubs/gpui\" }\n",
+    );
+    write_file(&root.join("app/src/lib.rs"), GPUI_APP_SRC);
+
+    assert_eq!(
+        keys_for(&root, "silent-error"),
+        BTreeSet::from(["app::remove_marker".to_owned()])
+    );
+    assert_eq!(
+        keys_for(&root, "blocking-in-async"),
+        BTreeSet::from(["app::read_on_the_window_thread".to_owned()])
+    );
+
+    write_file(&root.join("korsai.toml"), "disable_models = [\"gpui\"]\n");
+    assert_eq!(
+        keys_for(&root, "silent-error"),
+        BTreeSet::from([
+            "app::remove_marker".to_owned(),
+            "app::update_released".to_owned(),
+        ])
+    );
+}

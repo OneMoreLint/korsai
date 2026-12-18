@@ -142,8 +142,15 @@ pub fn wrappers<'tcx>(
     let forwarder = reader
         .forwarding(body.value)
         .and_then(|forwarding| reader.forwarder(forwarding));
+    // A body with code for other configurations (`#[cfg(..)]` statements) does more than hand out
+    // a field there, as when the field exists on one platform only.
     let accessor = if reader.receiver
         && reader.passing.is_some()
+        && !tcx
+            .sess
+            .source_map()
+            .span_to_snippet(body.value.span)
+            .is_ok_and(|text| text.contains("#[cfg"))
         && reader
             .parent_key
             .is_some_and(|parent| parent.kind == WireItemKind::Type)
@@ -251,11 +258,14 @@ impl<'tcx> Visitor<'tcx> for EffectsVisitor<'_, 'tcx> {
         }
 
         match expr.kind {
+            // A struct literal builds a new value (`Config { tests: None, ..config }`) rather
+            // than handing out a field.
             ExprKind::Binary(..)
             | ExprKind::AssignOp(..)
             | ExprKind::If(..)
             | ExprKind::Loop(..)
-            | ExprKind::Match(..) => {
+            | ExprKind::Match(..)
+            | ExprKind::Struct(..) => {
                 self.effects.computes = true;
             }
             ExprKind::Unary(op, _) if op != UnOp::Deref => {

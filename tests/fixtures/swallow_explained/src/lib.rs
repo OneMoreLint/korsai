@@ -90,3 +90,13 @@ pub fn explained_above_other_code(path: &str) {
     let target = path.trim();
     let _ = fs::remove_file(target);
 }
+
+pub fn explained_by_a_peer_that_is_gone(stream: &mut impl std::io::Write) {
+    // A failed write means the host is gone; the reader thread reports that.
+    let _ = stream.write_all(b"x");
+}
+
+pub fn described_without_a_reason(stream: &mut impl std::io::Write) {
+    // Write the frame.
+    let _ = stream.write_all(b"x");
+}

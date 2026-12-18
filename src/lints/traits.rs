@@ -45,7 +45,7 @@ pub fn check(program: &Program, options: SingleImplTraitOptions) -> Vec<Diagnost
         let Some(item) = program.item(info.item) else {
             continue;
         };
-        if item.is_test() {
+        if item.is_test() || item.flags.contains(ItemFlags::FROM_MACRO) {
             continue;
         }
         if info

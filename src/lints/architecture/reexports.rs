@@ -1,10 +1,10 @@
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::diagnostic::{Change, Edit, Location};
 use crate::facts::{
-    ImportPath, Item, ItemFlags, ItemId, NodeId, Program, Reexport, ReexportKind, RefFlags,
-    TargetKind,
+    ImportPath, Item, ItemFlags, ItemId, ItemKind, NodeId, Program, Reexport, ReexportKind,
+    RefFlags, TargetKind,
 };
 use crate::lints::report::{ancestors, clickable, item_display, item_location, key_path, legit};
 use crate::lints::{Diagnostic, Lint};
@@ -20,6 +20,7 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
         .iter()
         .map(|name| normalize_crate_name(name))
         .collect();
+    let gathering = gathering_packages(program);
     let named = named_by_signatures(program);
     let mut imports_by_target: HashMap<ItemId, Vec<&ImportPath>> = HashMap::new();
     for import in &program.import_paths {
@@ -40,6 +41,8 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
             .tree
             .node(package)
             .is_some_and(|node| facades.contains(&node.name))
+            || gathering.contains(&package)
+            || alias.module.iter().any(|module| is_prelude(module))
             || program.tree.is_test(reexport.owner)
             || program.item(target).is_none_or(Item::is_test)
             || reexport
@@ -71,6 +74,59 @@ pub fn check(program: &Program, options: &ShimReexportOptions) -> Vec<Diagnostic
         }
     }
     diagnostics
+}
+
+/// A module whose name says it gathers names for a glob import: `prelude`, `test_prelude`.
+fn is_prelude(module: &str) -> bool {
+    module == "prelude" || module.ends_with("_prelude")
+}
+
+/// Packages whose library gathers the API of other workspace packages, as a facade or umbrella
+/// crate does: it re-exports items of at least three of them and defines at most one type,
+/// function or constant of its own for every ten names it re-exports.
+fn gathering_packages(program: &Program) -> HashSet<NodeId> {
+    let mut reexported: HashMap<NodeId, (usize, BTreeSet<NodeId>)> = HashMap::new();
+    let mut aliases: HashSet<usize> = HashSet::new();
+    for reexport in &program.reexports {
+        if program.tree.is_test(reexport.owner) {
+            continue;
+        }
+        let Some(package) = program.tree.package_of(reexport.owner) else {
+            continue;
+        };
+        let (count, sources) = reexported.entry(package).or_default();
+        *count += 1;
+        sources.insert(reexport.target_package);
+        if let Some(&alias) = reexport
+            .alias
+            .as_ref()
+            .and_then(|alias| program.item_ids.get(alias))
+        {
+            aliases.insert(alias.index());
+        }
+    }
+    let mut own: HashMap<NodeId, usize> = HashMap::new();
+    for (index, item) in program.items.iter().enumerate() {
+        if item.in_lib
+            && !item.is_test()
+            && item.parent.is_none()
+            && matches!(
+                item.kind,
+                ItemKind::Type | ItemKind::Function | ItemKind::Constant
+            )
+            && !aliases.contains(&index)
+            && let Some(package) = program.tree.package_of(item.owner)
+        {
+            *own.entry(package).or_default() += 1;
+        }
+    }
+    reexported
+        .into_iter()
+        .filter(|(package, (count, sources))| {
+            sources.len() >= 3 && own.get(package).copied().unwrap_or(0) * 10 <= *count
+        })
+        .map(|(package, _)| package)
+        .collect()
 }
 
 struct Shim<'a> {

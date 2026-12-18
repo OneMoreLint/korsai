@@ -8,7 +8,7 @@ Catches panics in production code reachable from a library crate's public API th
 
 - **Unwraps & panic macros:** `unwrap`, `expect`, `unwrap_err`, `expect_err` on `Option`/`Result` (including `Mutex::lock` / `RwLock::read`/`write` poisoning); `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `assert!`, `assert_eq!`, `assert_ne!` (including macro expansions).
 - **Indexing & panicking std APIs:** `v[i]`, `map[&key]`, `&s[a..b]` (except `[..]` and proven-safe bounds), `split_at`, `copy_from_slice`, `swap`, `chunks`/`windows`/`step_by`, `Vec`/`String`/`VecDeque` `insert`/`remove`/`split_off`/`drain` (except `drain(..)`), `RefCell::borrow`, `Duration::from_secs_f32`/`f64`, and foreign `Index` impls (except `serde_json::Value` reads and safe local `json!({..})`/`Object`/`Null` writes; `Map` indexing still counts).
-- **Reachability & grouping:** Roots are exported functions of library targets (excluding dev-only crates), traced through workspace calls, resolved trait impls, and workspace `Index` impls. Reports one finding per `(function, file)`, except workspace `macro_rules!` bodies, which get one finding at the macro body (caller arguments like `must!(value.unwrap())` stay on the caller), and code that a workspace proc macro writes, which gets one finding at the macro's definition. A call that a proc macro writes with the span of a token of its input (`quote_spanned!`) counts as the macro's code when the called name is not written where its span points. A place that a macro compiles into many functions (one impl per tuple arity) is one finding, in the function closest to the public API.
+- **Reachability & grouping:** Roots are exported functions of library targets (excluding dev-only crates), traced through workspace calls, resolved trait impls, and workspace `Index` impls. Reports one finding per `(function, file)`, except workspace `macro_rules!` bodies, which get one finding at the macro body (caller arguments like `must!(value.unwrap())` stay on the caller), and code that a workspace proc macro writes, which gets one finding at the macro's definition. A call that a proc macro writes with the span of a token of its input (`quote_spanned!`) counts as the macro's code when the called name is not written where its span points, and so does indexing whose span does not end with the `]` of an index. A place that a macro compiles into many functions (one impl per tuple arity) is one finding, in the function closest to the public API.
 
 ```rust
 pub fn parse(text: &str) -> u32 {
@@ -52,7 +52,8 @@ Reshape invariants into types and iterators first so the compiler enforces themâ
 
 - Where external input can fail, return `Option`/`Result` and propagate with `?` (`get`, `checked_*`).
 - For `Mutex::lock` / `RwLock::read`/`write` poisoning, make the code that runs under the lock unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops. `expect` on the lock result can stay. Keep `unwrap` only if a holder of the lock panics on purpose and stopping is safer than a read of the broken data.
-- Suppress only for contracts outside the workspace or runtime-parsed constants, not for checks elsewhere in the code.
+- Where only `const fn`s compute a constant input (`NonZeroU32::new(LIMIT).unwrap()`), compute it where the compiler checks it: in a named `const` item, which `cargo check` evaluates, or in `const { .. }`, which the build evaluates.
+- Suppress only for contracts outside the workspace or constants that a function korsai does not know parses at run time (or list that function under `pure` in a crate model), not for checks elsewhere in the code.
 
 ### Poisoned locks: the fix follows the code under the guard
 
@@ -72,6 +73,7 @@ A section is clean only when every expression is of a kind that cannot panic: re
 ## Exemptions & limitations
 
 - **Out of scope:** Tests, `proc-macro` crates (their panics are build errors of the crate that uses the macro), `#[cfg(debug_assertions)]`, `debug_assert!`, `if cfg!(debug_assertions)`, branches of a literal `if false` (such as the compile-time type check that sqlx's `query!` emits for each bind argument; `if !true`, `const` conditions and `cfg!(..)` conditions other than `debug_assertions` are still analyzed), `const` contexts, disabled `#[cfg]` branches, match arms whose pattern needs a value of an uninhabited type (`__Ignore(_, Never) => unreachable!()`), `static` initializer closures (`LazyLock::new(|| ..)`), and bodies/macros of external crates (user arguments passed into external macros and `core`/`std`/`alloc` macros still count).
+- **Constant input:** an `unwrap`/`expect` or a panicking library call whose input is the same on every run is not reported when a function that is not a `const fn` computes it: it fails on the first run or never, and a test that runs the code once shows which. Constant input is built from literals, `const` items and immutable locals bound to constant input (without interior mutability), through built-in operators, struct and tuple literals, `vec!`, stable `const fn`s, `str::parse`, `FromStr`, `From`/`Into`, `TryFrom`/`TryInto`, `ToString`, `ToOwned`, `String::from_utf8`, `CString::new`, and the calls that crate models list under `[panics] pure` (`regex::Regex::new`, `url::Url::parse`, `serde_json::from_str`, `toml::from_str`, `serde_yaml::from_str`). The message of an `expect` does not count. When only `const fn`s compute the input, the finding stays, with the fix to compute it in a constant. Statics, parameters, `mut` locals, closures and other calls (`std::env::var`, `fs::read_to_string`) are input that can differ between runs. A `const` that is itself an `Option` or a `Result` (`WASM_BINARY.expect(..)`, absent when a build leaves the binary out) is reported as before, without the constant fix: a check at compile time would refuse the build that leaves it out.
 - **Proven-safe operations:** Many searches, non-empty/length guards, non-zero chunk/window sizes, fixed-size array/newtype indices, equal-length `copy_from_slice` calls, valid `String::truncate` / `str` slice boundaries, finite `Duration` literals, and guarded `unwrap`/`expect` calls are proven safe automatically.
 
 <details>
@@ -106,6 +108,13 @@ Under `[workspace.metadata.korsai.rules.panic-reachable-from-pub]` (or `korsai.t
 [workspace.metadata.korsai.rules.panic-reachable-from-pub]
 allow = ["expect", "assert"]
 ignore_error_types = ["std::sync::PoisonError"]
+```
+
+A crate model (`[workspace.metadata.korsai.models.panics]` or a model file) lists under `pure` the functions whose result depends only on their arguments, so that their `unwrap` on constant input is not reported:
+
+```toml
+[workspace.metadata.korsai.models.panics]
+pure = ["my_crate::parse_layout"]
 ```
 
 ## When the finding is wrong

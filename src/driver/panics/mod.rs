@@ -1,4 +1,5 @@
 pub mod bounds;
+mod constant;
 pub mod json;
 pub mod places;
 pub mod proofs;
@@ -264,6 +265,8 @@ pub struct PanickingCall {
     pub call: String,
     pub error_type: Option<String>,
     pub expect_with_reason: bool,
+    /// The input is built from constants by `const fn`s only, so a `const` item can hold it.
+    pub const_input: bool,
 }
 
 struct CallCtx<'a, 'tcx> {
@@ -349,6 +352,22 @@ pub fn panicking_call<'tcx>(
     if harmless {
         return None;
     }
+    // The same input on every run: a failure shows on the first run, and none can come later.
+    let constant = typeck
+        .filter(|_| !path.starts_with("core::cell::RefCell::"))
+        .and_then(|typeck| {
+            constant::input(
+                tcx,
+                typeck,
+                call,
+                def_id,
+                kind == WirePanicKind::Unwrap,
+                models,
+            )
+        });
+    if constant == Some(constant::Constant::Pure) {
+        return None;
+    }
     let receiver_ty = typeck.zip(receiver).map(|(t, r)| t.expr_ty(r));
     let error_type = if kind == WirePanicKind::Unwrap && spared == Spared::Checked {
         receiver_ty.and_then(|ty| result_error_type(tcx, ty))
@@ -368,6 +387,7 @@ pub fn panicking_call<'tcx>(
         call: label(path, span),
         error_type,
         expect_with_reason: is_expect_with_reason(path, first),
+        const_input: constant.is_some(),
     })
 }
 
@@ -389,6 +409,7 @@ fn panic_macro_call(span: Span) -> PanickingCall {
         call: label,
         error_type: None,
         expect_with_reason: false,
+        const_input: false,
     }
 }
 
@@ -783,8 +804,33 @@ pub fn as_expanded(tcx: TyCtxt<'_>, call: &Expr<'_>, span: Span) -> Span {
         },
         _ => None,
     };
-    let expn = tcx.expn_that_defined(call.hir_id.owner.to_def_id());
-    if expn == ExpnId::root() || !name.is_some_and(|name| hir_util::respanned(tcx, name)) {
+    macro_span(
+        tcx,
+        call,
+        span,
+        name.is_some_and(|name| hir_util::respanned(tcx, name)),
+    )
+}
+
+/// The span of indexing that a proc macro wrote with the span of a token of its input: the
+/// source at its span does not end with the `]` of an index. See [`as_expanded`].
+pub fn index_as_expanded(tcx: TyCtxt<'_>, index: &Expr<'_>) -> Span {
+    let span = index.span;
+    let respanned = !span.from_expansion()
+        && !span.is_dummy()
+        && tcx
+            .sess
+            .source_map()
+            .span_to_snippet(span)
+            .is_ok_and(|text| !text.trim_end().ends_with(']'));
+    macro_span(tcx, index, span, respanned)
+}
+
+/// `span` in the expansion of the macro that defined the item around `written`, when that
+/// macro wrote it with the span of a token of its input (`respanned`).
+fn macro_span(tcx: TyCtxt<'_>, written: &Expr<'_>, span: Span, respanned: bool) -> Span {
+    let expn = tcx.expn_that_defined(written.hir_id.owner.to_def_id());
+    if expn == ExpnId::root() || !respanned {
         return span;
     }
     span.with_ctxt(SyntaxContext::root().apply_mark(expn, Transparency::Opaque))

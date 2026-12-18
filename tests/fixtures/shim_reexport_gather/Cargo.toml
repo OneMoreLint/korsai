@@ -1,0 +1,3 @@
+[workspace]
+members = ["alpha", "beta", "gamma", "umbrella", "mixed", "shim", "toolkit"]
+resolver = "3"

@@ -302,7 +302,7 @@ pub fn explained_by_comment(tcx: TyCtxt<'_>, span: Span) -> bool {
 }
 
 /// Phrases that say the error is dropped on purpose.
-const INTENT: [&str; 26] = [
+const INTENT: [&str; 29] = [
     "ignore",
     "ignoring",
     "intentional",
@@ -329,6 +329,9 @@ const INTENT: [&str; 26] = [
     "already logged",
     "already reported",
     "already handled",
+    "is gone",
+    "already gone",
+    "already closed",
 ];
 
 fn is_suppression_lower(lower: &str) -> bool {

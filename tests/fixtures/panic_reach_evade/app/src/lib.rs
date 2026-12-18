@@ -351,6 +351,7 @@ pub fn signed_rate(rate: core::num::NonZeroI32) -> core::time::Duration {
     core::time::Duration::from_secs_f64(1.0 / f64::from(rate.get()))
 }
 
+// The input is constant: whether it panics is fixed, and any test that calls it shows it.
 pub const HUGE_SECONDS: f64 = 1e30;
 
 pub fn huge_seconds() -> core::time::Duration {
