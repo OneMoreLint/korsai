@@ -89,7 +89,7 @@ A section is clean only when every expression is of a kind that cannot panic: re
 
 </details>
 
-- **Limitations:** No monomorphization (calls via generic bounds, `dyn Trait`, or fn pointers are missed); operators, `Deref`, `Drop`, arithmetic overflow, and division by zero are not tracked; trait methods only called externally are not roots unless exported; `#[allow(clippy::..)]`/`#[expect(clippy::..)]` do not silence findings; unmodeled foreign `Index` types (`Vec3`, `Rgba`), multi-hop search wrappers, `rev`/`zip`/`find_map` adapter chains, and loop invariants are not proven safe; `&mut` receiver uses (other than indexing or slice/array methods) invalidate bounds while raw-pointer aliasing is unseen.
+- **Limitations:** No monomorphization (calls via generic bounds, `dyn Trait`, or fn pointers are missed, except functions and closures held in a `const` table, which every function that reads the table reaches); operators, `Deref`, `Drop`, arithmetic overflow, and division by zero are not tracked; trait methods only called externally are not roots unless exported; `#[allow(clippy::..)]`/`#[expect(clippy::..)]` do not silence findings; unmodeled foreign `Index` types (`Vec3`, `Rgba`), multi-hop search wrappers, `rev`/`zip`/`find_map` adapter chains, and loop invariants are not proven safe; `&mut` receiver uses (other than indexing or slice/array methods) invalidate bounds while raw-pointer aliasing is unseen.
 
 ## Options
 

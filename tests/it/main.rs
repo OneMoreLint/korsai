@@ -6522,6 +6522,60 @@ fn panic_reachable_saturating_sub_bounds_only_from_above() {
     );
 }
 
+const CONST_TABLES_SRC: &str = r#"
+type DirCheck = fn(&str) -> bool;
+
+const PATTERNS: &[(&str, Option<DirCheck>)] = &[
+    ("skills", Some(|dir| dir.len() > 15 && dir[..15].eq_ignore_ascii_case(".claude/skills/"))),
+    ("any", None),
+];
+
+fn skills_prefix(dir: &str) -> bool {
+    dir.len() > 15 && dir[..15].eq_ignore_ascii_case(".claude/skills/")
+}
+
+const NAMED: &[(&str, Option<DirCheck>)] = &[("skills", Some(skills_prefix))];
+
+pub fn count(dir: &str) -> usize {
+    PATTERNS.iter().filter(|(_, check)| check.is_none_or(|check| check(dir))).count()
+}
+
+pub fn count_named(dir: &str) -> usize {
+    NAMED.iter().filter(|(_, check)| check.is_none_or(|check| check(dir))).count()
+}
+
+const fn first(values: &[u32]) -> u32 {
+    values[0]
+}
+
+const FIRST: u32 = first(&[1, 2]);
+
+pub fn first_plus(value: u32) -> u32 {
+    FIRST + value
+}
+
+static NAMES: std::sync::LazyLock<Vec<String>> =
+    std::sync::LazyLock::new(|| vec![std::env::var("HOME").unwrap()]);
+
+pub fn names() -> usize {
+    NAMES.len()
+}
+"#;
+
+/// A function or closure that a `const` table holds runs where a function that reads the table
+/// calls it. A `const fn` that a `const` calls runs while compiling, and the closure of a
+/// `LazyLock` once, so neither is reported.
+#[test]
+fn panic_reachable_through_const_tables() {
+    assert_eq!(
+        panic_reach_keys_of("tables", CONST_TABLES_SRC),
+        BTreeSet::from([
+            "tables::PATTERNS".to_owned(),
+            "tables::skills_prefix".to_owned()
+        ])
+    );
+}
+
 const ARITHMETIC_BOUNDS_SRC: &str = r"
 pub struct Buffer {
     bytes: Vec<u8>,

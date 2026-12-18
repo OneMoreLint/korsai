@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 mod locks;
 
 use super::report::{
-    Site, counted, is_production_fn, item_display, legit, production_callees, summarize_sites,
+    Site, counted, is_production_fn, is_production_node, item_display, legit, production_callees,
+    summarize_sites,
 };
 use super::{Diagnostic, Lint};
 use crate::facts::{FileId, ItemFlags, ItemId, PanicKind, PanicSite, Program};
@@ -72,7 +73,7 @@ pub fn check(program: &Program, options: &PanicReachableOptions) -> Vec<Diagnost
         }
         if site
             .holder
-            .is_some_and(|holder| is_production_fn(program, holder))
+            .is_some_and(|holder| is_production_node(program, holder))
         {
             kept.push(site);
         }

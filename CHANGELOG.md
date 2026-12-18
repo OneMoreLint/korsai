@@ -6,6 +6,14 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Facts wire format updated (`WIRE_VERSION` 59).
+
+### Fixed
+
+- `panic-reachable-from-pub`: a function or closure that a `const` table holds (`const CHECKS: &[(&str, fn(&str) -> bool)] = &[("skills", |dir| &dir[..15] == "..")]`) is reached from every function that reads the table, so a panic in it is reported, with the table in the call path. What a `const` calls while compiling (`const LIMIT: u32 = limit();`) and the closure of a `static` (`LazyLock::new(|| ..)`) still are not.
+
 ## [0.11.0] - 2026-12-18
 
 ### Added
