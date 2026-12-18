@@ -10,7 +10,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 - Public `korsai::Error` is now a structured enum preserving underlying `std::io::Error`, `toml::de::Error`, and `serde_json::Error` sources via `std::error::Error::source()`, and `korsai::render` returns `Result<String, Error>` instead of swallowing JSON/SARIF serialization failures.
 - CLI parsing now uses `lexopt` (native `OsString` paths, `--` separator, attached `-F<features>`), handles `check`, `fix`, and `setup` uniformly, rejects inline values on boolean flags (e.g. `--dry-run=false`, `--all-features=false`), rejects non-setup flags under `korsai setup`, and errors when both `[workspace.metadata.korsai]` and `[package.metadata.korsai]` are configured.
-- Facts wire format updated (`WIRE_VERSION` 51) with compact bitflags and unused wire fields removed.
+- Facts wire format updated (`WIRE_VERSION` 52) with compact bitflags and unused wire fields removed; the driver fixes below also change the extracted facts.
 
 ### Fixed
 
@@ -19,6 +19,16 @@ All notable changes to `korsai` are documented here. The format follows
 - `generated = [...]` configuration now applies consistently across all rules (instead of only `panic-reachable-from-pub` and `impl-away-from-type`), uses a linear-time Unicode-aware glob matcher, and config files are validated even when `--only` or `--profile` is passed.
 - Determinism and cross-compilation: replaced `HashSet` workspace package sets with `BTreeSet` for deterministic `NodeId` allocation, fixed unsorted diagnostic ordering in `panic-reachable-from-pub`, `unused-generic-param`, `single-impl-trait`, and `redundant-reexport`, switched `build.rs` from host `cfg!` to target `CARGO_CFG_*`, and handled `BrokenPipe` cleanly on `--help`, `--version`, and `fix`.
 - Driver & analysis soundness: fixed `fold_targets` missing `vis_scope` unsegmenting for folded targets; fixed `semver` partial-comparator prerelease matching (`<=1.2`) and `+build` validation; fixed `facts_file` suffix parsing on targets ending in hex words; fixed lock-section transitive-callee memoization and `unwrap_or_else` closure scanning; fixed `is_non_zero_constant` treating `const ZERO = 0` as non-zero; switched panic proof offset math to checked arithmetic and fixed right-shift bit-width bounds; added `visit_nested_body` `typeck` swaps for inline `const { ... }` blocks and `OnlyBodies` traversal for closures/`async` blocks; switched driver comment scanning to `rustc_lexer::tokenize` so URLs (`https://...`) are not treated as comments; fixed `GuardFinder` cache poisoning; fixed `fake-implementation` on `dev_only_packages`, `unwired-code` lead ordering and test-ref double counting, and `impl-away-from-type` shortest-cycle BFS.
+- `blocking-in-async`: a trait method called inside `std::thread::spawn` / `spawn_blocking` from an async function is no longer reported as blocking the executor (a regression in the shared call graph).
+- `fake-implementation`: a code line ending in a `/* .. */` comment no longer makes the comment scan climb past it and take an unrelated `TODO` elsewhere in the file as a function's placeholder marker.
+- `log-and-swallow`: a doc comment that says what happens when something is "missing" or what runs "without" it again counts as a stated intent (a regression in the last refactor).
+- Dev-only and build-only crate detection: a library that names itself as a dev-dependency, or whose test-helper crate depends back on it, is no longer treated as test or build code, which had silently dropped all of its production findings.
+- Feature gating: a function whose key is shared by several definitions (`connect` of `impl Client<A>` and of `impl Client<B>`) is gated by a dev-only feature only when every definition is, so `test-only-api` no longer reports the ungated one.
+- `panic-reachable-from-pub`: the lock advice no longer becomes "undecided" when a struct pattern skips the lock with `_` or `..` (`let Self(first, _) = self`).
+- `shim-reexport`: the `#[cfg]` sibling of a multi-line grouped `pub use a::{..};` that ends its file is now recognized.
+- `korsai-ignore`: a suppression above `#[attr] item` written on one line no longer also suppresses findings on the next line.
+- `korsai fix`: sees the whole body of a `#[cfg]`-gated item whose signature has generic arguments (`-> Result<(), E>`, `HashMap<K, V>`), so it no longer removes items only another platform's build uses; keeps the closing brace in place when it removes the last name of a multi-line `pub use` group; restores a file whose write failed part-way instead of assuming it still holds the original.
+- Errors in korsai settings no longer print a trailing blank line.
 
 ## [0.9.9] - 2026-12-17
 
