@@ -644,13 +644,21 @@ fn relative(root: &Path, path: &Path) -> String {
 
 /// The target triple of an `E0463 can't find crate for core/std` error, or
 /// an empty string when rustc names none: korsai's sysroot lacks that std.
+/// A target that has no `std` at all (`aarch64-unknown-none`) is not one korsai
+/// can install: the unit that needs it, such as the tests of a crate that is
+/// `#![no_std]` outside `cfg(test)`, just fails to compile there.
 fn missing_std(diagnostic: &RustcDiagnostic) -> Option<String> {
     let code = diagnostic.code.as_ref().map(|c| c.code.as_str());
     let missing = code == Some("E0463")
         && ["can't find crate for `core`", "can't find crate for `std`"]
             .iter()
             .any(|m| diagnostic.message.contains(m));
-    if !missing {
+    let unsupported = diagnostic.children.iter().any(|child| {
+        child
+            .message
+            .contains("may not support the standard library")
+    });
+    if !missing || unsupported {
         return None;
     }
     let triple = diagnostic.children.iter().find_map(|child| {
@@ -783,8 +791,34 @@ pub(super) fn toml_string(value: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{cargo_errors, facts_file};
+    use super::{RustcDiagnostic, cargo_errors, facts_file, missing_std};
     use crate::wire::facts_file_name;
+
+    fn can_not_find_std(note: &str) -> RustcDiagnostic {
+        serde_json::from_value(serde_json::json!({
+            "message": "can't find crate for `std`",
+            "level": "error",
+            "code": { "code": "E0463" },
+            "children": [{ "message": note, "level": "note" }],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn missing_std_only_for_targets_that_can_be_installed() {
+        assert_eq!(
+            missing_std(&can_not_find_std(
+                "the `riscv32imc-unknown-none-elf` target may not be installed"
+            )),
+            Some("riscv32imc-unknown-none-elf".to_owned())
+        );
+        assert_eq!(
+            missing_std(&can_not_find_std(
+                "the `aarch64-unknown-none` target may not support the standard library"
+            )),
+            None
+        );
+    }
 
     #[test]
     fn cargo_errors_drop_whole_warnings() {
