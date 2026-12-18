@@ -19,7 +19,7 @@ All notable changes to `korsai` are documented here. The format follows
 - `panic-reachable-from-pub`: code that a proc macro of another workspace crate writes is reported once, at the macro's definition, like a workspace `macro_rules!` body, instead of once per item the macro expands on.
 - `panic-reachable-from-pub`: one place of the source that a macro compiles into many functions (one impl per tuple arity with `impl_for_tuples`) is one finding, in the function closest to the public API, with the number of functions as evidence.
 - `panic-reachable-from-pub`: the message states what the rule checks: "`X` has a panic the compiler does not rule out (`Result::unwrap`), and the public `Y` reaches it", "the public `Y` has a panic the compiler does not rule out: `indexing`", and "`M` writes code with a panic the compiler does not rule out (...) into N functions", instead of "can panic", which read as a claim that the panic happens when a check elsewhere keeps it from happening. The fix of a poisoned lock says the same of its holder. Keys, and so baselines and inline suppressions, do not change.
-- Facts wire format updated (`WIRE_VERSION` 57).
+- Facts wire format updated (`WIRE_VERSION` 58).
 
 ### Fixed
 

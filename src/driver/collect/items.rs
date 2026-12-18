@@ -342,7 +342,10 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
                 let named = match foreign.kind {
                     hir::ForeignItemKind::Fn(..) => self.keys.fn_sig_types(owner),
                     hir::ForeignItemKind::Static(ty, ..) => self.keys.ty_item_sig_types(
-                        self.tcx.type_of(owner).instantiate_identity().skip_normalization(),
+                        self.tcx
+                            .type_of(owner)
+                            .instantiate_identity()
+                            .skip_normalization(),
                         ty,
                     ),
                     hir::ForeignItemKind::Type => Vec::new(),
