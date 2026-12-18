@@ -1,4 +1,6 @@
-//! Errors the code discards without a trace (judged by `errors::check_stmt`/`check_expr`).
+//! Errors the code discards without a trace (`silent-error`).
+
+mod check;
 
 use rustc_hir::{self as hir, Expr, ExprKind, MatchSource, StmtKind};
 use rustc_middle::ty::Ty;
@@ -6,10 +8,11 @@ use rustc_span::Span;
 
 use korsai::wire::{CrateFacts, RawSwallowedError};
 
-use crate::errors;
 use crate::files::one_line;
 use crate::types;
 use crate::walk::{Collector, Cx};
+
+pub(crate) use self::check::detect_expr;
 
 /// How much of a discard the finding quotes.
 const QUOTED: usize = 60;
@@ -24,9 +27,9 @@ impl SwallowedErrors {
     /// wish, to report an error; written in this package.
     fn judged(cx: &Cx<'_, '_>, span: Span) -> bool {
         let scope = cx.scope;
-        !scope.test
-            && !scope.in_drop
-            && !scope.in_saturating
+        !scope.is_test()
+            && !scope.in_drop()
+            && !scope.in_saturating()
             && !cx.sites.written_by_another_package(span)
     }
 
@@ -45,7 +48,7 @@ impl SwallowedErrors {
             // The discard is in a file of this crate, written by hand: its source is at hand.
             code: one_line(cx.tcx, code, QUOTED).unwrap_or_default(),
             error: types::path_text(cx.tcx, error),
-            cfg_features: cx.scope.cfg_features.clone(),
+            cfg_features: cx.scope.cfg_features(),
         });
     }
 }
@@ -54,7 +57,7 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
     fn stmt(&mut self, cx: &mut Cx<'_, 'tcx>, stmt: &'tcx hir::Stmt<'tcx>) {
         if Self::judged(cx, stmt.span)
             && let Some(typeck) = cx.scope.typeck_of(stmt.hir_id)
-            && let Some(error) = errors::check_stmt(cx.tcx, typeck, stmt, cx.models)
+            && let Some(error) = check::check_stmt(cx.tcx, typeck, stmt, cx.models)
         {
             // `fallible().ok();` is reported at the `.ok()` that discards the error; a `let`
             // reads up to its value, without the `;`.
@@ -81,7 +84,7 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
     fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
         if Self::judged(cx, expr.span)
             && let Some(typeck) = cx.scope.typeck_of(expr.hir_id)
-            && let Some(error) = errors::check_expr(cx.tcx, typeck, expr, cx.models)
+            && let Some(error) = check::check_expr(cx.tcx, typeck, expr, cx.models)
         {
             // From the `unwrap_or*` call to its end, the arm that drops the error, or the
             // `if let Ok(..) = fallible()` head.
@@ -90,7 +93,7 @@ impl<'tcx> Collector<'tcx> for SwallowedErrors {
                 ExprKind::Match(_, arms, MatchSource::Normal) => {
                     let arm = arms
                         .iter()
-                        .find(|arm| errors::silent_err_arm(cx.tcx, arm))
+                        .find(|arm| check::silent_err_arm(cx.tcx, typeck, arm))
                         .map_or(expr.span, |arm| arm.span);
                     (arm, arm)
                 }

@@ -1,15 +1,16 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::mem::discriminant;
 
 use rustc_hir as hir;
 use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
+use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
 
-use korsai::wire::{CanonicalKey, TargetInfo, WireItemKind, WorkspacePlan};
-
-use super::types;
+use korsai::wire::{CanonicalKey, StableHash, TargetInfo, WireItemKind, WorkspacePlan};
 
 pub struct KeyBuilder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
@@ -241,12 +242,11 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     }
 
     fn impl_self_ty(&self, impl_did: DefId) -> ty::Ty<'tcx> {
-        types::peel_refs(
-            self.tcx
-                .type_of(impl_did)
-                .instantiate_identity()
-                .skip_normalization(),
-        )
+        self.tcx
+            .type_of(impl_did)
+            .instantiate_identity()
+            .skip_normalization()
+            .peel_refs()
     }
 
     fn trait_impl_text(&self, impl_did: DefId, self_ty: ty::Ty<'tcx>) -> Option<String> {
@@ -473,4 +473,71 @@ fn opaque_outputs(tcx: TyCtxt<'_>, opaque: DefId) -> Vec<Ty<'_>> {
 fn target_segment(target: &TargetInfo) -> Option<String> {
     let kind = target.target_kind.segment()?;
     Some(format!("{kind}:{}", target.crate_name))
+}
+
+/// A definition by its crate and full definition path, equal in every unit that names it
+/// (`alloc::vec::{impl#1}::len`, `math::lerp`).
+pub fn def_token(tcx: TyCtxt<'_>, did: DefId) -> String {
+    format!(
+        "{}{}",
+        tcx.crate_name(did.krate),
+        tcx.def_path(did).to_string_no_crate_verbose()
+    )
+}
+
+/// Adds a generic argument to `hash` with lifetimes left out, equal in every unit: definitions
+/// go in as [`def_token`], generic parameters by index, constants, `dyn` types and aliases as
+/// their text.
+pub fn hash_arg<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    hash: StableHash,
+    arg: ty::GenericArg<'tcx>,
+) -> StableHash {
+    arg.walk().fold(hash, |hash, arg| {
+        if let Some(constant) = arg.as_const() {
+            return hash.field(with_no_trimmed_paths!(constant.to_string()).as_bytes());
+        }
+        let Some(part) = arg.as_type() else {
+            return hash;
+        };
+        let kind = part.kind();
+        let hash = feed(hash, &discriminant(&kind));
+        match kind {
+            ty::Adt(adt, _) => hash.field(def_token(tcx, adt.did()).as_bytes()),
+            ty::Foreign(did)
+            | ty::FnDef(did, _)
+            | ty::Closure(did, _)
+            | ty::CoroutineClosure(did, _)
+            | ty::Coroutine(did, _) => hash.field(def_token(tcx, did).as_bytes()),
+            ty::Param(param) => hash.bytes(&param.index.to_le_bytes()),
+            ty::Ref(_, _, mutability) | ty::RawPtr(_, mutability) => {
+                feed(hash, &discriminant(&mutability))
+            }
+            ty::Dynamic(..) | ty::Alias(..) => {
+                hash.field(with_no_trimmed_paths!(part.to_string()).as_bytes())
+            }
+            _ if part.is_primitive() => hash.field(part.to_string().as_bytes()),
+            _ => hash,
+        }
+    })
+}
+
+/// Feeds a `Hash` value into a `StableHash`. Only values without interned symbols, spans or
+/// ids go through it, so the bytes are the same in every unit.
+struct Feed(StableHash);
+
+impl Hasher for Feed {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 = self.0.bytes(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+}
+
+pub(crate) fn feed(hash: StableHash, value: &impl Hash) -> StableHash {
+    let mut feed = Feed(hash);
+    value.hash(&mut feed);
+    feed.0
 }

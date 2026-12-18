@@ -6,6 +6,7 @@
 pub mod scan;
 pub mod sites;
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use rustc_hir::def::{DefKind, Res};
@@ -25,14 +26,66 @@ use self::scan::CrateScan;
 use self::sites::{Site, Sites};
 
 use crate::access;
+use crate::attrs;
 use crate::blocking;
-use crate::errors;
+use crate::hir_util;
 use crate::keys::KeyBuilder;
 use crate::panics;
-use crate::types;
+
+/// Compact bitflags for boolean properties of a [`Scope`].
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScopeFlags(u8);
+
+impl ScopeFlags {
+    pub const EMPTY: Self = Self(0);
+    /// Test code: a test target, a `#[test]` function, or code inside one.
+    pub const TEST: Self = Self(1 << 0);
+    /// The body of an `async fn`, block or closure.
+    pub const IN_ASYNC: Self = Self(1 << 1);
+    /// Inside an `impl Drop`.
+    pub const IN_DROP: Self = Self(1 << 2);
+    /// An argument of a call that moves work off the async executor (`spawn_blocking(..)`).
+    pub const IN_OFFLOAD: Self = Self(1 << 3);
+    /// Inside a task spawned on a pool made for blocking I/O; an `async` block there stays off
+    /// the executor.
+    pub const IN_IO_POOL: Self = Self(1 << 4);
+    /// A `saturating_*` function, which clamps on purpose.
+    pub const IN_SATURATING: Self = Self(1 << 5);
+    /// Runs only with debug assertions on or never (`if false`).
+    pub const DEBUG_ONLY: Self = Self(1 << 6);
+
+    const BODY_MASK: u8 = Self::IN_ASYNC.0
+        | Self::IN_DROP.0
+        | Self::IN_OFFLOAD.0
+        | Self::IN_IO_POOL.0
+        | Self::IN_SATURATING.0;
+
+    pub const fn contains(self, flag: Self) -> bool {
+        (self.0 & flag.0) == flag.0
+    }
+
+    pub fn insert(&mut self, flag: Self) {
+        self.0 |= flag.0;
+    }
+
+    pub fn remove(&mut self, flag: Self) {
+        self.0 &= !flag.0;
+    }
+
+    pub fn set(&mut self, flag: Self, value: bool) {
+        if value {
+            self.insert(flag);
+        } else {
+            self.remove(flag);
+        }
+    }
+
+    pub const fn without_body(self) -> Self {
+        Self(self.0 & !Self::BODY_MASK)
+    }
+}
 
 /// The context of the code being walked.
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone)]
 pub struct Scope<'tcx> {
     /// Module path of the innermost item.
@@ -40,28 +93,11 @@ pub struct Scope<'tcx> {
     /// The innermost item with a key. Items without one (those nested in a body) are part of
     /// the item whose body they are in, so their code keeps its holder.
     holder: Option<Rc<CanonicalKey>>,
-    /// Test code: a test target, a `#[test]` function, or code inside one.
-    pub test: bool,
-    /// The body of an `async fn`, block or closure.
-    pub in_async: bool,
-    /// Inside an `impl Drop`.
-    pub in_drop: bool,
-    /// An argument of a call that moves work off the async executor (`spawn_blocking(..)`).
-    pub in_offload: bool,
-    /// Inside a task spawned on a pool made for blocking I/O; an `async` block there stays off
-    /// the executor.
-    pub in_io_pool: bool,
-    /// A `saturating_*` function, which clamps on purpose.
-    pub in_saturating: bool,
-    /// Runs only with debug assertions on (see [`crate::panics::gated_on_debug`] and
-    /// [`crate::panics::is_debug_condition`]), or never: the branch of `if false`
-    /// ([`crate::panics::is_literal_false`]), such as sqlx's compile-time type check of a bind
-    /// argument. Neither kind makes a panic site or a call-graph edge.
-    pub debug_only: bool,
+    /// The `LocalDefId` corresponding to `holder`, for cheap deduplication keys.
+    holder_def: Option<LocalDefId>,
+    pub flags: ScopeFlags,
     /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
-    pub cfg_features: Vec<String>,
-    /// Written by a derive or another package's item macro (see [`scan::is_generated`]).
-    pub generated: bool,
+    pub cfg_features: Rc<[String]>,
     /// Type information of the body being walked, if any.
     pub typeck: Option<&'tcx TypeckResults<'tcx>>,
 }
@@ -73,6 +109,42 @@ impl<'tcx> Scope<'tcx> {
 
     pub fn holder(&self) -> Option<CanonicalKey> {
         self.holder.as_deref().cloned()
+    }
+
+    pub fn holder_def(&self) -> Option<LocalDefId> {
+        self.holder_def
+    }
+
+    pub fn cfg_features(&self) -> Vec<String> {
+        self.cfg_features.to_vec()
+    }
+
+    pub const fn is_test(&self) -> bool {
+        self.flags.contains(ScopeFlags::TEST)
+    }
+
+    pub const fn in_async(&self) -> bool {
+        self.flags.contains(ScopeFlags::IN_ASYNC)
+    }
+
+    pub const fn in_drop(&self) -> bool {
+        self.flags.contains(ScopeFlags::IN_DROP)
+    }
+
+    pub const fn in_offload(&self) -> bool {
+        self.flags.contains(ScopeFlags::IN_OFFLOAD)
+    }
+
+    pub const fn in_io_pool(&self) -> bool {
+        self.flags.contains(ScopeFlags::IN_IO_POOL)
+    }
+
+    pub const fn in_saturating(&self) -> bool {
+        self.flags.contains(ScopeFlags::IN_SATURATING)
+    }
+
+    pub const fn debug_only(&self) -> bool {
+        self.flags.contains(ScopeFlags::DEBUG_ONLY)
     }
 
     /// Type information for `hir_id`, when the body being walked has it.
@@ -95,7 +167,7 @@ impl Cx<'_, '_> {
     /// Where code at `span` is written (see [`Sites::position`]), for a fact of this scope.
     pub fn position(&mut self, span: Span) -> Option<Site> {
         self.sites
-            .position(span, &self.scope.module, self.scope.test)
+            .position(span, &self.scope.module, self.scope.is_test())
     }
 }
 
@@ -132,30 +204,14 @@ pub struct Call<'tcx> {
 pub struct Reference {
     pub span: Span,
     pub res: Res,
-    pub naming: Naming,
     pub access: WireAccess,
     /// How the result of a call is used.
     pub result: Option<WireAccess>,
 }
 
-/// How a reference names its definition.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Naming {
-    /// By a path, type, call, struct or pattern in user code: what keeps an item alive for
-    /// `MacroUses`.
-    Named,
-    /// Through a field, a trait reference or a path pattern.
-    Unnamed,
-}
-
 /// Turns walk events into facts. Every hook defaults to doing nothing; a new kind of fact is
 /// one more collector.
 pub trait Collector<'tcx> {
-    /// Whether the collector sees generated code (and only that) instead of the user's code.
-    fn generated(&self) -> bool {
-        false
-    }
-
     /// A top-level item, generated or not, before anything in it is walked; the scope is that
     /// of the crate.
     fn top_item(&mut self, _cx: &mut Cx<'_, 'tcx>, _item: &'tcx hir::Item<'tcx>, _generated: bool) {
@@ -174,8 +230,7 @@ pub trait Collector<'tcx> {
 
     fn reference(&mut self, _cx: &mut Cx<'_, 'tcx>, _reference: &Reference) {}
 
-    /// Writes the collected facts. Collectors finish in the order they were added, so one can
-    /// read the facts of those before it.
+    /// Writes the collected facts into `facts`.
     fn finish(self: Box<Self>, facts: &mut CrateFacts);
 }
 
@@ -186,6 +241,9 @@ pub struct Walker<'a, 'tcx> {
     models: &'a ActiveModels,
     /// Whether the crate is test code as a whole (a test or bench target).
     test_target: bool,
+    /// Whether to collect workspace definitions named by derived/external-macro items.
+    collect_derive_used: bool,
+    derive_used: BTreeSet<CanonicalKey>,
     crate_scope: Scope<'tcx>,
     /// Scopes entered inside the crate scope, innermost last.
     scopes: Vec<Scope<'tcx>>,
@@ -201,20 +259,17 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         scan: &'a CrateScan,
         models: &'a ActiveModels,
         test_target: bool,
+        collect_derive_used: bool,
         sites: Sites<'tcx>,
     ) -> Walker<'a, 'tcx> {
+        let mut flags = ScopeFlags::EMPTY;
+        flags.set(ScopeFlags::TEST, test_target);
         let crate_scope = Scope {
             module: keys.root_path().into(),
             holder: None,
-            test: test_target,
-            in_async: false,
-            in_drop: false,
-            in_offload: false,
-            in_io_pool: false,
-            in_saturating: false,
-            debug_only: false,
-            cfg_features: Vec::new(),
-            generated: false,
+            holder_def: None,
+            flags,
+            cfg_features: Rc::from([]),
             typeck: None,
         };
         Walker {
@@ -223,6 +278,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             scan,
             models,
             test_target,
+            collect_derive_used,
+            derive_used: BTreeSet::new(),
             crate_scope,
             scopes: Vec::new(),
             sites,
@@ -235,12 +292,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         self.collectors.push(Box::new(collector));
     }
 
-    /// Walks every item of the crate, generated ones only when a collector reads them.
+    /// Walks every item of the crate; generated items use a lightweight reference-only visitor.
     pub fn walk_crate(&mut self) {
-        let walk_generated = self
-            .collectors
-            .iter()
-            .any(|collector| collector.generated());
         for item_id in self.tcx.hir_crate_items(()).free_items() {
             let item = self.tcx.hir_item(item_id);
             let def_id = item.owner_id.def_id;
@@ -253,12 +306,15 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 self.each(|collector, cx| collector.top_item(cx, item, generated));
             }
             if generated {
-                if walk_generated {
-                    let scope = Scope {
-                        generated: true,
-                        ..self.module_scope(def_id)
+                if self.collect_derive_used {
+                    let mut visitor = GeneratedUses {
+                        tcx: self.tcx,
+                        keys: self.keys,
+                        scan: self.scan,
+                        typeck: None,
+                        used: &mut self.derive_used,
                     };
-                    self.within(scope, |walker| walker.item(item));
+                    visitor.visit_item(item);
                 }
             } else if top_level
                 && !matches!(
@@ -276,23 +332,20 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         for collector in self.collectors {
             collector.finish(facts);
         }
+        facts.derive_used = self.derive_used.into_iter().collect();
         facts.files.extend(self.sites.into_included());
     }
 
     /// The scope of the module an item is defined in.
     fn module_scope(&self, def_id: LocalDefId) -> Scope<'tcx> {
+        let mut flags = ScopeFlags::EMPTY;
+        flags.set(ScopeFlags::TEST, self.test_target);
         Scope {
             module: self.keys.module_path(def_id.to_def_id()).into(),
             holder: None,
-            test: self.test_target,
-            in_async: false,
-            in_drop: false,
-            in_offload: false,
-            in_io_pool: false,
-            in_saturating: false,
-            debug_only: false,
-            cfg_features: Vec::new(),
-            generated: self.scope().generated,
+            holder_def: None,
+            flags,
+            cfg_features: Rc::from([]),
             typeck: None,
         }
     }
@@ -307,7 +360,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         self.scopes.pop();
     }
 
-    /// Hands an event to the collectors that read code of the current scope's kind.
+    /// Hands an event to all registered collectors.
     fn each(&mut self, mut hook: impl FnMut(&mut dyn Collector<'tcx>, &mut Cx<'_, 'tcx>)) {
         let scope = self.scopes.last().unwrap_or(&self.crate_scope);
         let mut cx = Cx {
@@ -318,9 +371,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             sites: &mut self.sites,
         };
         for collector in &mut self.collectors {
-            if collector.generated() == scope.generated {
-                hook(collector.as_mut(), &mut cx);
-            }
+            hook(collector.as_mut(), &mut cx);
         }
     }
 
@@ -334,25 +385,41 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         let def_id = item.owner_id.def_id;
         let key = self.key(def_id);
         let mut scope = Scope {
-            in_async: false,
-            in_drop: false,
-            in_offload: false,
-            in_io_pool: false,
-            in_saturating: false,
+            flags: self.scope().flags.without_body(),
             typeck: None,
             ..self.scope().clone()
         };
-        scope.debug_only |= panics::item_gated_on_debug(self.tcx, def_id);
+        if panics::item_gated_on_debug(self.tcx, def_id) {
+            scope.flags.insert(ScopeFlags::DEBUG_ONLY);
+        }
         match &item.kind {
             // An impl holds nothing itself: its members do.
-            ItemKind::Impl(_) => scope.in_drop = errors::is_drop_impl(self.tcx, def_id.to_def_id()),
-            ItemKind::Fn { ident, sig, .. } => {
-                scope.in_async = sig.header.is_async();
-                scope.in_saturating = ident.as_str().starts_with("saturating_");
-                scope.test |= scan::is_test_fn(self.tcx, self.scan, def_id);
-                scope.holder = key.clone().or(scope.holder);
+            ItemKind::Impl(_) => {
+                scope.flags.set(
+                    ScopeFlags::IN_DROP,
+                    attrs::is_drop_impl(self.tcx, def_id.to_def_id()),
+                );
             }
-            _ => scope.holder = key.clone().or(scope.holder),
+            ItemKind::Fn { ident, sig, .. } => {
+                scope.flags.set(ScopeFlags::IN_ASYNC, sig.header.is_async());
+                scope.flags.set(
+                    ScopeFlags::IN_SATURATING,
+                    ident.as_str().starts_with("saturating_"),
+                );
+                if scan::is_test_fn(self.tcx, self.scan, def_id) {
+                    scope.flags.insert(ScopeFlags::TEST);
+                }
+                if let Some(key) = &key {
+                    scope.holder = Some(Rc::clone(key));
+                    scope.holder_def = Some(def_id);
+                }
+            }
+            _ => {
+                if let Some(key) = &key {
+                    scope.holder = Some(Rc::clone(key));
+                    scope.holder_def = Some(def_id);
+                }
+            }
         }
         self.within(scope, |walker| walker.item_contents(item, key.as_deref()));
     }
@@ -402,12 +469,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             ItemKind::Enum(_, generics, enum_def) => {
                 intravisit::walk_generics(self, generics);
                 for variant in enum_def.variants {
-                    let scope = Scope {
-                        holder: self
-                            .key(variant.def_id)
-                            .or_else(|| self.scope().holder.clone()),
-                        ..self.scope().clone()
-                    };
+                    let variant_key = self.key(variant.def_id);
+                    let mut scope = self.scope().clone();
+                    if variant_key.is_some() {
+                        scope.holder = variant_key;
+                        scope.holder_def = Some(variant.def_id);
+                    }
                     self.within(scope, |walker| {
                         walker.fields(&variant.data);
                         if let Some(discriminant) = variant.disr_expr {
@@ -429,13 +496,6 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 self.visit_ty_unambig(ty);
                 self.body(def_id, *body);
             }
-            // Generated code is read through and through for the items it uses.
-            ItemKind::Mod(_, module) if self.scope().generated => {
-                for &child in module.item_ids {
-                    self.visit_nested_item(child);
-                }
-            }
-            _ if self.scope().generated => intravisit::walk_item(self, item),
             _ => {}
         }
     }
@@ -450,14 +510,16 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             ),
             ImplItemKind::Const(..) | ImplItemKind::Type(_) => (false, false),
         };
-        let scope = Scope {
-            holder: key.clone().or_else(|| self.scope().holder.clone()),
-            in_async,
-            in_saturating,
-            debug_only: self.scope().debug_only
-                || panics::gated_on_debug(self.tcx, self.tcx.local_def_id_to_hir_id(def_id)),
-            ..self.scope().clone()
-        };
+        let mut scope = self.scope().clone();
+        if let Some(key) = &key {
+            scope.holder = Some(Rc::clone(key));
+            scope.holder_def = Some(def_id);
+        }
+        scope.flags.set(ScopeFlags::IN_ASYNC, in_async);
+        scope.flags.set(ScopeFlags::IN_SATURATING, in_saturating);
+        if panics::gated_on_debug(self.tcx, self.tcx.local_def_id_to_hir_id(def_id)) {
+            scope.flags.insert(ScopeFlags::DEBUG_ONLY);
+        }
         self.within(scope, |walker| {
             intravisit::walk_generics(walker, impl_item.generics);
             match impl_item.kind {
@@ -491,14 +553,16 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             ),
             TraitItemKind::Const(..) | TraitItemKind::Type(..) => (false, false),
         };
-        let scope = Scope {
-            holder: key.clone().or_else(|| self.scope().holder.clone()),
-            in_async,
-            in_saturating,
-            debug_only: self.scope().debug_only
-                || panics::gated_on_debug(self.tcx, self.tcx.local_def_id_to_hir_id(def_id)),
-            ..self.scope().clone()
-        };
+        let mut scope = self.scope().clone();
+        if let Some(key) = &key {
+            scope.holder = Some(Rc::clone(key));
+            scope.holder_def = Some(def_id);
+        }
+        scope.flags.set(ScopeFlags::IN_ASYNC, in_async);
+        scope.flags.set(ScopeFlags::IN_SATURATING, in_saturating);
+        if panics::gated_on_debug(self.tcx, self.tcx.local_def_id_to_hir_id(def_id)) {
+            scope.flags.insert(ScopeFlags::DEBUG_ONLY);
+        }
         self.within(scope, |walker| {
             intravisit::walk_generics(walker, trait_item.generics);
             match trait_item.kind {
@@ -547,12 +611,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
 
     fn fields(&mut self, fields: &'tcx VariantData<'tcx>) {
         for field in fields.fields() {
-            let scope = Scope {
-                holder: self
-                    .key(field.def_id)
-                    .or_else(|| self.scope().holder.clone()),
-                ..self.scope().clone()
-            };
+            let field_key = self.key(field.def_id);
+            let mut scope = self.scope().clone();
+            if field_key.is_some() {
+                scope.holder = field_key;
+                scope.holder_def = Some(field.def_id);
+            }
             self.within(scope, |walker| walker.visit_ty_unambig(field.ty));
         }
     }
@@ -587,18 +651,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         }
     }
 
-    fn reference(
-        &mut self,
-        span: Span,
-        res: Res,
-        naming: Naming,
-        access: WireAccess,
-        result: Option<WireAccess>,
-    ) {
+    fn reference(&mut self, span: Span, res: Res, access: WireAccess, result: Option<WireAccess>) {
         let reference = Reference {
             span,
             res,
-            naming,
             access,
             result,
         };
@@ -606,13 +662,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
     }
 
     fn field_reference(&mut self, span: Span, field: DefId, access: WireAccess) {
-        self.reference(
-            span,
-            Res::Def(DefKind::Field, field),
-            Naming::Unnamed,
-            access,
-            None,
-        );
+        self.reference(span, Res::Def(DefKind::Field, field), access, None);
     }
 
     fn resolve_qpath(&self, qpath: &QPath<'tcx>, hir_id: HirId) -> Res {
@@ -691,8 +741,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     .tcx
                     .type_of(def_id)
                     .instantiate_identity()
-                    .skip_normalization();
-                match types::peel_refs(ty).kind() {
+                    .skip_normalization()
+                    .peel_refs();
+                match ty.kind() {
                     ty::Adt(adt, _) => adt,
                     _ => return None,
                 }
@@ -715,11 +766,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 self.visit_expr(arg);
             }
         } else {
-            let scope = Scope {
-                in_offload: true,
-                in_io_pool: offload == Offload::IoPool,
-                ..self.scope().clone()
-            };
+            let mut scope = self.scope().clone();
+            scope.flags.insert(ScopeFlags::IN_OFFLOAD);
+            scope
+                .flags
+                .set(ScopeFlags::IN_IO_POOL, offload == Offload::IoPool);
             self.within(scope, |walker| {
                 for arg in args {
                     walker.visit_expr(arg);
@@ -751,13 +802,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 }
             }
             let result = access::result(self.tcx, self.scope().typeck_of(expr.hir_id), expr.hir_id);
-            self.reference(
-                callee.span,
-                res,
-                Naming::Named,
-                WireAccess::Work,
-                Some(result),
-            );
+            self.reference(callee.span, res, WireAccess::Work, Some(result));
             self.walk_qpath_args(qpath);
         } else {
             self.visit_expr(callee);
@@ -792,20 +837,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             }
             let access =
                 access::method_call(self.tcx, Some(def_id), segment.ident.as_str(), args.len());
-            let mut result = access::result(self.tcx, Some(typeck), expr.hir_id);
-            let returned = types::peel_refs(typeck.expr_ty(expr));
-            if matches!(result, WireAccess::SharedBorrow | WireAccess::MethodCall)
-                && self.queries.reached_shared(self.tcx, typeck, receiver)
-                && !self.queries.has_interior_mutability(
-                    self.tcx,
-                    typeck.hir_owner.def_id.to_def_id(),
-                    returned,
-                )
-            {
-                result = WireAccess::CopyOrRead;
-            }
+            let result = self
+                .queries
+                .refine_method_result(self.tcx, typeck, expr, receiver);
             let res = Res::Def(self.tcx.def_kind(def_id), def_id);
-            self.reference(span, res, Naming::Named, access, Some(result));
+            self.reference(span, res, access, Some(result));
         }
         if let Some(args) = segment.args {
             self.walk_args(args);
@@ -824,22 +860,17 @@ enum Offload {
 }
 
 impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
-    /// An item nested in a body. Outside generated code only those with code of their own
-    /// are walked; they run in the scope of the body around them (see [`Walker::item`]).
+    /// An item nested in a body: only those with code of their own are walked, running in the
+    /// scope of the body around them (see [`Walker::item`]).
     fn visit_nested_item(&mut self, id: hir::ItemId) {
         let item = self.tcx.hir_item(id);
         if self.scan.synthetic.contains(&item.owner_id.def_id) {
             return;
         }
-        if self.scope().generated
-            || matches!(
-                item.kind,
-                ItemKind::Fn { .. }
-                    | ItemKind::Const(..)
-                    | ItemKind::Static(..)
-                    | ItemKind::Impl(_)
-            )
-        {
+        if matches!(
+            item.kind,
+            ItemKind::Fn { .. } | ItemKind::Const(..) | ItemKind::Static(..) | ItemKind::Impl(_)
+        ) {
             self.item(item);
         }
     }
@@ -851,7 +882,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
     fn visit_ty(&mut self, ty: &'tcx hir::Ty<'tcx, hir::AmbigArg>) {
         if let TyKind::Path(qpath) = &ty.kind {
             let res = self.resolve_qpath(qpath, ty.hir_id);
-            self.reference(ty.span, res, Naming::Named, WireAccess::CopyOrRead, None);
+            self.reference(ty.span, res, WireAccess::CopyOrRead, None);
             self.walk_qpath_args(qpath);
             return;
         }
@@ -860,13 +891,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
 
     fn visit_trait_ref(&mut self, trait_ref: &'tcx TraitRef<'tcx>) {
         let path = trait_ref.path;
-        self.reference(
-            path.span,
-            path.res,
-            Naming::Unnamed,
-            WireAccess::CopyOrRead,
-            None,
-        );
+        self.reference(path.span, path.res, WireAccess::CopyOrRead, None);
         for segment in path.segments {
             if let Some(args) = segment.args {
                 self.walk_args(args);
@@ -880,20 +905,14 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             PatKind::Expr(pat_expr) => {
                 if let PatExprKind::Path(qpath) = &pat_expr.kind {
                     let res = self.resolve_qpath(qpath, pat_expr.hir_id);
-                    self.reference(
-                        pat_expr.span,
-                        res,
-                        Naming::Unnamed,
-                        WireAccess::CopyOrRead,
-                        None,
-                    );
+                    self.reference(pat_expr.span, res, WireAccess::CopyOrRead, None);
                     self.walk_qpath_args(qpath);
                     return;
                 }
             }
             PatKind::TupleStruct(qpath, subpats, _) => {
                 let res = self.resolve_qpath(qpath, pat.hir_id);
-                self.reference(pat.span, res, Naming::Named, WireAccess::CopyOrRead, None);
+                self.reference(pat.span, res, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);
                 for subpat in *subpats {
                     self.visit_pat(subpat);
@@ -902,7 +921,7 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             }
             PatKind::Struct(qpath, fields, _) => {
                 let res = self.resolve_qpath(qpath, pat.hir_id);
-                self.reference(pat.span, res, Naming::Named, WireAccess::CopyOrRead, None);
+                self.reference(pat.span, res, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);
                 for field in *fields {
                     if let Some(field_did) = self.struct_field(res, field.hir_id) {
@@ -979,7 +998,7 @@ impl<'tcx> Walker<'_, 'tcx> {
         cfg_features: Vec<String>,
         walk: impl FnOnce(&mut Self),
     ) {
-        let need_debug = debug_only && !self.scope().debug_only;
+        let need_debug = debug_only && !self.scope().debug_only();
         let has_new_feature = cfg_features
             .iter()
             .any(|feature| !self.scope().cfg_features.contains(feature));
@@ -987,28 +1006,29 @@ impl<'tcx> Walker<'_, 'tcx> {
             walk(self);
             return;
         }
-        let mut merged = self.scope().cfg_features.clone();
-        if has_new_feature {
+        let merged = if has_new_feature {
+            let mut merged = self.scope().cfg_features.to_vec();
             merged.extend(cfg_features);
             merged.sort();
             merged.dedup();
-        }
-        let scope = Scope {
-            debug_only: self.scope().debug_only || debug_only,
-            cfg_features: merged,
-            ..self.scope().clone()
+            Rc::from(merged)
+        } else {
+            Rc::clone(&self.scope().cfg_features)
         };
+        let mut scope = self.scope().clone();
+        if debug_only {
+            scope.flags.insert(ScopeFlags::DEBUG_ONLY);
+        }
+        scope.cfg_features = merged;
         self.within(scope, walk);
     }
 
     fn debug_scope(&mut self, walk: impl FnOnce(&mut Self)) {
-        if self.scope().debug_only {
+        if self.scope().debug_only() {
             walk(self);
         } else {
-            let scope = Scope {
-                debug_only: true,
-                ..self.scope().clone()
-            };
+            let mut scope = self.scope().clone();
+            scope.flags.insert(ScopeFlags::DEBUG_ONLY);
             self.within(scope, walk);
         }
     }
@@ -1025,13 +1045,12 @@ impl<'tcx> Walker<'_, 'tcx> {
                     self.visit_expr(otherwise);
                 }
             }
-            ExprKind::Closure(closure) if blocking::is_async_closure(closure.kind) => {
-                let scope = Scope {
-                    in_async: !self.scope().in_io_pool,
-                    in_offload: self.scope().in_io_pool,
-                    in_io_pool: false,
-                    ..self.scope().clone()
-                };
+            ExprKind::Closure(closure) if hir_util::is_async_closure(closure.kind) => {
+                let in_io_pool = self.scope().in_io_pool();
+                let mut scope = self.scope().clone();
+                scope.flags.set(ScopeFlags::IN_ASYNC, !in_io_pool);
+                scope.flags.set(ScopeFlags::IN_OFFLOAD, in_io_pool);
+                scope.flags.remove(ScopeFlags::IN_IO_POOL);
                 self.within(scope, |walker| intravisit::walk_expr(walker, expr));
             }
             ExprKind::Call(callee, args) => self.call_expr(expr, callee, args),
@@ -1040,55 +1059,26 @@ impl<'tcx> Walker<'_, 'tcx> {
             }
             ExprKind::Path(qpath) => {
                 let res = self.resolve_qpath(qpath, expr.hir_id);
-                self.reference(expr.span, res, Naming::Named, WireAccess::CopyOrRead, None);
+                self.reference(expr.span, res, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);
             }
             ExprKind::Field(base, ident) => {
                 if let Some(typeck) = self.scope().typeck_of(expr.hir_id)
-                    && let ty::Adt(adt, _) = types::peel_refs(typeck.expr_ty_adjusted(base)).kind()
+                    && let ty::Adt(adt, _) = typeck.expr_ty_adjusted(base).peel_refs().kind()
                     && !adt.is_enum()
                     && let Some(field) = adt
                         .non_enum_variant()
                         .fields
                         .get(typeck.field_index(expr.hir_id))
                 {
-                    let mut access = access::place(self.tcx, Some(typeck), expr.hir_id)
-                        .unwrap_or(WireAccess::CopyOrRead);
-                    let owner = typeck.hir_owner.def_id.to_def_id();
-                    let field_ty = typeck.expr_ty(expr);
-                    let reached_shared = self.queries.reached_shared(self.tcx, typeck, base);
-                    let read_only = match access {
-                        WireAccess::SharedBorrow => true,
-                        WireAccess::MethodCall => {
-                            reached_shared
-                                || access::place_method_takes_shared_self(
-                                    self.tcx,
-                                    typeck,
-                                    expr.hir_id,
-                                )
-                        }
-                        WireAccess::CopyOrRead | WireAccess::Work => false,
-                    };
-                    let via_shared_or_copy = reached_shared
-                        || matches!(base.kind, ExprKind::Field(..))
-                        || self
-                            .queries
-                            .is_copy_or_shared_ref(self.tcx, owner, field_ty);
-                    if read_only
-                        && via_shared_or_copy
-                        && !self
-                            .queries
-                            .has_interior_mutability(self.tcx, owner, field_ty)
-                    {
-                        access = WireAccess::CopyOrRead;
-                    }
+                    let access = self.queries.field_access(self.tcx, typeck, expr, base);
                     self.field_reference(ident.span, field.did, access);
                 }
                 self.visit_expr(base);
             }
             ExprKind::Struct(qpath, fields, tail) => {
                 let res = self.resolve_qpath(qpath, expr.hir_id);
-                self.reference(expr.span, res, Naming::Named, WireAccess::CopyOrRead, None);
+                self.reference(expr.span, res, WireAccess::CopyOrRead, None);
                 self.walk_qpath_args(qpath);
                 for field in *fields {
                     if let Some(field_did) = self.struct_field(res, field.hir_id) {
@@ -1102,5 +1092,103 @@ impl<'tcx> Walker<'_, 'tcx> {
             }
             _ => intravisit::walk_expr(self, expr),
         }
+    }
+}
+
+/// Lightweight HIR visitor for generated/derived items that records only workspace definitions
+/// named by paths, types, patterns, structs, or method calls (keeping them alive for liveness).
+struct GeneratedUses<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    keys: &'a KeyBuilder<'a, 'tcx>,
+    scan: &'a CrateScan,
+    typeck: Option<&'tcx TypeckResults<'tcx>>,
+    used: &'a mut BTreeSet<CanonicalKey>,
+}
+
+impl<'tcx> GeneratedUses<'_, 'tcx> {
+    fn record_def(&mut self, def_id: DefId) {
+        if let Some(key) = self.keys.key_for_def(def_id) {
+            self.used.insert(key);
+        }
+    }
+
+    fn record_qpath(&mut self, qpath: &QPath<'tcx>, hir_id: HirId) {
+        let res = if let Some(typeck) = self.typeck.filter(|t| t.hir_owner == hir_id.owner) {
+            typeck.qpath_res(qpath, hir_id)
+        } else if let QPath::Resolved(_, path) = qpath {
+            path.res
+        } else {
+            Res::Err
+        };
+        if let Res::Def(_, def_id) = res {
+            self.record_def(def_id);
+        }
+    }
+}
+
+impl<'tcx> Visitor<'tcx> for GeneratedUses<'_, 'tcx> {
+    fn visit_nested_item(&mut self, id: hir::ItemId) {
+        let item = self.tcx.hir_item(id);
+        if self.scan.synthetic.contains(&item.owner_id.def_id) {
+            return;
+        }
+        let outer = self.typeck;
+        self.typeck = None;
+        intravisit::walk_item(self, item);
+        self.typeck = outer;
+    }
+
+    fn visit_nested_impl_item(&mut self, id: hir::ImplItemId) {
+        let outer = self.typeck;
+        self.typeck = None;
+        intravisit::walk_impl_item(self, self.tcx.hir_impl_item(id));
+        self.typeck = outer;
+    }
+
+    fn visit_nested_trait_item(&mut self, id: hir::TraitItemId) {
+        let outer = self.typeck;
+        self.typeck = None;
+        intravisit::walk_trait_item(self, self.tcx.hir_trait_item(id));
+        self.typeck = outer;
+    }
+
+    fn visit_nested_body(&mut self, id: BodyId) {
+        let owner = self.tcx.hir_body_owner_def_id(id);
+        let outer = self.typeck;
+        if self.tcx.has_typeck_results(owner) {
+            self.typeck = Some(self.tcx.typeck(owner));
+        }
+        intravisit::walk_body(self, self.tcx.hir_body(id));
+        self.typeck = outer;
+    }
+
+    fn visit_ty(&mut self, ty: &'tcx hir::Ty<'tcx, hir::AmbigArg>) {
+        if let TyKind::Path(qpath) = &ty.kind {
+            self.record_qpath(qpath, ty.hir_id);
+        }
+        intravisit::walk_ty(self, ty);
+    }
+
+    fn visit_pat(&mut self, pat: &'tcx Pat<'tcx>) {
+        if let PatKind::TupleStruct(qpath, ..) | PatKind::Struct(qpath, ..) = &pat.kind {
+            self.record_qpath(qpath, pat.hir_id);
+        }
+        intravisit::walk_pat(self, pat);
+    }
+
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        match &expr.kind {
+            ExprKind::MethodCall(..) => {
+                if let Some(typeck) = self.typeck.filter(|t| t.hir_owner == expr.hir_id.owner)
+                    && let Some(def_id) = typeck.type_dependent_def_id(expr.hir_id)
+                {
+                    self.record_def(def_id);
+                }
+            }
+            ExprKind::Path(qpath) => self.record_qpath(qpath, expr.hir_id),
+            ExprKind::Struct(qpath, ..) => self.record_qpath(qpath, expr.hir_id),
+            _ => {}
+        }
+        intravisit::walk_expr(self, expr);
     }
 }

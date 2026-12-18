@@ -1,10 +1,10 @@
 use rustc_hir::def_id::DefId;
 use rustc_hir::{Expr, ExprKind, HirId, Node};
-use rustc_middle::ty;
 use rustc_span::Span;
 
 use korsai::wire::{CrateFacts, RawDispatch, RawMacroBody, RawPanicSite, WirePanicKind, WireSpan};
 
+use crate::hir_util;
 use crate::panics::bounds::Bounds;
 use crate::panics::{self, Bound};
 use crate::walk::{Call, Collector, Cx};
@@ -49,7 +49,7 @@ impl Panics {
             expect_with_reason: hit.expect_with_reason,
             written_in,
             closure: enclosing_closure(cx, at),
-            cfg_features: cx.scope.cfg_features.clone(),
+            cfg_features: cx.scope.cfg_features(),
         });
     }
 
@@ -62,67 +62,7 @@ impl Panics {
     }
 }
 
-/// By Rust's orphan rule, an impl of `trait_did` for `args` can live in a workspace crate
-/// only if either the trait or some type/alias/fn/closure/trait-object in `args` is a
-/// workspace definition. Skipping `Instance::try_resolve` otherwise avoids expensive trait
-/// selection on std/dependency calls.
-fn may_resolve_in_workspace<'tcx>(
-    cx: &Cx<'_, 'tcx>,
-    def_id: DefId,
-    args: ty::GenericArgs<'tcx>,
-) -> bool {
-    let Some(trait_did) = cx.tcx.trait_of_assoc(def_id) else {
-        return false;
-    };
-    if cx.keys.is_workspace_def(trait_did) {
-        return true;
-    }
-    args.iter().any(|arg| {
-        arg.walk().any(|part| {
-            let Some(ty) = part.as_type() else {
-                return false;
-            };
-            match ty.kind() {
-                ty::Adt(adt, _) => cx.keys.is_workspace_def(adt.did()),
-                ty::Dynamic(preds, ..) => preds
-                    .iter()
-                    .any(|pred| cx.keys.is_workspace_def(pred.def_id())),
-                ty::Alias(_, alias) => {
-                    let did = match alias.kind {
-                        ty::AliasTyKind::Projection { def_id }
-                        | ty::AliasTyKind::Inherent { def_id }
-                        | ty::AliasTyKind::Opaque { def_id }
-                        | ty::AliasTyKind::Free { def_id } => def_id,
-                    };
-                    cx.keys.is_workspace_def(did)
-                }
-                ty::FnDef(did, _)
-                | ty::Closure(did, _)
-                | ty::Coroutine(did, _)
-                | ty::CoroutineClosure(did, _)
-                | ty::Foreign(did) => cx.keys.is_workspace_def(did),
-                _ => false,
-            }
-        })
-    })
-}
-
-/// Resolves a trait method call to a concrete workspace impl method when monomorphizable.
-pub fn resolve_workspace_dispatch<'tcx>(cx: &Cx<'_, 'tcx>, call: &Call<'tcx>) -> Option<DefId> {
-    let args_at = match call.expr.kind {
-        ExprKind::Call(callee, _) => callee.hir_id,
-        _ => call.expr.hir_id,
-    };
-    let typeck = cx.scope.typeck_of(args_at)?;
-    let args = typeck.node_args_opt(args_at)?;
-    if !may_resolve_in_workspace(cx, call.def_id, args) {
-        return None;
-    }
-    let callee = panics::resolved_impl(cx.tcx, call.def_id, args)?;
-    cx.keys.is_workspace_def(callee).then_some(callee)
-}
-
-fn enclosing_closure(cx: &mut Cx<'_, '_>, at: HirId) -> Option<WireSpan> {
+fn enclosing_closure(cx: &Cx<'_, '_>, at: HirId) -> Option<WireSpan> {
     let span = cx
         .tcx
         .hir_parent_iter(at)
@@ -135,17 +75,12 @@ fn enclosing_closure(cx: &mut Cx<'_, '_>, at: HirId) -> Option<WireSpan> {
             Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => Some(None),
             _ => None,
         })??;
-    let site = cx.position(span)?;
-    Some(WireSpan {
-        line: site.line,
-        column: site.column,
-        end: site.end,
-    })
+    cx.sites.wire_span(span)
 }
 
 fn skipped(cx: &Cx<'_, '_>, span: Span) -> bool {
-    cx.scope.test
-        || cx.scope.debug_only
+    cx.scope.is_test()
+        || cx.scope.debug_only()
         || panics::from_dependency_macro(cx.tcx, span, |def_id| cx.keys.is_workspace_def(def_id))
 }
 
@@ -166,7 +101,14 @@ impl<'tcx> Collector<'tcx> for Panics {
             }
             return;
         }
-        if let Some(callee) = resolve_workspace_dispatch(cx, call) {
+        let args_at = match call.expr.kind {
+            ExprKind::Call(callee, _) => callee.hir_id,
+            _ => call.expr.hir_id,
+        };
+        if let Some(typeck) = cx.scope.typeck_of(args_at)
+            && let Some(callee) =
+                hir_util::resolve_workspace_impl(cx.tcx, cx.keys, typeck, call.def_id, args_at)
+        {
             self.dispatch(cx, callee);
         }
     }
@@ -183,11 +125,9 @@ impl<'tcx> Collector<'tcx> for Panics {
         };
         let full_range = panics::is_full_range(cx.tcx, typeck.expr_ty(index));
         if let Some(def_id) = typeck.type_dependent_def_id(expr.hir_id) {
-            let resolved = typeck
-                .node_args_opt(expr.hir_id)
-                .filter(|&args| may_resolve_in_workspace(cx, def_id, args))
-                .and_then(|args| panics::resolved_impl(cx.tcx, def_id, args));
-            if let Some(callee) = resolved.filter(|&callee| cx.keys.is_workspace_def(callee)) {
+            if let Some(callee) =
+                hir_util::resolve_workspace_impl(cx.tcx, cx.keys, typeck, def_id, expr.hir_id)
+            {
                 self.dispatch(cx, callee);
                 return;
             }
@@ -229,6 +169,6 @@ impl<'tcx> Collector<'tcx> for Panics {
 
     fn finish(self: Box<Self>, facts: &mut CrateFacts) {
         facts.panic_sites = self.sites;
-        facts.dispatches = self.dispatches;
+        facts.dispatches.extend(self.dispatches);
     }
 }

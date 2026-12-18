@@ -79,7 +79,7 @@ pub struct UntypedJson {
 
 impl UntypedJson {
     fn skipped(cx: &Cx<'_, '_>, span: Span) -> bool {
-        cx.scope.test || cx.scope.debug_only || cx.sites.written_by_another_package(span)
+        cx.scope.is_test() || cx.scope.debug_only() || cx.sites.written_by_another_package(span)
     }
 
     fn record(&mut self, cx: &mut Cx<'_, '_>, at: Span, keys: Vec<String>) {
@@ -95,7 +95,7 @@ impl UntypedJson {
             holder: cx.scope.holder(),
             keys,
             code: one_line(cx.tcx, at, QUOTED).unwrap_or_default(),
-            cfg_features: cx.scope.cfg_features.clone(),
+            cfg_features: cx.scope.cfg_features(),
         });
     }
 
@@ -249,18 +249,14 @@ impl<'tcx> Collector<'tcx> for UntypedJson {
             ExprKind::MethodCall(segment, receiver, [arg], _)
                 if matches!(segment.ident.as_str(), "and_then" | "map") =>
             {
-                if let Some((param_id, body)) = single_param_closure(cx.tcx, arg)
+                if let Some((param_id, _)) = single_param_closure(cx.tcx, arg)
                     && let Some(recv) = self.resolve_chain(cx.tcx, typeck, receiver, None, 0)
                 {
-                    self.locals.insert(param_id, recv.keys.clone());
-                    if let Some(body_res) = self.resolve_chain(cx.tcx, typeck, body, None, 1)
-                        && body_res.keys.len() > recv.keys.len()
-                    {
-                        self.intermediate.extend(recv.subsumed);
-                        self.intermediate.extend(body_res.subsumed);
-                        self.intermediate.insert(expr.hir_id);
-                        self.record(cx, expr.span, body_res.keys);
-                    }
+                    self.locals.insert(param_id, recv.keys);
+                }
+                if let Some(chain) = self.resolve_chain(cx.tcx, typeck, expr, None, 0) {
+                    self.intermediate.extend(chain.subsumed);
+                    self.record(cx, expr.span, chain.keys);
                 }
                 return;
             }
@@ -315,6 +311,10 @@ fn json_step<'tcx>(
             }
         }
         ExprKind::MethodCall(segment, receiver, [arg], _) => {
+            let method = segment.ident.as_str();
+            if !matches!(method, "get" | "get_mut" | "pointer" | "pointer_mut") {
+                return None;
+            }
             if !is_json_value(tcx, typeck.expr_ty_adjusted(receiver)) {
                 return None;
             }
@@ -322,7 +322,7 @@ fn json_step<'tcx>(
             if tcx.crate_name(def_id.krate).as_str() != "serde_json" {
                 return None;
             }
-            value_method_step(segment.ident.as_str(), receiver, arg)
+            value_method_step(method, receiver, arg)
         }
         ExprKind::Call(callee, [receiver, arg]) => {
             let def_id = paths::fn_def(typeck, callee)?;

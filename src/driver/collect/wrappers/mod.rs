@@ -1,6 +1,7 @@
+mod analyze;
+
 use korsai::wire::{CrateFacts, RawAccessor, RawForwarder};
 
-use crate::body;
 use crate::walk::{Collector, Cx, FnOwner, Function};
 
 /// Free functions and inherent methods that only forward to another function or hand out
@@ -23,7 +24,7 @@ impl<'tcx> Collector<'tcx> for WrapperFns {
             }
             FnOwner::Impl { trait_impl: true } | FnOwner::Trait => return,
         };
-        let found = body::wrappers(
+        let found = analyze::wrappers(
             cx.tcx,
             cx.keys,
             function.def_id,

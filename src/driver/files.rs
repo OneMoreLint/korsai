@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use rustc_lexer::{FrontmatterAllowed, TokenKind};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::SourceMap;
 use rustc_span::{BytePos, FileName, SourceFile, Span};
@@ -155,6 +156,45 @@ pub fn file_stats(path: &Path) -> (usize, bool) {
     (lines, generated)
 }
 
+/// Source text split into its code and its comments.
+pub struct SplitSource {
+    pub code: String,
+    pub comments: String,
+}
+
+/// Splits Rust source into its code and its comments using `rustc_lexer`, so strings, raw
+/// strings, char literals and nested block comments are handled accurately.
+pub fn split_comments(text: &str) -> SplitSource {
+    let mut code = String::with_capacity(text.len());
+    let mut comments = String::new();
+    let mut offset = 0usize;
+    for token in rustc_lexer::tokenize(text, FrontmatterAllowed::No) {
+        let len = usize::try_from(token.len).unwrap_or(0);
+        let end = offset + len;
+        let slice = text.get(offset..end).unwrap_or("");
+        offset = end;
+        match token.kind {
+            TokenKind::LineComment { .. } => {
+                comments.push_str(slice.strip_prefix("//").unwrap_or(slice));
+                comments.push('\n');
+            }
+            TokenKind::BlockComment { terminated, .. } => {
+                let inner = slice.strip_prefix("/*").unwrap_or(slice);
+                let inner = if terminated {
+                    inner.strip_suffix("*/").unwrap_or(inner)
+                } else {
+                    inner
+                };
+                comments.push_str(inner);
+                comments.push('\n');
+                code.push(' ');
+            }
+            _ => code.push_str(slice),
+        }
+    }
+    SplitSource { code, comments }
+}
+
 /// The code of `span` (its macro call site for an expansion) on one line: comments go,
 /// whitespace runs become one space, a line that starts a method call (`.unwrap()`) joins the
 /// one before it, and text longer than `max` characters is cut with `…`. `None` without
@@ -165,17 +205,21 @@ pub fn one_line(tcx: TyCtxt<'_>, span: Span, max: usize) -> Option<String> {
         .source_map()
         .span_to_snippet(span.source_callsite())
         .ok()?;
-    let code = crate::errors::split_comments(&text).code;
+    let code = split_comments(&text).code;
     let mut flat = String::with_capacity(code.len());
     for line in code.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if words.is_empty() {
+        let mut words = line.split_whitespace();
+        let Some(first) = words.next() else {
             continue;
-        }
-        if !flat.is_empty() && !words[0].starts_with(['.', '?']) {
+        };
+        if !flat.is_empty() && !first.starts_with(['.', '?']) {
             flat.push(' ');
         }
-        flat.push_str(&words.join(" "));
+        flat.push_str(first);
+        for word in words {
+            flat.push(' ');
+            flat.push_str(word);
+        }
     }
     if let Some((cut, _)) = flat.char_indices().nth(max) {
         flat.truncate(cut);
@@ -183,6 +227,32 @@ pub fn one_line(tcx: TyCtxt<'_>, span: Span, max: usize) -> Option<String> {
         flat.push('…');
     }
     Some(flat)
+}
+
+/// The source of `span` on one line, shortened to at most 40 characters; `..` when the source
+/// is not available (a span in another crate's macro).
+pub fn short_snippet(tcx: TyCtxt<'_>, span: Span) -> String {
+    let Ok(text) = tcx
+        .sess
+        .source_map()
+        .span_to_snippet(span.source_callsite())
+    else {
+        return "..".to_owned();
+    };
+    let mut flat = String::with_capacity(text.len().min(40));
+    for word in text.split_whitespace() {
+        if !flat.is_empty() {
+            flat.push(' ');
+        }
+        flat.push_str(word);
+    }
+    if flat.chars().nth(40).is_some()
+        && let Some((cutoff, _)) = flat.char_indices().nth(37)
+    {
+        flat.truncate(cutoff);
+        flat.push_str("...");
+    }
+    flat
 }
 
 /// Where `span` ends, at its macro call site for an expansion: its last line and the
@@ -198,4 +268,32 @@ pub fn span_end(tcx: TyCtxt<'_>, span: Span) -> (u32, u32) {
 /// A 1-based source position as `u32`, saturating and never 0.
 pub fn one_based(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_comments;
+
+    #[test]
+    fn split_comments_preserves_urls_raw_strings_and_nested_blocks() {
+        let src = concat!(
+            "let url = \"https://example.com/a/*b*/\"; // real line comment\n",
+            "let raw = r#\"// not a comment /* also not */\"#;\n",
+            "let ch = '/'; /* outer /* inner */ still comment */ let x = 1;\n",
+        );
+        let split = split_comments(src);
+        assert!(split.code.contains("\"https://example.com/a/*b*/\""));
+        assert!(
+            split
+                .code
+                .contains("r#\"// not a comment /* also not */\"#")
+        );
+        assert!(split.code.contains("let x = 1;"));
+        assert!(!split.code.contains("real line comment"));
+        assert!(!split.code.contains("still comment"));
+        assert!(split.comments.contains("real line comment"));
+        assert!(split.comments.contains("outer /* inner */ still comment"));
+        assert!(!split.comments.contains("example.com"));
+        assert!(!split.comments.contains("not a comment"));
+    }
 }

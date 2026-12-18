@@ -13,8 +13,8 @@ use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{
-    self as hir, Body, ClosureKind, CoroutineDesugaring, CoroutineKind, Expr, ExprKind, ItemKind,
-    MatchSource, PatKind, StmtKind, UnOp,
+    self as hir, Body, BodyId, ClosureKind, CoroutineDesugaring, CoroutineKind, Expr, ExprKind,
+    ItemKind, MatchSource, PatKind, StmtKind, UnOp,
 };
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
@@ -27,7 +27,7 @@ use korsai::wire::{
 };
 
 use crate::access::{peel_try_or_await, single_name};
-use crate::errors;
+use crate::attrs;
 use crate::files::FilePathCache;
 use crate::keys::KeyBuilder;
 use crate::paths;
@@ -127,9 +127,6 @@ fn conversions(tcx: TyCtxt<'_>, keys: &KeyBuilder<'_, '_>) -> Vec<RawConversion>
         let Some(adt) = impl_adt(tcx, impl_did.to_def_id()) else {
             continue;
         };
-        if !keys.is_workspace_def(adt) {
-            continue;
-        }
         let Some(target) = keys.key_for_def(adt) else {
             continue;
         };
@@ -173,6 +170,18 @@ impl<'tcx> Visitor<'tcx> for InputCheck<'tcx> {
 
     fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
         self.tcx
+    }
+
+    fn visit_nested_body(&mut self, id: BodyId) {
+        let owner = self.tcx.hir_body_owner_def_id(id);
+        let root = self.tcx.typeck_root_def_id_local(owner);
+        if !self.tcx.has_typeck_results(root) {
+            return;
+        }
+        let outer = self.typeck;
+        self.typeck = self.tcx.typeck_body(id);
+        self.visit_body(self.tcx.hir_body(id));
+        self.typeck = outer;
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
@@ -467,7 +476,7 @@ fn is_ffi(tcx: TyCtxt<'_>, owner: LocalDefId, span: Span) -> bool {
         .fn_sig()
         .is_some_and(|sig| sig.header.abi != rustc_abi::ExternAbi::Rust);
     extern_abi
-        || errors::is_entry_or_ffi(tcx, owner, tcx.item_name(owner.to_def_id()).as_str(), span)
+        || attrs::is_entry_or_ffi(tcx, owner, tcx.item_name(owner.to_def_id()).as_str(), span)
 }
 
 fn forwards_to<'tcx>(

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use rustc_ast::LitKind;
 use rustc_attr_ir::LangItem;
-use rustc_hir::def::{CtorOf, DefKind, Res};
+use rustc_hir::def::Res;
 use rustc_hir::def_id::DefId;
 use rustc_hir::{
     self as hir, BinOpKind, Expr, ExprKind, HirId, MatchSource, Pat, PatExprKind, PatKind, QPath,
@@ -20,6 +20,7 @@ use korsai::wire::{CrateFacts, RawErrorTextMatch};
 use crate::access;
 use crate::errors;
 use crate::files::one_line;
+use crate::hir_util;
 use crate::types;
 use crate::walk::{Collector, Cx};
 
@@ -74,19 +75,12 @@ impl<'tcx> ErrorTextMatches<'tcx> {
         let error = errors::result_err_ty(cx.tcx, typeck.expr_ty(expr))?;
         let inner = access::peel_try_or_await(expr).unwrap_or(expr);
         let producer = match inner.kind {
-            ExprKind::Call(callee, _) => match &callee.kind {
-                ExprKind::Path(qpath) => match typeck.qpath_res(qpath, callee.hir_id) {
-                    Res::Def(DefKind::Fn | DefKind::AssocFn, def_id) => Some(def_id),
-                    _ => None,
-                },
-                _ => None,
-            },
             ExprKind::MethodCall(segment, receiver, [], _)
                 if matches!(segment.ident.as_str(), "as_ref" | "as_mut") =>
             {
                 return self.result_origin(cx, typeck, receiver);
             }
-            ExprKind::MethodCall(..) => typeck.type_dependent_def_id(inner.hir_id),
+            ExprKind::Call(..) | ExprKind::MethodCall(..) => hir_util::call_def_id(typeck, inner),
             ExprKind::Path(QPath::Resolved(None, path)) => match path.res {
                 Res::Local(binding) => return self.results.get(&binding).copied(),
                 _ => None,
@@ -190,7 +184,7 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
         let StmtKind::Let(local) = stmt.kind else {
             return;
         };
-        if cx.scope.test {
+        if cx.scope.is_test() {
             return;
         }
         let (Some(init), Some(typeck)) = (local.init, cx.scope.typeck_of(stmt.hir_id)) else {
@@ -213,7 +207,7 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
     }
 
     fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
-        if cx.scope.test || cx.sites.written_by_another_package(expr.span) {
+        if cx.scope.is_test() || cx.sites.written_by_another_package(expr.span) {
             return;
         }
         let Some(typeck) = cx.scope.typeck_of(expr.hir_id) else {
@@ -278,14 +272,10 @@ impl<'tcx> Collector<'tcx> for ErrorTextMatches<'tcx> {
 
 /// The local that an `Err(e)` pattern binds.
 fn err_binding(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &Pat<'_>) -> Option<HirId> {
-    let PatKind::TupleStruct(qpath, [inner], _) = &pat.kind else {
+    let PatKind::TupleStruct(_, [inner], _) = &pat.kind else {
         return None;
     };
-    let Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) = typeck.qpath_res(qpath, pat.hir_id)
-    else {
-        return None;
-    };
-    if !tcx.is_lang_item(tcx.parent(ctor), LangItem::ResultErr) {
+    if !hir_util::is_variant_pat(tcx, typeck, pat, LangItem::ResultErr) {
         return None;
     }
     match inner.kind {
@@ -295,7 +285,7 @@ fn err_binding(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &Pat<'_>) -> Op
 }
 
 fn is_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    match types::peel_refs(ty).kind() {
+    match ty.peel_refs().kind() {
         ty::Str => true,
         ty::Adt(adt, _) => tcx.is_lang_item(adt.did(), LangItem::String),
         _ => false,

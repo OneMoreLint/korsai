@@ -34,7 +34,7 @@ use rustc_attr_ir::{Attribute, AttributeKind, LangItem};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{ConstContext, Expr, ExprKind, HirId, QPath};
-use rustc_middle::ty::{self, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
+use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 
 use korsai::models::schema::ActiveModels;
@@ -615,26 +615,6 @@ pub fn panicking_index<'tcx>(tcx: TyCtxt<'tcx>, base: Ty<'tcx>, index: &Expr<'_>
     };
     len.try_to_target_usize(tcx)
         .is_none_or(|len| value.get() >= u128::from(len))
-}
-
-/// The workspace function a call of a trait method runs, when the type checker knows the
-/// implementing type: the arguments are concrete, so the environment of the caller does not
-/// matter.
-pub fn resolved_impl<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    def_id: DefId,
-    args: GenericArgs<'tcx>,
-) -> Option<DefId> {
-    if tcx.trait_of_assoc(def_id).is_none() || !matches!(tcx.def_kind(def_id), DefKind::AssocFn) {
-        return None;
-    }
-    if args.has_param() || args.has_infer() || args.references_error() {
-        return None;
-    }
-    let typing_env = ty::TypingEnv::fully_monomorphized();
-    let instance = Instance::try_resolve(tcx, typing_env, def_id, args).ok()??;
-    let resolved = instance.def_id();
-    (resolved != def_id).then_some(resolved)
 }
 
 /// A node under `#[cfg(debug_assertions)]`.

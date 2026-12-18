@@ -14,7 +14,7 @@ use crate::collect::instances::Instances;
 use crate::collect::items::Definitions;
 use crate::collect::json::UntypedJson;
 use crate::collect::panics::Panics;
-use crate::collect::refs::{MacroUses, References};
+use crate::collect::refs::References;
 use crate::collect::sections::LockSections;
 use crate::collect::swallowed::SwallowedErrors;
 use crate::collect::wrappers::WrapperFns;
@@ -61,8 +61,7 @@ pub fn extract(
         Path::new(manifest_dir),
         module_files,
     );
-    let mut walker = Walker::new(tcx, &keys, &scan, models, test_target, sites);
-    // Collectors finish in this order; `Clocks` reads the items and references.
+    let mut walker = Walker::new(tcx, &keys, &scan, models, test_target, production, sites);
     walker.add(Definitions::new(&scan, test_target, production));
     if production {
         walker.add(SwallowedErrors::default());
@@ -81,12 +80,9 @@ pub fn extract(
     walker.add(References::default());
     walker.add(WrapperFns::default());
     walker.add(CallSites::default());
-    if production {
-        walker.add(MacroUses::default());
-    }
     walker.add(Instances::new(production));
     let test_unit = target.role == Role::Test || (target.role == Role::Normal && is_test_harness);
-    walker.add(Clocks::new(&scan, test_unit));
+    walker.add(Clocks::new(&scan, models, test_unit));
     walker.walk_crate();
     walker.finish(&mut facts);
     crate::passes::run(

@@ -5,8 +5,9 @@ use rustc_attr_ir::LangItem;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{self as hir, Expr, ExprKind, MatchSource, Node, PatKind, QPath, StmtKind};
+use rustc_hir::{self as hir, BodyId, Expr, ExprKind, MatchSource, Node, PatKind, QPath, StmtKind};
 use rustc_middle::hir::nested_filter;
+use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
@@ -15,6 +16,7 @@ use korsai::wire::RawDetachedTask;
 
 use crate::errors;
 use crate::files::{FilePathCache, one_based, span_end};
+use crate::hir_util;
 use crate::keys::KeyBuilder;
 use crate::types;
 
@@ -28,6 +30,9 @@ pub fn collect(
 ) -> Vec<RawDetachedTask> {
     let mut found = Vec::new();
     for owner in tcx.hir_body_owners() {
+        if !tcx.has_typeck_results(owner) {
+            continue;
+        }
         let body = tcx.hir_body_owned_by(owner);
         let mut finder = Finder {
             tcx,
@@ -208,6 +213,18 @@ impl<'tcx> Visitor<'tcx> for OptionTry<'tcx> {
         self.tcx
     }
 
+    fn visit_nested_body(&mut self, id: BodyId) {
+        let owner = self.tcx.hir_body_owner_def_id(id);
+        let root = self.tcx.typeck_root_def_id_local(owner);
+        if !self.tcx.has_typeck_results(root) {
+            return;
+        }
+        let outer = self.typeck;
+        self.typeck = self.tcx.typeck_body(id);
+        self.visit_body(self.tcx.hir_body(id));
+        self.typeck = outer;
+    }
+
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
         if self.found.is_some() {
             return;
@@ -229,7 +246,7 @@ impl<'tcx> Visitor<'tcx> for OptionTry<'tcx> {
 /// `def_path_str` without generic arguments: `async_task::Task::detach`, not
 /// `async_task::Task::<T, M>::detach`.
 fn plain_path(tcx: TyCtxt<'_>, did: DefId) -> String {
-    let full = tcx.def_path_str(did);
+    let full = with_no_trimmed_paths!(tcx.def_path_str(did));
     let mut plain = String::with_capacity(full.len());
     let mut depth = 0usize;
     for ch in full.chars() {
@@ -257,7 +274,8 @@ fn is_spawner(tcx: TyCtxt<'_>, did: DefId, models: &ActiveModels) -> bool {
 fn is_detach(tcx: TyCtxt<'_>, did: DefId) -> bool {
     tcx.crate_name(did.krate).as_str() == "async_task"
         && tcx.item_name(did).as_str() == "detach"
-        && impl_self_adt(tcx, did).is_some_and(|adt| tcx.item_name(adt).as_str() == "Task")
+        && hir_util::inherent_impl_adt(tcx, did)
+            .is_some_and(|adt| tcx.item_name(adt).as_str() == "Task")
 }
 
 fn is_join_handle(tcx: TyCtxt<'_>, adt: DefId, models: &ActiveModels) -> bool {
@@ -519,7 +537,7 @@ fn binding_fate<'tcx>(
 ) -> Fate {
     let mut lost = None;
     let mut touched: Vec<String> = Vec::new();
-    for found in local_uses(tcx, binding) {
+    for found in hir_util::local_uses_in_body(tcx, binding) {
         match fate(tcx, typeck, found, models) {
             Fate::Kept => return Fate::Kept,
             Fate::Lost(how) => {
@@ -562,32 +580,15 @@ fn let_local(tcx: TyCtxt<'_>, expr: &Expr<'_>) -> Option<hir::HirId> {
 fn is_touch(tcx: TyCtxt<'_>, did: DefId, models: &ActiveModels) -> bool {
     let name = tcx.item_name(did);
     match name.as_str() {
-        "is_finished" => {
-            impl_self_adt(tcx, did).is_some_and(|adt| is_join_handle(tcx, adt, models))
-        }
+        "is_finished" => hir_util::inherent_impl_adt(tcx, did)
+            .is_some_and(|adt| is_join_handle(tcx, adt, models)),
         "push" | "len" | "is_empty" | "capacity" | "reserve" => is_vec_method(tcx, did),
         _ => false,
     }
 }
 
 fn is_vec_method(tcx: TyCtxt<'_>, did: DefId) -> bool {
-    impl_self_adt(tcx, did).is_some_and(|adt| tcx.is_diagnostic_item(sym::Vec, adt))
-}
-
-/// The struct or enum of the inherent `impl` that defines the method `did`.
-fn impl_self_adt(tcx: TyCtxt<'_>, did: DefId) -> Option<DefId> {
-    let parent = tcx
-        .opt_parent(did)
-        .filter(|&parent| matches!(tcx.def_kind(parent), DefKind::Impl { of_trait: false }))?;
-    match tcx
-        .type_of(parent)
-        .instantiate_identity()
-        .skip_normalization()
-        .kind()
-    {
-        ty::Adt(adt, _) => Some(adt.did()),
-        _ => None,
-    }
+    hir_util::inherent_impl_adt(tcx, did).is_some_and(|adt| tcx.is_diagnostic_item(sym::Vec, adt))
 }
 
 /// A call of `Iterator::<name>`.
@@ -605,43 +606,4 @@ fn is_iterator_method(
                     .trait_of_assoc(did)
                     .is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Iterator, trait_did))
         })
-}
-
-/// The expressions that read the local `binding`, in the body that declares it (closures
-/// inside included).
-fn local_uses(tcx: TyCtxt<'_>, binding: hir::HirId) -> Vec<&Expr<'_>> {
-    let owner = tcx.hir_enclosing_body_owner(binding);
-    let Some(root) = tcx.typeck_root_def_id(owner.to_def_id()).as_local() else {
-        return Vec::new();
-    };
-    let mut finder = LocalUse {
-        tcx,
-        binding,
-        uses: Vec::new(),
-    };
-    finder.visit_body(tcx.hir_body_owned_by(root));
-    finder.uses
-}
-
-struct LocalUse<'tcx> {
-    tcx: TyCtxt<'tcx>,
-    binding: hir::HirId,
-    uses: Vec<&'tcx Expr<'tcx>>,
-}
-
-impl<'tcx> Visitor<'tcx> for LocalUse<'tcx> {
-    type NestedFilter = nested_filter::OnlyBodies;
-
-    fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
-        self.tcx
-    }
-
-    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        if let ExprKind::Path(QPath::Resolved(None, path)) = expr.kind
-            && path.res == Res::Local(self.binding)
-        {
-            self.uses.push(expr);
-        }
-        intravisit::walk_expr(self, expr);
-    }
 }

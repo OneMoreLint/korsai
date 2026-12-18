@@ -1,16 +1,11 @@
 use rustc_hir::Mutability;
 use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt};
+use rustc_span::{Symbol, sym};
 
 use korsai::wire::WireShape;
 
-const SCALAR_NAMES: [&str; 16] = [
-    "bool", "char", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "isize",
-    "usize", "f32", "f64",
-];
-
-const PLAIN: [&str; 15] = [
-    "str",
+const PLAIN: [&str; 14] = [
     "String",
     "Path",
     "PathBuf",
@@ -27,9 +22,7 @@ const PLAIN: [&str; 15] = [
     "Instant",
 ];
 
-const MARKERS: [&str; 2] = ["PhantomData", "PhantomPinned"];
-
-const HOLDERS: [&str; 7] = ["Cell", "RefCell", "Rc", "Arc", "Box", "Mutex", "RwLock"];
+const HOLDERS: [&str; 6] = ["Cell", "RefCell", "Rc", "Arc", "Mutex", "RwLock"];
 
 const HANDED_OUT: [(&str, &str); 15] = [
     ("String", "str"),
@@ -57,11 +50,18 @@ const LENDER_ENDINGS: [(&str, Mutability); 3] = [
     ("Mut", Mutability::Mut),
 ];
 
-pub fn peel_refs(mut ty: Ty<'_>) -> Ty<'_> {
-    while let ty::Ref(_, inner, _) = ty.kind() {
-        ty = inner;
+enum TypeName {
+    Sym(Symbol),
+    Static(&'static str),
+}
+
+impl TypeName {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Sym(sym) => sym.as_str(),
+            Self::Static(s) => s,
+        }
     }
-    ty
 }
 
 fn is_scalar(ty: Ty<'_>) -> bool {
@@ -71,15 +71,15 @@ fn is_scalar(ty: Ty<'_>) -> bool {
     )
 }
 
-fn name<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<String> {
+fn name<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<TypeName> {
     match ty.kind() {
-        ty::Adt(def, _) => Some(tcx.item_name(def.did()).as_str().to_owned()),
-        ty::Str => Some("str".to_owned()),
-        ty::Bool => Some("bool".to_owned()),
-        ty::Char => Some("char".to_owned()),
-        ty::Int(int) => Some(int.name_str().to_owned()),
-        ty::Uint(uint) => Some(uint.name_str().to_owned()),
-        ty::Float(float) => Some(float.name_str().to_owned()),
+        ty::Adt(def, _) => Some(TypeName::Sym(tcx.item_name(def.did()))),
+        ty::Str => Some(TypeName::Static("str")),
+        ty::Bool => Some(TypeName::Static("bool")),
+        ty::Char => Some(TypeName::Static("char")),
+        ty::Int(int) => Some(TypeName::Static(int.name_str())),
+        ty::Uint(uint) => Some(TypeName::Static(uint.name_str())),
+        ty::Float(float) => Some(TypeName::Static(float.name_str())),
         _ => None,
     }
 }
@@ -89,7 +89,11 @@ fn type_args<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Vec<Ty<'tcx>> {
         ty::Adt(_, args) => args
             .iter()
             .filter_map(|arg| match arg.kind() {
-                GenericArgKind::Type(ty) if name(tcx, ty).as_deref() != Some("Global") => Some(ty),
+                GenericArgKind::Type(ty)
+                    if name(tcx, ty).as_ref().map(TypeName::as_str) != Some("Global") =>
+                {
+                    Some(ty)
+                }
                 _ => None,
             })
             .collect(),
@@ -98,7 +102,12 @@ fn type_args<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Vec<Ty<'tcx>> {
 }
 
 fn holds_nothing<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    ty.is_unit() || name(tcx, ty).is_some_and(|n| MARKERS.contains(&n.as_str()))
+    ty.is_unit()
+        || matches!(
+            ty.kind(),
+            ty::Adt(adt, _)
+                if adt.is_phantom_data() || tcx.item_name(adt.did()).as_str() == "PhantomPinned"
+        )
 }
 
 fn is_scalar_value<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
@@ -112,7 +121,7 @@ fn is_scalar_value<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
         if adt_def.is_enum() && adt_def.variants().iter().all(|v| v.fields.is_empty()) {
             return true;
         }
-        if name(tcx, ty).as_deref() == Some("Option") {
+        if tcx.is_diagnostic_item(sym::Option, adt_def.did()) {
             let args = type_args(tcx, ty);
             return matches!(args.as_slice(), [only] if is_scalar_value(tcx, *only));
         }
@@ -133,23 +142,22 @@ pub fn shape<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> WireShape {
 }
 
 fn is_plain<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    let ty = peel_refs(ty);
+    let ty = ty.peel_refs();
     if is_scalar_value(tcx, ty) || matches!(ty.kind(), ty::Str) {
         return true;
     }
     match ty.kind() {
         ty::Tuple(fields) => fields.iter().all(|part| is_plain(tcx, part)),
         ty::Slice(element) | ty::Array(element, _) => is_plain(tcx, element),
-        ty::Adt(..) => {
-            let Some(ty_name) = name(tcx, ty) else {
-                return false;
-            };
+        ty::Adt(adt, _) => {
             let args = type_args(tcx, ty);
-            if matches!(ty_name.as_str(), "Option" | "Box" | "Vec") {
+            if adt.is_box()
+                || tcx.is_diagnostic_item(sym::Option, adt.did())
+                || tcx.is_diagnostic_item(sym::Vec, adt.did())
+            {
                 return matches!(args.as_slice(), [only] if is_plain(tcx, *only));
             }
-            args.is_empty()
-                && (SCALAR_NAMES.contains(&ty_name.as_str()) || PLAIN.contains(&ty_name.as_str()))
+            args.is_empty() && PLAIN.contains(&tcx.item_name(adt.did()).as_str())
         }
         _ => false,
     }
@@ -160,6 +168,7 @@ pub fn lends<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<Mutability> {
         return Some(Mutability::Mut);
     }
     let ty_name = name(tcx, ty)?;
+    let ty_name = ty_name.as_str();
     LENDERS
         .iter()
         .find(|(lender, _)| *lender == ty_name)
@@ -206,13 +215,13 @@ pub fn path_text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
 }
 
 pub fn text<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
-    let ty = peel_refs(ty);
+    let ty = ty.peel_refs();
     match ty.kind() {
-        ty::Adt(_, _) => {
-            let ty_name = name(tcx, ty).unwrap_or_default();
+        ty::Adt(adt, _) => {
+            let ty_name = tcx.item_name(adt.did());
             let args = type_args(tcx, ty);
             if args.is_empty() {
-                ty_name
+                ty_name.as_str().to_owned()
             } else {
                 let rendered: Vec<String> = args.into_iter().map(|a| text(tcx, a)).collect();
                 format!("{ty_name}<{}>", rendered.join(", "))
@@ -237,24 +246,27 @@ pub fn mentioned<'tcx>(tcx: TyCtxt<'tcx>, written: &[Ty<'tcx>], field: Ty<'tcx>)
     if written.is_empty() {
         return true;
     }
-    let field = peel_refs(field);
+    let field = field.peel_refs();
     let peeled = peel_holders(tcx, field);
     let shapes = [text(tcx, field), text(tcx, peeled)];
     let peeled_name = name(tcx, peeled);
-    let handed_out = peeled_name.as_deref().and_then(|n| {
+    let handed_out = peeled_name.as_ref().and_then(|n| {
+        let s = n.as_str();
         HANDED_OUT
             .iter()
-            .find_map(|&(from, to)| (from == n).then_some(to))
+            .find_map(|&(from, to)| (from == s).then_some(to))
     });
-    let element = (peeled_name.as_deref() == Some("Vec"))
-        .then(|| type_args(tcx, peeled).into_iter().next())
-        .flatten()
-        .map(|el| text(tcx, el));
+    let element =
+        matches!(peeled.kind(), ty::Adt(adt, _) if tcx.is_diagnostic_item(sym::Vec, adt.did()))
+            .then(|| type_args(tcx, peeled).into_iter().next())
+            .flatten()
+            .map(|el| text(tcx, el));
     written.iter().any(|&ty| {
         let rendered = text(tcx, ty);
-        let stripped = peel_refs(ty);
+        let stripped = ty.peel_refs();
         shapes.contains(&rendered)
-            || handed_out.is_some_and(|to| name(tcx, stripped).as_deref() == Some(to))
+            || handed_out
+                .is_some_and(|to| name(tcx, stripped).as_ref().map(TypeName::as_str) == Some(to))
             || element.as_ref().is_some_and(
                 |el| matches!(stripped.kind(), ty::Slice(inner) if &text(tcx, inner) == el),
             )
@@ -263,14 +275,18 @@ pub fn mentioned<'tcx>(tcx: TyCtxt<'tcx>, written: &[Ty<'tcx>], field: Ty<'tcx>)
 
 fn peel_holders<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> Ty<'tcx> {
     loop {
-        let Some(ty_name) = name(tcx, ty) else {
+        let ty::Adt(adt, _) = ty.kind() else {
             return ty;
         };
+        let is_holder = adt.is_box()
+            || tcx.is_diagnostic_item(sym::Option, adt.did())
+            || HOLDERS.contains(&tcx.item_name(adt.did()).as_str());
+        if !is_holder {
+            return ty;
+        }
         let args = type_args(tcx, ty);
         match args.as_slice() {
-            [inner] if ty_name == "Option" || HOLDERS.contains(&ty_name.as_str()) => {
-                ty = *inner;
-            }
+            [inner] => ty = *inner,
             _ => return ty,
         }
     }

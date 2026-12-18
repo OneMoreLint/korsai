@@ -1,3 +1,5 @@
+mod analyze;
+
 use std::collections::BTreeSet;
 
 use rustc_hir::{Expr, ExprKind, Pat};
@@ -5,8 +7,8 @@ use rustc_span::Span;
 
 use korsai::wire::{CanonicalKey, CrateFacts, RawLockSection, WireLock, WireSection, WireSpan};
 
+use self::analyze::{ACQUIRING, Blocker, Callees, Lock, Outcome};
 use crate::paths;
-use crate::sections::{self, ACQUIRING, Blocker, Callees, Lock, Outcome};
 use crate::walk::{Call, Collector, Cx};
 
 /// Acquisitions of standard library locks in production code, and the code under each guard.
@@ -117,7 +119,7 @@ impl LockSections {
 
 impl<'tcx> Collector<'tcx> for LockSections {
     fn call(&mut self, cx: &mut Cx<'_, 'tcx>, call: &Call<'tcx>) {
-        if cx.scope.test || !paths::matches(cx.tcx, call.def_id, &ACQUIRING) {
+        if cx.scope.is_test() || !paths::matches(cx.tcx, call.def_id, &ACQUIRING) {
             return;
         }
         let span = call.span.to(call.expr.span);
@@ -130,21 +132,21 @@ impl<'tcx> Collector<'tcx> for LockSections {
             );
             return;
         };
-        let outcome = sections::acquisition(cx.tcx, cx.keys, typeck, &mut self.known, call.expr);
+        let outcome = analyze::acquisition(cx.tcx, cx.keys, typeck, &mut self.known, call.expr);
         self.push(cx, span, outcome);
     }
 
     fn expr(&mut self, cx: &mut Cx<'_, 'tcx>, expr: &'tcx Expr<'tcx>) {
-        if cx.scope.test || !matches!(expr.kind, ExprKind::Field(..)) {
+        if cx.scope.is_test() || !matches!(expr.kind, ExprKind::Field(..)) {
             return;
         }
         let Some(typeck) = cx.scope.typeck_of(expr.hir_id) else {
             return;
         };
-        if !sections::escapes(cx.tcx, typeck, expr) {
+        if !analyze::escapes(cx.tcx, typeck, expr) {
             return;
         }
-        if let lock @ Lock::Field { .. } = sections::identity(cx.tcx, cx.keys, typeck, expr) {
+        if let lock @ Lock::Field { .. } = analyze::identity(cx.tcx, cx.keys, typeck, expr) {
             self.unseen(
                 cx,
                 expr.span,
@@ -155,13 +157,13 @@ impl<'tcx> Collector<'tcx> for LockSections {
     }
 
     fn pat(&mut self, cx: &mut Cx<'_, 'tcx>, pat: &'tcx Pat<'tcx>) {
-        if cx.scope.test {
+        if cx.scope.is_test() {
             return;
         }
         let Some(typeck) = cx.scope.typeck_of(pat.hir_id) else {
             return;
         };
-        for lock in sections::bound_locks(cx.tcx, cx.keys, typeck, pat) {
+        for lock in analyze::bound_locks(cx.tcx, cx.keys, typeck, pat) {
             if matches!(lock, Lock::Field { .. }) {
                 self.unseen(
                     cx,
