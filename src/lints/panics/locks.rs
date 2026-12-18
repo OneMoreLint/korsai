@@ -48,7 +48,7 @@ impl Row {
                     format!(" in `{callee}`, which it calls")
                 });
                 format!(
-                    "`{}` can panic while it holds this lock (`{}`, {}{through}); make the critical section unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay",
+                    "`{}` has a panic the compiler does not rule out while it holds this lock (`{}`, {}{through}); make the critical section unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay",
                     found.holder, found.at, found.reason
                 )
             }

@@ -3358,7 +3358,7 @@ fn poisoned_lock_fix_follows_the_code_under_the_guard() {
         let text = fix(key);
         assert!(
             text.contains(
-                "`app::Ledger::put` can panic while it holds this lock (`app/src/lib.rs:"
+                "`app::Ledger::put` has a panic the compiler does not rule out while it holds this lock (`app/src/lib.rs:"
             ),
             "{key}: {text}"
         );
@@ -3382,7 +3382,10 @@ fn poisoned_lock_fix_follows_the_code_under_the_guard() {
             text.contains(&format!("{undecided}{reason}")),
             "{key}: {text}"
         );
-        assert!(!text.contains("can panic while it holds"), "{key}: {text}");
+        assert!(
+            !text.contains("does not rule out while it holds"),
+            "{key}: {text}"
+        );
     }
 
     let designs = [
@@ -6411,6 +6414,111 @@ fn panic_reachable_saturating_sub_bounds_only_from_above() {
             "saturating::bad_saturated_index".to_owned(),
             "saturating::bad_saturated_index_plus_one".to_owned(),
             "saturating::bad_saturated_remove".to_owned(),
+        ])
+    );
+}
+
+const ARITHMETIC_BOUNDS_SRC: &str = r"
+pub struct Buffer {
+    bytes: Vec<u8>,
+}
+
+impl Buffer {
+    pub fn good_field_half(&self) -> &[u8] {
+        &self.bytes[..self.bytes.len() / 2]
+    }
+}
+
+pub fn good_first_half(s: &[u8]) -> &[u8] {
+    &s[..s.len() / 2]
+}
+
+pub fn good_second_half(s: &[u8]) -> &[u8] {
+    &s[s.len() / 2..]
+}
+
+pub fn good_even_tail(x: &[u8]) -> &[u8] {
+    &x[x.len() % 2..]
+}
+
+pub fn good_capped(s: &[u8]) -> &[u8] {
+    &s[..s.len().min(100)]
+}
+
+pub fn good_capped_reversed(s: &[u8]) -> &[u8] {
+    &s[..100.min(s.len())]
+}
+
+pub fn good_last_few(s: &[u8]) -> &[u8] {
+    &s[s.len().saturating_sub(4)..]
+}
+
+pub fn good_whole(s: &[u8]) -> usize {
+    s[..s.len()].len() + s[s.len()..].len()
+}
+
+pub fn good_array(a: &mut [u8; 32], b: &[u8; 8]) -> u8 {
+    a[..8].copy_from_slice(b);
+    a[0..8][3] + a[31]
+}
+
+pub fn bad_middle(v: &[u8]) -> u8 {
+    v[v.len() / 2]
+}
+
+pub fn bad_past_half(v: &[u8]) -> &[u8] {
+    &v[..v.len() / 2 + 1]
+}
+
+pub fn bad_other_length<'a>(v: &'a [u8], w: &[u8]) -> &'a [u8] {
+    &v[..w.len() / 2]
+}
+
+pub fn bad_wrapped(v: &[u8], i: usize) -> u8 {
+    v[i % v.len()]
+}
+
+pub fn bad_text_prefix(s: &str) -> &str {
+    &s[0..8]
+}
+
+pub fn bad_text_capped(s: &str) -> &str {
+    &s[..s.len().min(100)]
+}
+
+pub fn bad_text_half(s: &str) -> &str {
+    &s[..s.len() / 2]
+}
+
+pub fn bad_checked_by_caller(v: &[u8]) -> u8 {
+    if v.is_empty() {
+        return 0;
+    }
+    bad_first(v)
+}
+
+fn bad_first(v: &[u8]) -> u8 {
+    v[0]
+}
+";
+
+/// `x / n` and `x % n` with a constant `n >= 1` are at most `x`, so a bound made of the
+/// length of the same place this way stays in bounds. An index needs a value below the
+/// length, `i % v.len()` panics on an empty `v`, a cut of a `str` must also fall between
+/// characters, and a check in another function proves nothing.
+#[test]
+fn panic_reachable_bounds_from_arithmetic_on_the_length() {
+    assert_eq!(
+        panic_reach_keys_of("arithmetic", ARITHMETIC_BOUNDS_SRC),
+        BTreeSet::from([
+            "arithmetic::bad_first".to_owned(),
+            "arithmetic::bad_middle".to_owned(),
+            "arithmetic::bad_other_length".to_owned(),
+            "arithmetic::bad_past_half".to_owned(),
+            "arithmetic::bad_text_capped".to_owned(),
+            "arithmetic::bad_text_half".to_owned(),
+            "arithmetic::bad_text_prefix".to_owned(),
+            "arithmetic::bad_wrapped".to_owned(),
         ])
     );
 }

@@ -2,7 +2,7 @@
 
 **Profile:** architecture · **Severity:** warning · **Category:** Error discipline
 
-Catches panics in production code reachable from a library crate's public API through workspace calls. A library cannot know what its caller can tolerate; returning `Option` or `Result` lets callers handle failures instead of crashing.
+Catches panics in production code reachable from a library crate's public API through workspace calls. A finding says that nothing the compiler checks rules the panic out: a check elsewhere in the code may keep it from happening today, and the fix moves that knowledge into a type or a shape the compiler holds. A library cannot know what its caller can tolerate; returning `Option` or `Result` lets callers handle failures instead of crashing.
 
 ## What it catches
 
@@ -23,7 +23,7 @@ fn digits(text: &str) -> u32 {
 ## Example
 
 ```text
-warning[panic-reachable-from-pub]: `app::digits` can panic (`Result::unwrap`) and the public `app::parse` reaches it
+warning[panic-reachable-from-pub]: `app::digits` has a panic the compiler does not rule out (`Result::unwrap`), and the public `app::parse` reaches it
   --> app/src/lib.rs:14:5
    |
 14 |     text.parse().unwrap()
@@ -60,7 +60,7 @@ A poisoned lock means that an earlier holder panicked while it held the lock. Fo
 
 | What korsai finds in all sections of the lock | The fix |
 |---|---|
-| A section can panic: a panic site is inside it, or a workspace function that it calls reaches one | Make the critical section unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay. The fix names the holder and the place. |
+| A section has a panic the compiler does not rule out: a panic site is inside it, or a workspace function that it calls reaches one | Make the critical section unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops; `expect` on the lock result can stay. The fix names the holder and the place. |
 | No section can panic, and the guarded data is only integers, `bool` and fieldless enums of at most 64 bits in total | The lock is not necessary: pack the fields into one atomic word and change it with `fetch_update`. |
 | No section can panic, and the guarded data is anything else | Move the data into one task or thread that owns it, and send requests to it through a channel. |
 | korsai cannot see all the code under the lock | The fix names the reason and the place, then gives the general advice for a poisoned lock. |
@@ -78,6 +78,7 @@ A section is clean only when every expression is of a kind that cannot panic: re
 <summary><b>Proven-safe bounds &amp; checks</b></summary>
 
 - **Searches on the same receiver:** `Ok` of `binary_search` and `Some` of `iter().position`/`rposition` prove `< len` (safe for indexing, `remove`, `swap_remove`, `insert`, `split_at`, `split_off`). `partition_point`, `Err` of `binary_search`, `len - len % n`, `iter()` filtered by `take_while`/`skip_while`/`take`/`skip`/`filter`/`step_by` + `.count()`, and `iter().rposition(..).map_or(v.len(), |i| i + 1)` prove `<= len` (safe for `insert`, `split_at`, `split_off`). Follows immutable bindings, tuple `match` patterns, and one-hop inherent/free search wrappers in the same loop/closure when the receiver is not mutated in between (`VecDeque` `get_mut`/`iter_mut`/`front_mut`/`back_mut`/`swap` and slice methods keep length).
+- **Arithmetic on the length:** a bound made of the length of the same place is in bounds: `&s[..s.len()]`, `&s[s.len()..]`, `&s[..s.len().min(n)]`, `&s[..n.min(s.len())]`, `&s[s.len().saturating_sub(n)..]`, `&s[..s.len() / n]`, `&s[s.len() / n..]` and `&x[x.len() % n..]` for a constant `n >= 1`. An index `v[v.len() / 2]` is not (it panics on an empty `v`), nor is `v[i % v.len()]`: the remainder panics on an empty `v`, and korsai does not count a division by zero, so the index stays reported. A `str` is cut this way only at `0` or its length, since another cut can fall inside a character.
 - **Non-empty & length guards:** `v[0]`, `&v[1..]`, `&v[..1]`, `v[v.len() - 1]`, and indexed/range/mutating slice/`Vec` calls are safe after `is_empty()`, `len()` comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`, `match` on `len()`, `len() - k`, `saturating_sub(k)`), `first()`/`last()`/`get(i)` (`Some`/`is_some`/`is_some_and`/`is_none` through `map`/`and_then`/`filter`), early-exiting `if`/`match` guards, `0`, `min`/`clamp`, `for i in 0..v.len()`, `(0..v.len()).filter/map/any/all/find/position/for_each`, `enumerate()` over `iter`/`iter_mut`/`into_iter`, ASCII-byte probes (`bytes[i] == b')'`), and monotonic counters (`i += 1` from a literal). Covers same-length views (`as_bytes`, `as_slice`, single-field `Deref` wrappers, `vec![x; n]`, length-preserving `collect()`), closures capturing immutable bindings, and self-reassignments (`v = &v[1..]`).
 - **Fixed-size arrays & windows:** Indices/ranges proven within `[T; N]` (and newtypes forwarding `Index` to an array, e.g. `FixedBytes<32>`, `B256`, `Address`, plus `for` items of constant-`n` `windows(n)`/`chunks_exact(n)` and ratatui `Layout::split` over constant constraint arrays) via literals, evaluated constants, constant arithmetic, fieldless enums, `bool`/`u8`/`u16` widening, `x & MASK`, `x % N`, `x >> k`, `0..b`/`a..=b`, and `enumerate()`.
 - **Equal-length `copy_from_slice` & sub-slices:** Safe between matching fixed-size arrays/constant ranges, `get`/`get_mut` sub-slices with matching constant or `start..start + n` / `checked_add(n)?` lengths (including behind `?`/`ok_or`/`ok_or_else`, tuple `if let (Some(..), Some(..))`, and `split_at` halves), or a sub-slice of length `place.len()`.
