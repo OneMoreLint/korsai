@@ -672,7 +672,7 @@ fn cargo_errors(stderr: &str) -> String {
             in_warning = true;
             continue;
         }
-        if !line.starts_with(' ') && !line.is_empty() {
+        if !continues_diagnostic(line) {
             in_warning = false;
         }
         if in_warning || is_status_line(line) || is_backtrace_frame(line) {
@@ -681,6 +681,18 @@ fn cargo_errors(stderr: &str) -> String {
         lines.push(line);
     }
     lines.join("\n").trim().to_owned()
+}
+
+/// A line of a rendered diagnostic after its first: blank, indented, a `help:` or `note:`,
+/// or a numbered source line of a suggestion (`32 + [lints]`).
+fn continues_diagnostic(line: &str) -> bool {
+    line.is_empty()
+        || line.starts_with([' ', '|'])
+        || line.starts_with("help:")
+        || line.starts_with("note:")
+        || line.split_once(' ').is_some_and(|(number, _)| {
+            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// `  12:     0x1091dd7dc - symbol` and its `at file:line` continuation.
@@ -771,8 +783,17 @@ pub(super) fn toml_string(value: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::facts_file;
+    use super::{cargo_errors, facts_file};
     use crate::wire::facts_file_name;
+
+    #[test]
+    fn cargo_errors_drop_whole_warnings() {
+        let stderr = "warning: crates/a/Cargo.toml: no `[lints]` table\nhelp: to inherit `workspace.lints`, add:\n   |\n31 ~ ]\n32 + [lints]\n33 + workspace = true\n   |\nnote: see the manifest\nerror: failed to run custom build command for `a v0.1.0 (/ws/crates/a)`\n\nCaused by:\n  could not find `protoc`";
+        assert_eq!(
+            cargo_errors(stderr),
+            "error: failed to run custom build command for `a v0.1.0 (/ws/crates/a)`\n\nCaused by:\n  could not find `protoc`"
+        );
+    }
 
     #[test]
     fn facts_file_ignores_hex_looking_target_names_without_extra_filename() {
