@@ -106,7 +106,8 @@ fn validate(form: Form, rules: &[&str], has_reason: bool) -> Validity {
 struct LineInfo<'a> {
     has_code: bool,
     starts_inner_attr: bool,
-    starts_outer_attr: bool,
+    /// The line's code is outer attributes only: not `#[derive(Debug)] struct A;`.
+    only_outer_attrs: bool,
     bracket_delta: i32,
     comment: Option<LineComment<'a>>,
 }
@@ -179,12 +180,16 @@ fn scan_lines(text: &str) -> Vec<LineInfo<'_>> {
                         if !current.has_code && !trimmed.is_empty() {
                             current.has_code = true;
                             current.starts_inner_attr = trimmed.starts_with("#![");
-                            current.starts_outer_attr = trimmed.starts_with("#[");
+                            current.only_outer_attrs = trimmed.starts_with("#[");
                         }
                         for ch in segment.chars() {
                             match ch {
                                 '[' => current.bracket_delta += 1,
                                 ']' => current.bracket_delta -= 1,
+                                '#' => {}
+                                _ if current.bracket_delta == 0 && !ch.is_whitespace() => {
+                                    current.only_outer_attrs = false;
+                                }
                                 _ => {}
                             }
                         }
@@ -323,7 +328,7 @@ fn covered_lines(
     let mut depth = 0i32;
     for (index, info) in lines.iter().enumerate().skip(first) {
         last = index;
-        if depth == 0 && info.has_code && !info.starts_outer_attr {
+        if depth == 0 && info.has_code && !info.only_outer_attrs {
             break;
         }
         depth = (depth + info.bracket_delta).max(0);
@@ -519,6 +524,31 @@ mod tests {
         assert!(found[0].covers(4));
         assert!(found[0].covers(9));
         assert!(!found[0].covers(10));
+    }
+
+    #[test]
+    fn an_attribute_with_its_item_on_one_line_ends_the_covered_lines() {
+        let src = [
+            "// korsai-ignore[unwired-code]: y",
+            "#[derive(Debug)] #[doc = \"]\"] struct A;",
+            "fn b() {}",
+        ]
+        .join("\n");
+        let found = directives("a.rs", &src);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].covers(2));
+        assert!(!found[0].covers(3));
+
+        let src = [
+            "// korsai-ignore[unwired-code]: y",
+            "#[derive(Debug)] #[inline]",
+            "struct A;",
+            "fn b() {}",
+        ]
+        .join("\n");
+        let found = directives("a.rs", &src);
+        assert!(found[0].covers(3));
+        assert!(!found[0].covers(4));
     }
 
     #[test]
