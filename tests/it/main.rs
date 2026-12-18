@@ -6003,3 +6003,38 @@ fn untyped_json_catches_chains_and_multi_key_extraction() {
         "untyped-json must not run under --profile slop"
     );
 }
+
+#[test]
+fn library_naming_itself_as_dev_dependency_keeps_production_findings() {
+    let root = workspace("clean", None);
+    fs::remove_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "solo"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+testing = []
+
+[dev-dependencies]
+solo = { path = ".", features = ["testing"] }
+
+[workspace]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn first(values: &[u32]) -> u32 {\n    *values.first().unwrap()\n}\n",
+    )
+    .unwrap();
+
+    let found: BTreeSet<String> = reports(root, "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    assert_eq!(found, BTreeSet::from(["solo::first".to_owned()]));
+}
