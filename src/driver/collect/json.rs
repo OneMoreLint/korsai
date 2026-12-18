@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use rustc_ast::LitKind;
 use rustc_attr_ir::LangItem;
-use rustc_hir::def::{CtorOf, DefKind, Res};
+use rustc_hir::def::Res;
 use rustc_hir::{
     self as hir, BindingMode, Expr, ExprKind, HirId, MatchSource, Mutability, Pat, PatKind, QPath,
     StmtKind, UnOp,
@@ -16,6 +16,7 @@ use korsai::wire::{CrateFacts, RawJsonAccess};
 
 use crate::access;
 use crate::files::one_line;
+use crate::hir_util;
 use crate::paths;
 use crate::walk::{Collector, Cx};
 
@@ -424,18 +425,11 @@ fn immutable_binding(pat: &Pat<'_>) -> Option<HirId> {
 
 /// The local bound by `Some(x)` or `Ok(x)`.
 fn unwrapped_binding(tcx: TyCtxt<'_>, typeck: &TypeckResults<'_>, pat: &Pat<'_>) -> Option<HirId> {
-    let PatKind::TupleStruct(qpath, [inner], _) = &pat.kind else {
+    let PatKind::TupleStruct(_, [inner], _) = pat.kind else {
         return None;
     };
-    let Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) = typeck.qpath_res(qpath, pat.hir_id)
-    else {
-        return None;
-    };
-    let variant = tcx.parent(ctor);
-    if !tcx.is_lang_item(variant, LangItem::OptionSome)
-        && !tcx.is_lang_item(variant, LangItem::ResultOk)
-    {
-        return None;
-    }
-    immutable_binding(inner)
+    let unwraps = [LangItem::OptionSome, LangItem::ResultOk]
+        .into_iter()
+        .any(|variant| hir_util::is_variant_pat(tcx, typeck, pat, variant));
+    unwraps.then(|| immutable_binding(inner)).flatten()
 }
