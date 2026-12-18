@@ -531,30 +531,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 by < u128::from(bits) && (top >> by) <= most
             }
             ExprKind::Binary(op, left, right) => {
-                let (operand, by) = match (self.constant(left), self.constant(right)) {
-                    (_, Some(by)) => (left, by),
-                    (Some(by), None) if matches!(op.node, BinOpKind::Add | BinOpKind::BitAnd) => {
-                        (right, by)
-                    }
-                    _ => return false,
-                };
-                if let Limit::Value(most) = limit {
-                    match op.node {
-                        // `x & MASK` is at most the mask, and `x % n` below `n`.
-                        BinOpKind::BitAnd => {
-                            return by <= most || self.at_most(operand, limit, hops);
-                        }
-                        BinOpKind::Rem => return by.checked_sub(1).is_some_and(|top| top <= most),
-                        _ => {}
-                    }
-                }
-                let limit = match op.node {
-                    BinOpKind::Add => limit.less(by),
-                    // `x - by` wraps below zero to a huge value unless `x >= by`.
-                    BinOpKind::Sub if self.at_least(operand, by, hops) => limit.more(by),
-                    _ => None,
-                };
-                limit.is_some_and(|limit| self.at_most(operand, limit, hops))
+                self.arithmetic_at_most(op.node, left, right, limit, hops)
             }
             ExprKind::Cast(inner, _) => self.widened_at_most(expr, inner, limit, hops),
             ExprKind::Call(callee_expr, args) => {
@@ -604,6 +581,42 @@ impl<'tcx> Bounds<'_, 'tcx> {
             ExprKind::Field(..) if hops < 2 => self.guarded(expr, limit, hops + 1),
             _ => false,
         }
+    }
+
+    /// `left op right <= limit`, where one side is a constant.
+    fn arithmetic_at_most(
+        &self,
+        op: BinOpKind,
+        left: &'tcx Expr<'tcx>,
+        right: &'tcx Expr<'tcx>,
+        limit: Limit<'_>,
+        hops: usize,
+    ) -> bool {
+        let (operand, by) = match (self.constant(left), self.constant(right)) {
+            (_, Some(by)) => (left, by),
+            (Some(by), None) if matches!(op, BinOpKind::Add | BinOpKind::BitAnd) => (right, by),
+            _ => return false,
+        };
+        let most = match limit {
+            Limit::Value(most) => Some(most),
+            Limit::Len(..) => None,
+        };
+        let limit = match op {
+            // `x & MASK` is at most the mask, and `x % n` below `n`.
+            BinOpKind::BitAnd if most.is_some_and(|most| by <= most) => return true,
+            BinOpKind::Rem if most.is_some_and(|most| by >= 1 && by - 1 <= most) => {
+                return true;
+            }
+            BinOpKind::BitAnd if most.is_some() => Some(limit),
+            // `x / n` and `x % n` with `n >= 1` are at most `x` (`&s[..s.len() / 2]`,
+            // `&s[s.len() % 2..]`). A divisor of zero is a panic of its own.
+            BinOpKind::Div | BinOpKind::Rem if by >= 1 && self.is_unsigned(left) => Some(limit),
+            BinOpKind::Add => limit.less(by),
+            // `x - by` wraps below zero to a huge value unless `x >= by`.
+            BinOpKind::Sub if self.at_least(operand, by, hops) => limit.more(by),
+            _ => None,
+        };
+        limit.is_some_and(|limit| self.at_most(operand, limit, hops))
     }
 
     /// No `x - k` with a constant `k` in `expr` wraps below zero: `x` is at least `k`. The
