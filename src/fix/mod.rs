@@ -279,6 +279,8 @@ fn write(
             continue;
         }
         let path = root.join(file);
+        // A failed write may have truncated the file: forget what it held so `restore` rewrites it.
+        on_disk.remove(file);
         fs::write(&path, &text)
             .map_err(|e| Error::io(format!("cannot write {}", path.display()), e))?;
         on_disk.insert(file.to_owned(), text);
@@ -332,6 +334,7 @@ fn restore(
             continue;
         }
         let path = root.join(file);
+        on_disk.remove(file);
         fs::write(&path, text)
             .map_err(|e| Error::io(format!("cannot write {}", path.display()), e))?;
         on_disk.insert(file.clone(), text.clone());
@@ -449,10 +452,16 @@ fn delete_use_at(
             whole_lines(text, head, end + 1)
         }
         // `B, ` up to the next name.
-        ('{' | ',', ',') => {
+        (previous @ ('{' | ','), ',') => {
             let comma = to + (after.len() - next.len()) + 1;
             let rest = text.get(comma..)?;
-            Some((from, comma + (rest.len() - rest.trim_start().len())))
+            let following = rest.trim_start();
+            if previous == ',' && following.starts_with('}') {
+                // The last name, with a trailing comma: from the comma before it, so the
+                // `}` keeps its place.
+                return Some((before.len(), comma));
+            }
+            Some((from, comma + (rest.len() - following.len())))
         }
         // `, B` after the last but one.
         (',', '}') => Some((before.len() - 1, to)),
@@ -791,7 +800,10 @@ fn by_rule(diagnostics: &[Diagnostic]) -> Vec<(Lint, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Span, apply_spans, delete_use_at, offset, whole_lines};
+    use std::collections::BTreeMap;
+
+    use super::{Group, Span, apply_spans, delete_use_at, offset, whole_lines, write};
+    use crate::{Diagnostic, Lint};
 
     fn delete_use(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
         let head = text.get(..from)?.rfind("pub use ")?;
@@ -818,6 +830,8 @@ mod tests {
         assert_eq!(without(group, "E"), "pub use b::{C, D};\n");
         let lines = "pub use b::{\n    C,\n    D,\n};\n";
         assert_eq!(without(lines, "C"), "pub use b::{\n    D,\n};\n");
+        assert_eq!(without(lines, "D"), "pub use b::{\n    C,\n};\n");
+        assert_eq!(without("pub use b::{C, D,};\n", "D"), "pub use b::{C,};\n");
         assert_eq!(without("pub use b::{C};\n", "C"), "");
         assert_eq!(delete_use("pub use b::C as D;\n", 11, 12), None);
     }
@@ -922,5 +936,37 @@ mod tests {
         let text = "struct A; struct B;\n";
         let from = text.find("struct B").unwrap_or(0);
         assert_eq!(whole_lines(text, from, text.len() - 1), None);
+    }
+
+    #[test]
+    fn a_failed_write_forgets_what_the_file_held() {
+        // `src` is a directory, so writing it fails: as a partial write might have truncated
+        // it, `restore` must not take it for still holding the original.
+        let root = std::env::temp_dir().join(format!("korsai-fix-write-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let originals = BTreeMap::from([("src".to_owned(), "fn a() {}\n".to_owned())]);
+        let mut on_disk = originals.clone();
+        let groups = [Group {
+            diagnostic: Diagnostic {
+                lint: Lint::UntypedJson,
+                key: String::new(),
+                message: String::new(),
+                location: None,
+                evidence: Vec::new(),
+                fix: String::new(),
+                legit_if: String::new(),
+                edits: Vec::new(),
+            },
+            spans: vec![Span {
+                file: "src".to_owned(),
+                from: 0,
+                to: 2,
+                text: None,
+            }],
+        }];
+        let written = write(&root, &groups, &originals, &mut on_disk, &[0]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(written.is_err());
+        assert!(on_disk.is_empty(), "{on_disk:?}");
     }
 }

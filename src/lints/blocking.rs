@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use super::report::{
     HELD_IN_MIND, Site, clickable, is_production_site, item_display, item_location, legit, listed,
-    production_call_graph, subject, summarize_sites,
+    production_call_graph, reference_edges, subject, summarize_sites,
 };
 use super::{Diagnostic, Lint, Location};
 use crate::facts::{BlockingCall, FileId, ItemFlags, ItemId, ItemKind, Program, RefFlags};
@@ -40,9 +40,14 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
         return diagnostics;
     }
 
+    // References only: a trait dispatch does not record whether it runs offloaded, such as
+    // inside `spawn_blocking`.
     let callees_of = production_call_graph(
         program,
-        RefFlags::TEST | RefFlags::DEBUG_ONLY | RefFlags::OFFLOADED,
+        reference_edges(
+            program,
+            RefFlags::TEST | RefFlags::DEBUG_ONLY | RefFlags::OFFLOADED,
+        ),
         |target| !target.flags.contains(ItemFlags::ASYNC),
     );
     let can_reach_blocking = reverse_reach(&callees_of, &sync_blocking);
