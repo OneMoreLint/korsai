@@ -56,3 +56,33 @@ impl Open {
         [self.x, self.y, self.z]
     }
 }
+
+#[derive(Clone)]
+pub struct Development {
+    pub tests: Option<String>,
+    pub path: String,
+}
+
+pub struct Host {
+    pub development: Option<Development>,
+    #[cfg(target_os = "macos")]
+    pub preedit: Option<String>,
+    #[cfg(not(target_os = "macos"))]
+    pub preedit: (),
+}
+
+impl Host {
+    /// The development without its tests: a new value, not the field.
+    pub fn development_without_tests(&self) -> Option<Development> {
+        let development = self.development.clone()?;
+        Some(Development { tests: None, ..development })
+    }
+
+    /// The field on one platform, nothing on the others.
+    pub fn preedit(&self) -> Option<&str> {
+        #[cfg(target_os = "macos")]
+        return self.preedit.as_deref();
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+}
