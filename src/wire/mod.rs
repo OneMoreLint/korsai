@@ -51,11 +51,6 @@ macro_rules! define_flags {
             }
 
             #[must_use]
-            pub const fn is_empty(self) -> bool {
-                self.0 == 0
-            }
-
-            #[must_use]
             pub const fn contains(self, other: Self) -> bool {
                 (self.0 & other.0) == other.0
             }
@@ -65,10 +60,6 @@ macro_rules! define_flags {
                 (self.0 & other.0) != 0
             }
 
-            pub fn insert(&mut self, other: Self) {
-                self.0 |= other.0;
-            }
-
             pub fn set(&mut self, flag: Self, enabled: bool) {
                 if enabled {
                     self.0 |= flag.0;
@@ -76,24 +67,19 @@ macro_rules! define_flags {
                     self.0 &= !flag.0;
                 }
             }
-
-            #[must_use]
-            pub const fn union(self, other: Self) -> Self {
-                Self(self.0 | other.0)
-            }
         }
 
         impl BitOr for $name {
             type Output = Self;
 
             fn bitor(self, rhs: Self) -> Self {
-                self.union(rhs)
+                Self(self.0 | rhs.0)
             }
         }
 
         impl BitOrAssign for $name {
             fn bitor_assign(&mut self, rhs: Self) {
-                self.insert(rhs);
+                self.0 |= rhs.0;
             }
         }
     };
@@ -401,7 +387,6 @@ mod tests {
             ItemFlags::CLI_DTO,
         ];
         let mut combined = ItemFlags::EMPTY;
-        assert!(combined.is_empty());
         for flag in all {
             assert!(!combined.contains(flag));
             combined |= flag;
@@ -429,7 +414,7 @@ mod tests {
         ];
         let mut combined = RefFlags::EMPTY;
         for flag in all {
-            combined.insert(flag);
+            combined |= flag;
             assert_eq!(RefFlags::from_bits(flag.bits()), Some(flag));
         }
         assert_eq!(RefFlags::from_bits(combined.bits()), Some(combined));

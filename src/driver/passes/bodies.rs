@@ -24,6 +24,7 @@ use rustc_span::Span;
 
 use korsai::wire::{RawBodyHash, StableHash};
 
+use crate::hir_util;
 use crate::keys::{KeyBuilder, def_token, feed};
 use crate::paths;
 
@@ -269,10 +270,7 @@ impl<'tcx> Visitor<'tcx> for Fingerprint<'_, 'tcx> {
 
     /// Constants in types and `const` blocks have type-check results of their own.
     fn visit_nested_body(&mut self, id: BodyId) {
-        let outer = self.typeck;
-        self.typeck = self.tcx.typeck_body(id);
-        self.visit_body(self.tcx.hir_body(id));
-        self.typeck = outer;
+        hir_util::visit_nested_body(self, self.tcx, id, |v| &mut v.typeck);
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {

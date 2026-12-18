@@ -11,7 +11,6 @@ use rustc_hir::{
     self as hir, ClosureKind, CoroutineDesugaring, CoroutineKind, CoroutineSource, Expr, ExprKind,
     LocalSource, PatKind, QPath, StmtKind,
 };
-use rustc_lexer::{FrontmatterAllowed, TokenKind};
 use rustc_middle::ty::{self, TyCtxt, TypeckResults};
 use rustc_span::{Span, sym};
 
@@ -550,38 +549,13 @@ fn comments_around(tcx: TyCtxt<'_>, span: Span) -> Vec<String> {
             chunk.push('\n');
         }
     }
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    for token in rustc_lexer::tokenize(&chunk, FrontmatterAllowed::No) {
-        let len = usize::try_from(token.len).unwrap_or(0);
-        let end = offset + len;
-        let slice = chunk.get(offset..end).unwrap_or("");
-        offset = end;
-        match token.kind {
-            TokenKind::LineComment { .. } => {
-                let text = slice.trim_start_matches(['/', '!']).trim();
-                if !text.is_empty() {
-                    out.push(text.to_owned());
-                }
-            }
-            TokenKind::BlockComment { terminated, .. } => {
-                let inner = slice.strip_prefix("/*").unwrap_or(slice);
-                let inner = if terminated {
-                    inner.strip_suffix("*/").unwrap_or(inner)
-                } else {
-                    inner
-                };
-                for line in inner.lines() {
-                    let text = line.trim().trim_start_matches(['*', '!', '/']).trim();
-                    if !text.is_empty() {
-                        out.push(text.to_owned());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+    crate::files::split_comments(&chunk)
+        .comments
+        .lines()
+        .map(|line| line.trim().trim_start_matches(['*', '!', '/']).trim())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn collapse(text: &str) -> String {

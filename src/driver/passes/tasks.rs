@@ -214,15 +214,7 @@ impl<'tcx> Visitor<'tcx> for OptionTry<'tcx> {
     }
 
     fn visit_nested_body(&mut self, id: BodyId) {
-        let owner = self.tcx.hir_body_owner_def_id(id);
-        let root = self.tcx.typeck_root_def_id_local(owner);
-        if !self.tcx.has_typeck_results(root) {
-            return;
-        }
-        let outer = self.typeck;
-        self.typeck = self.tcx.typeck_body(id);
-        self.visit_body(self.tcx.hir_body(id));
-        self.typeck = outer;
+        hir_util::visit_nested_body(self, self.tcx, id, |v| &mut v.typeck);
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {

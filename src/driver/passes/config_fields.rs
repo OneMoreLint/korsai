@@ -479,7 +479,7 @@ impl<'tcx> BodyWalker<'_, '_, 'tcx> {
         for arg in self.typeck.pat_ty(param.pat).walk() {
             if let ty::GenericArgKind::Type(inner) = arg.kind()
                 && let ty::Adt(adt, args) = inner.kind()
-                && (paths::lookup(tcx, adt.did(), &DEFAULT_EXTRACTORS, |path| path).is_some()
+                && (paths::matches(tcx, adt.did(), &DEFAULT_EXTRACTORS)
                     || paths::lookup_set(tcx, adt.did(), &self.state.models.config.extractors)
                         .is_some())
             {

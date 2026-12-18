@@ -387,7 +387,7 @@ fn locate(text: &str, edit: &Edit) -> Option<Span> {
         Change::Rename { from: was, to: now } => {
             let line = text.get(from..)?;
             let line = line.get(..line.find('\n').unwrap_or(line.len()))?;
-            let at = from + whole_word(line, was)?;
+            let at = from + hidden::whole_word(line, was)?;
             Some(Span {
                 file: edit.file.clone(),
                 from: at,
@@ -458,18 +458,6 @@ fn delete_use_at(
         (',', '}') => Some((before.len() - 1, to)),
         _ => None,
     }
-}
-
-/// The byte offset of the first whole identifier `name` in `line`.
-fn whole_word(line: &str, name: &str) -> Option<usize> {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    line.match_indices(name)
-        .find(|&(at, _)| {
-            let before = line.get(..at).and_then(|b| b.chars().next_back());
-            let after = line.get(at + name.len()..).and_then(|a| a.chars().next());
-            !before.is_some_and(word) && !after.is_some_and(word)
-        })
-        .map(|(at, _)| at)
 }
 
 /// The byte offset of a 1-based line and character column.

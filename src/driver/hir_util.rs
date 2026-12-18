@@ -4,7 +4,9 @@ use rustc_attr_ir::LangItem;
 use rustc_hir::def::{CtorOf, DefKind, Res};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{self as hir, Expr, ExprKind, HirId, MatchSource, Pat, PatKind, QPath, Stmt};
+use rustc_hir::{
+    self as hir, BodyId, Expr, ExprKind, HirId, MatchSource, Pat, PatKind, QPath, Stmt,
+};
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{
     self, GenericArgKind, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypeckResults,
@@ -13,6 +15,25 @@ use rustc_span::{ExpnData, ExpnKind, MacroKind, Span};
 
 use crate::keys::KeyBuilder;
 use crate::paths;
+
+/// Visits a nested HIR body (e.g. an inline `const { ... }` block or closure) while temporarily
+/// swapping the visitor's `typeck` results to the nested body's own `TypeckResults`.
+pub fn visit_nested_body<'tcx, V: Visitor<'tcx>>(
+    visitor: &mut V,
+    tcx: TyCtxt<'tcx>,
+    id: BodyId,
+    typeck_mut: impl Fn(&mut V) -> &mut &'tcx TypeckResults<'tcx>,
+) {
+    let owner = tcx.hir_body_owner_def_id(id);
+    let root = tcx.typeck_root_def_id_local(owner);
+    if !tcx.has_typeck_results(root) {
+        return;
+    }
+    let outer = *typeck_mut(visitor);
+    *typeck_mut(visitor) = tcx.typeck_body(id);
+    visitor.visit_body(tcx.hir_body(id));
+    *typeck_mut(visitor) = outer;
+}
 
 /// Resolves the called `DefId` of either a function call (`ExprKind::Call`) or a method call
 /// (`ExprKind::MethodCall`).

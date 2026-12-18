@@ -287,9 +287,7 @@ impl<'a, 'tcx> GuardFinder<'a, 'tcx> {
                     )))
                 } else if adt.is_phantom_data() {
                     None
-                } else if adt.is_box()
-                    || paths::lookup(self.tcx, did, &OWNING_COLLECTIONS, |&p| p).is_some()
-                {
+                } else if adt.is_box() || paths::matches(self.tcx, did, &OWNING_COLLECTIONS) {
                     args.types().find_map(|inner| {
                         self.find_inner(inner, depth + 1, visited, &mut sub_limit)
                     })

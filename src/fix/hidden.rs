@@ -16,14 +16,10 @@ use crate::scan::{Piece, Scanner, code_chars, string_literal_len};
 #[derive(Deserialize, Default)]
 struct CargoManifest {
     package: Option<ManifestPackage>,
+    #[serde(flatten)]
+    deps: DepTables,
     #[serde(default)]
-    dependencies: BTreeMap<String, toml::Value>,
-    #[serde(default, rename = "dev-dependencies")]
-    dev_dependencies: BTreeMap<String, toml::Value>,
-    #[serde(default, rename = "build-dependencies")]
-    build_dependencies: BTreeMap<String, toml::Value>,
-    #[serde(default)]
-    target: BTreeMap<String, TargetDeps>,
+    target: BTreeMap<String, DepTables>,
 }
 
 #[derive(Deserialize)]
@@ -32,13 +28,30 @@ struct ManifestPackage {
 }
 
 #[derive(Deserialize, Default)]
-struct TargetDeps {
+struct DepTables {
     #[serde(default)]
     dependencies: BTreeMap<String, toml::Value>,
     #[serde(default, rename = "dev-dependencies")]
     dev_dependencies: BTreeMap<String, toml::Value>,
     #[serde(default, rename = "build-dependencies")]
     build_dependencies: BTreeMap<String, toml::Value>,
+}
+
+impl DepTables {
+    fn collect(&self, out: &mut BTreeSet<String>) {
+        for table in [
+            &self.dependencies,
+            &self.dev_dependencies,
+            &self.build_dependencies,
+        ] {
+            for (key, value) in table {
+                out.insert(key.clone());
+                if let Some(pkg) = value.get("package").and_then(toml::Value::as_str) {
+                    out.insert(pkg.to_owned());
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -53,21 +66,9 @@ impl PackageManifest {
             return Self::default();
         };
         let mut deps = BTreeSet::new();
-        let collect = |table: &BTreeMap<String, toml::Value>, out: &mut BTreeSet<String>| {
-            for (key, value) in table {
-                out.insert(key.clone());
-                if let Some(pkg) = value.get("package").and_then(toml::Value::as_str) {
-                    out.insert(pkg.to_owned());
-                }
-            }
-        };
-        collect(&manifest.dependencies, &mut deps);
-        collect(&manifest.dev_dependencies, &mut deps);
-        collect(&manifest.build_dependencies, &mut deps);
+        manifest.deps.collect(&mut deps);
         for target in manifest.target.values() {
-            collect(&target.dependencies, &mut deps);
-            collect(&target.dev_dependencies, &mut deps);
-            collect(&target.build_dependencies, &mut deps);
+            target.collect(&mut deps);
         }
         Self {
             name: manifest.package.and_then(|pkg| pkg.name),
@@ -442,14 +443,21 @@ fn module_files(file: &Path, name: &str) -> Vec<PathBuf> {
     files
 }
 
+/// The byte offset of the first whole identifier `name` in `text`.
+pub fn whole_word(text: &str, name: &str) -> Option<usize> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name)
+        .find(|&(at, _)| {
+            let before = text.get(..at).and_then(|b| b.chars().next_back());
+            let after = text.get(at + name.len()..).and_then(|a| a.chars().next());
+            !before.is_some_and(word) && !after.is_some_and(word)
+        })
+        .map(|(at, _)| at)
+}
+
 /// Whether `text` holds `name` as a whole identifier.
 pub fn mentions(text: &str, name: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    text.match_indices(name).any(|(at, _)| {
-        let before = text.get(..at).and_then(|b| b.chars().next_back());
-        let after = text.get(at + name.len()..).and_then(|a| a.chars().next());
-        !before.is_some_and(word) && !after.is_some_and(word)
-    })
+    whole_word(text, name).is_some()
 }
 
 /// `text` without string and character literals and comments, each replaced by a space.

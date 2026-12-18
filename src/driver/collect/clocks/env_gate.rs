@@ -159,8 +159,7 @@ pub fn env_gate_helper<'tcx>(
 
 fn is_env_var(tcx: TyCtxt<'_>, did: DefId) -> bool {
     const ENV_VARS: &[&str] = &["std::env::var", "std::env::var_os"];
-    tcx.crate_name(did.krate) == sym::std
-        && paths::lookup(tcx, did, ENV_VARS, |path| *path).is_some()
+    tcx.crate_name(did.krate) == sym::std && paths::matches(tcx, did, ENV_VARS)
 }
 
 fn test_blocks<'tcx>(tcx: TyCtxt<'tcx>, body: &'tcx Body<'tcx>) -> Vec<&'tcx Block<'tcx>> {

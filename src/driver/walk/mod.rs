@@ -34,25 +34,25 @@ use crate::panics;
 
 /// Compact bitflags for boolean properties of a [`Scope`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct ScopeFlags(u8);
+struct ScopeFlags(u8);
 
 impl ScopeFlags {
-    pub const EMPTY: Self = Self(0);
+    const EMPTY: Self = Self(0);
     /// Test code: a test target, a `#[test]` function, or code inside one.
-    pub const TEST: Self = Self(1 << 0);
+    const TEST: Self = Self(1 << 0);
     /// The body of an `async fn`, block or closure.
-    pub const IN_ASYNC: Self = Self(1 << 1);
+    const IN_ASYNC: Self = Self(1 << 1);
     /// Inside an `impl Drop`.
-    pub const IN_DROP: Self = Self(1 << 2);
+    const IN_DROP: Self = Self(1 << 2);
     /// An argument of a call that moves work off the async executor (`spawn_blocking(..)`).
-    pub const IN_OFFLOAD: Self = Self(1 << 3);
+    const IN_OFFLOAD: Self = Self(1 << 3);
     /// Inside a task spawned on a pool made for blocking I/O; an `async` block there stays off
     /// the executor.
-    pub const IN_IO_POOL: Self = Self(1 << 4);
+    const IN_IO_POOL: Self = Self(1 << 4);
     /// A `saturating_*` function, which clamps on purpose.
-    pub const IN_SATURATING: Self = Self(1 << 5);
+    const IN_SATURATING: Self = Self(1 << 5);
     /// Runs only with debug assertions on or never (`if false`).
-    pub const DEBUG_ONLY: Self = Self(1 << 6);
+    const DEBUG_ONLY: Self = Self(1 << 6);
 
     const BODY_MASK: u8 = Self::IN_ASYNC.0
         | Self::IN_DROP.0
@@ -60,19 +60,19 @@ impl ScopeFlags {
         | Self::IN_IO_POOL.0
         | Self::IN_SATURATING.0;
 
-    pub const fn contains(self, flag: Self) -> bool {
+    const fn contains(self, flag: Self) -> bool {
         (self.0 & flag.0) == flag.0
     }
 
-    pub fn insert(&mut self, flag: Self) {
+    fn insert(&mut self, flag: Self) {
         self.0 |= flag.0;
     }
 
-    pub fn remove(&mut self, flag: Self) {
+    fn remove(&mut self, flag: Self) {
         self.0 &= !flag.0;
     }
 
-    pub fn set(&mut self, flag: Self, value: bool) {
+    fn set(&mut self, flag: Self, value: bool) {
         if value {
             self.insert(flag);
         } else {
@@ -80,7 +80,7 @@ impl ScopeFlags {
         }
     }
 
-    pub const fn without_body(self) -> Self {
+    const fn without_body(self) -> Self {
         Self(self.0 & !Self::BODY_MASK)
     }
 }
@@ -95,11 +95,11 @@ pub struct Scope<'tcx> {
     holder: Option<Rc<CanonicalKey>>,
     /// The `LocalDefId` corresponding to `holder`, for cheap deduplication keys.
     holder_def: Option<LocalDefId>,
-    pub flags: ScopeFlags,
+    flags: ScopeFlags,
     /// Features required by enclosing statement/expression `#[cfg(...)]` attributes.
-    pub cfg_features: Rc<[String]>,
+    cfg_features: Rc<[String]>,
     /// Type information of the body being walked, if any.
-    pub typeck: Option<&'tcx TypeckResults<'tcx>>,
+    typeck: Option<&'tcx TypeckResults<'tcx>>,
 }
 
 impl<'tcx> Scope<'tcx> {
@@ -133,10 +133,6 @@ impl<'tcx> Scope<'tcx> {
 
     pub const fn in_offload(&self) -> bool {
         self.flags.contains(ScopeFlags::IN_OFFLOAD)
-    }
-
-    pub const fn in_io_pool(&self) -> bool {
-        self.flags.contains(ScopeFlags::IN_IO_POOL)
     }
 
     pub const fn in_saturating(&self) -> bool {
@@ -1046,7 +1042,7 @@ impl<'tcx> Walker<'_, 'tcx> {
                 }
             }
             ExprKind::Closure(closure) if hir_util::is_async_closure(closure.kind) => {
-                let in_io_pool = self.scope().in_io_pool();
+                let in_io_pool = self.scope().flags.contains(ScopeFlags::IN_IO_POOL);
                 let mut scope = self.scope().clone();
                 scope.flags.set(ScopeFlags::IN_ASYNC, !in_io_pool);
                 scope.flags.set(ScopeFlags::IN_OFFLOAD, in_io_pool);

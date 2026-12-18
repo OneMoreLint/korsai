@@ -140,8 +140,7 @@ fn is_file<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> bool {
 }
 
 pub fn is_blocking_offload(tcx: TyCtxt<'_>, def_id: DefId, models: &ActiveModels) -> bool {
-    (tcx.crate_name(def_id.krate) == sym::std
-        && paths::lookup(tcx, def_id, STD_OFFLOAD_TABLE, |path| path).is_some())
+    (tcx.crate_name(def_id.krate) == sym::std && paths::matches(tcx, def_id, STD_OFFLOAD_TABLE))
         || paths::lookup_set(tcx, def_id, &models.blocking.offload).is_some()
 }
 
@@ -153,5 +152,5 @@ pub fn is_io_pool_spawn<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, receiver: Ty<'tc
         receiver.peel_refs().kind(),
         ty::Adt(adt, _) if tcx.crate_name(adt.did().krate).as_str() == "bevy_tasks"
             && tcx.item_name(adt.did()).as_str() == "IoTaskPool"
-    ) && paths::lookup(tcx, def_id, IO_POOL_SPAWN_TABLE, |path| path).is_some()
+    ) && paths::matches(tcx, def_id, IO_POOL_SPAWN_TABLE)
 }

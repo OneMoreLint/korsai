@@ -476,17 +476,17 @@ fn driver_stamp(driver_bin: &Path) -> String {
     format!("{}-{len}-{mtime}", env!("CARGO_PKG_VERSION"))
 }
 
-fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Metadata, Error> {
+fn run_cargo_metadata<T: serde::de::DeserializeOwned>(
+    cargo_bin: &Path,
+    rustc_bin: &Path,
+    configure: impl FnOnce(&mut Command),
+) -> Result<T, Error> {
     let mut cmd = Command::new(cargo_bin);
-    cmd.args(["metadata", "--format-version=1", "--no-deps"])
+    cmd.args(["metadata", "--format-version=1"])
         .env("RUSTC", rustc_bin)
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "");
-    if root.is_file() {
-        cmd.arg("--manifest-path").arg(root);
-    } else {
-        cmd.current_dir(root);
-    }
+    configure(&mut cmd);
     let output = cmd
         .output()
         .map_err(|e| Error::io("failed to execute cargo metadata", e))?;
@@ -499,6 +499,17 @@ fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Met
     }
     serde_json::from_slice(&output.stdout)
         .map_err(|e| Error::json("failed to parse cargo metadata", e))
+}
+
+fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Metadata, Error> {
+    run_cargo_metadata(cargo_bin, rustc_bin, |cmd| {
+        cmd.arg("--no-deps");
+        if root.is_file() {
+            cmd.arg("--manifest-path").arg(root);
+        } else {
+            cmd.current_dir(root);
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -531,47 +542,30 @@ fn query_resolved_crates(
     configuration: &Configuration,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
     const HOST: &str = env!("KORSAI_HOST");
-    let mut cmd = Command::new(cargo_bin);
-    cmd.current_dir(workspace_root)
-        .args(["metadata", "--format-version=1"])
-        .arg("--config")
-        .arg(format!(
+    let resolved: ResolvedMetadata = run_cargo_metadata(cargo_bin, rustc_bin, |cmd| {
+        cmd.current_dir(workspace_root).arg("--config").arg(format!(
             "resolver.lockfile-path={}",
             toml_string(&lockfile.to_string_lossy())
-        ))
-        .env("RUSTC", rustc_bin)
-        .env("RUSTC_WRAPPER", "")
-        .env("RUSTC_WORKSPACE_WRAPPER", "");
-    let platform = configuration
-        .target
-        .as_deref()
-        .filter(|target| !target.is_empty())
-        .or_else(|| (!HOST.is_empty()).then_some(HOST));
-    if let Some(platform) = platform {
-        cmd.arg("--filter-platform").arg(platform);
-    }
-    if configuration.all_features {
-        cmd.arg("--all-features");
-    } else {
-        if configuration.no_default_features {
-            cmd.arg("--no-default-features");
+        ));
+        let platform = configuration
+            .target
+            .as_deref()
+            .filter(|target| !target.is_empty())
+            .or_else(|| (!HOST.is_empty()).then_some(HOST));
+        if let Some(platform) = platform {
+            cmd.arg("--filter-platform").arg(platform);
         }
-        if !configuration.features.is_empty() {
-            cmd.arg("--features").arg(configuration.features.join(","));
+        if configuration.all_features {
+            cmd.arg("--all-features");
+        } else {
+            if configuration.no_default_features {
+                cmd.arg("--no-default-features");
+            }
+            if !configuration.features.is_empty() {
+                cmd.arg("--features").arg(configuration.features.join(","));
+            }
         }
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| Error::io("failed to execute cargo metadata", e))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::cargo(format!(
-            "cargo metadata failed:\n{}",
-            stderr.trim()
-        )));
-    }
-    let resolved: ResolvedMetadata = serde_json::from_slice(&output.stdout)
-        .map_err(|e| Error::json("failed to parse cargo metadata", e))?;
+    })?;
     let mut crates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for pkg in resolved.packages {
         let pkg_key = crate::models::normalize_crate_name(&pkg.name);
