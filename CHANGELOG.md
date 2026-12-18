@@ -23,6 +23,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Fixed
 
+- `unwired-code`: a `const` used only as the end of a range pattern (`1..=MAX_SIZE`) and a type named only in the signature of a foreign function or static (`type Callback = extern "C" fn(..)` passed to an `extern` block) are no longer reported as never referenced, and `korsai fix` no longer deletes them. A type in a foreign signature is part of the FFI boundary, like an `extern "C" fn`.
 - `blocking-in-async`: a future handed to a call that a crate model lists under `offload` (`executor.spawn(async move { std::fs::read(..) })`) runs where that call runs its work, off the executor, and is no longer reported, as a closure handed to `spawn_blocking` already was not.
 - `panic-reachable-from-pub`: indexing that a proc macro writes with the span of a token of its input (`values[0]` placed at the attribute that asks for it) is treated as code of that macro, like such calls already are, instead of being reported in the user's code.
 - `synonym-function`: proc-macro entry points (`#[proc_macro_attribute]` functions that call one helper), exported symbols, and functions whose body only panics (`unimplemented!()`, `todo!()`) are no longer reported as synonyms: an entry point goes by its name, and a stub is not a second name for the panic.

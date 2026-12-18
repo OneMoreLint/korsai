@@ -498,6 +498,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 self.visit_ty_unambig(ty);
                 self.body(def_id, *body);
             }
+            // The signatures of foreign functions and statics name types (a callback alias).
+            ItemKind::ForeignMod { items, .. } => {
+                for &id in *items {
+                    intravisit::walk_foreign_item(self, self.tcx.hir_foreign_item(id));
+                }
+            }
             _ => {}
         }
     }
@@ -890,14 +896,6 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
     fn visit_pat(&mut self, pat: &'tcx Pat<'tcx>) {
         self.each(|collector, cx| collector.pat(cx, pat));
         match &pat.kind {
-            PatKind::Expr(pat_expr) => {
-                if let PatExprKind::Path(qpath) = &pat_expr.kind {
-                    let res = self.resolve_qpath(qpath, pat_expr.hir_id);
-                    self.reference(pat_expr.span, res, WireAccess::CopyOrRead, None);
-                    self.walk_qpath_args(qpath);
-                    return;
-                }
-            }
             PatKind::TupleStruct(qpath, subpats, _) => {
                 let res = self.resolve_qpath(qpath, pat.hir_id);
                 self.reference(pat.span, res, WireAccess::CopyOrRead, None);
@@ -923,6 +921,18 @@ impl<'tcx> Visitor<'tcx> for Walker<'_, 'tcx> {
             _ => {}
         }
         intravisit::walk_pat(self, pat);
+    }
+
+    /// A path in a pattern: a `const` or a unit variant, alone or as the end of a range
+    /// (`1..=LIMIT`).
+    fn visit_pat_expr(&mut self, pat_expr: &'tcx hir::PatExpr<'tcx>) {
+        if let PatExprKind::Path(qpath) = &pat_expr.kind {
+            let res = self.resolve_qpath(qpath, pat_expr.hir_id);
+            self.reference(pat_expr.span, res, WireAccess::CopyOrRead, None);
+            self.walk_qpath_args(qpath);
+        } else {
+            intravisit::walk_pat_expr(self, pat_expr);
+        }
     }
 
     fn visit_stmt(&mut self, stmt: &'tcx hir::Stmt<'tcx>) {

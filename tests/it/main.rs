@@ -1344,6 +1344,15 @@ fn unwired_code_follows_reachability_and_reports_dead_groups() {
 }
 
 #[test]
+fn unwired_code_counts_range_patterns_and_foreign_signatures() {
+    check(&[case(
+        "unwired_patterns_ffi",
+        None,
+        &["unwired-code unwired_patterns_ffi::UNUSED_LIMIT"],
+    )]);
+}
+
+#[test]
 fn blocking_in_async_tables_offloads_and_future_returning_roots() {
     let found = reports(workspace("prec_async", None), "blocking-in-async");
     let keys: BTreeSet<&str> = found

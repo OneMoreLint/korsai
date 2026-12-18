@@ -40,6 +40,9 @@ pub struct Definitions<'a> {
     trait_impls: Vec<RawTraitImpl>,
     reexports: Vec<RawReexport>,
     import_paths: Vec<RawImportPath>,
+    /// Workspace types named in the signature of a foreign function or static: part of an FFI
+    /// boundary, which the other side of it uses.
+    ffi_types: BTreeSet<CanonicalKey>,
     cfg_tokens: HashMap<BytePos, Vec<CodeToken>>,
     cfg_features_cache: HashMap<LocalDefId, Rc<[String]>>,
 }
@@ -55,6 +58,7 @@ impl<'a> Definitions<'a> {
             trait_impls: Vec::new(),
             reexports: Vec::new(),
             import_paths: Vec::new(),
+            ffi_types: BTreeSet::new(),
             cfg_tokens: HashMap::new(),
             cfg_features_cache: HashMap::new(),
         }
@@ -109,7 +113,12 @@ impl<'tcx> Collector<'tcx> for Definitions<'_> {
         }
     }
 
-    fn finish(self: Box<Self>, facts: &mut CrateFacts) {
+    fn finish(mut self: Box<Self>, facts: &mut CrateFacts) {
+        for item in &mut self.items {
+            if self.ffi_types.contains(&item.key) {
+                item.flags.set(ItemFlags::ENTRY_OR_FFI, true);
+            }
+        }
         facts.items = self.items;
         facts.traits = self.traits;
         facts.trait_impls = self.trait_impls;
@@ -324,6 +333,22 @@ impl<'tcx> ItemCx<'_, '_, 'tcx> {
         };
         if let ItemKind::Impl(imp) = &item.kind {
             self.impl_items(local_did, imp, &written.owner);
+            return;
+        }
+        if let ItemKind::ForeignMod { items, .. } = &item.kind {
+            for &id in *items {
+                let foreign = self.tcx.hir_foreign_item(id);
+                let owner = foreign.owner_id.def_id;
+                let named = match foreign.kind {
+                    hir::ForeignItemKind::Fn(..) => self.keys.fn_sig_types(owner),
+                    hir::ForeignItemKind::Static(ty, ..) => self.keys.ty_item_sig_types(
+                        self.tcx.type_of(owner).instantiate_identity().skip_normalization(),
+                        ty,
+                    ),
+                    hir::ForeignItemKind::Type => Vec::new(),
+                };
+                self.out.ffi_types.extend(named);
+            }
             return;
         }
         let Some(key) = self.keys.key_for_def(def_id) else {
