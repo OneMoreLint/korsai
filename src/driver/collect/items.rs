@@ -1005,7 +1005,13 @@ fn has_cfg_sibling_in_tokens(
         i += 1;
     }
 
-    let Some(target_scope) = active_scope else {
+    // The declaration itself, when recognized, gives its scope even if no token follows it.
+    let Some(target_scope) = candidates
+        .iter()
+        .find(|&&(_, line)| line == active_line)
+        .map(|&(scope, _)| scope)
+        .or(active_scope)
+    else {
         return false;
     };
     candidates
@@ -1060,6 +1066,26 @@ mod b {
             src,
             &tokens,
             3,
+            ReexportKind::Use,
+            "Bar"
+        ));
+    }
+
+    #[test]
+    fn cfg_sibling_matches_grouped_use_at_end_of_file() {
+        let src = "\
+#[cfg(not(feature = \"x\"))]
+pub use baz::Bar;
+#[cfg(feature = \"x\")]
+pub use foo::{
+    Bar,
+};
+";
+        let tokens = lex_code_tokens(src);
+        assert!(has_cfg_sibling_in_tokens(
+            src,
+            &tokens,
+            5,
             ReexportKind::Use,
             "Bar"
         ));
