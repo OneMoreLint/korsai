@@ -112,7 +112,7 @@ Without the plugin, add one line to your `AGENTS.md` or `CLAUDE.md`:
 
 - **Published libraries stay safe.** Reachable public APIs in publishable crates keep their exports, while binaries and `publish = false` workspace crates get full closed-world checks.
 - **Macros, frameworks, and Crate Models.** Tracks `#[derive(Parser/Deserialize)]`, `#[async_trait]`, `#[tokio::main]`, `#[wasm_bindgen]`, `#[uniffi::export]`, skips `@generated` / `OUT_DIR` code, and ships versioned [Crate Models](models/) (`tokio`, `sqlx`, `axum`, `serde`, `alloy`, `rusqlite`, ...).
-- **No partial results.** If the workspace does not compile, `korsai` prints `rustc`'s errors and aborts with exit code `2`.
+- **Honest partial results.** If some packages do not compile (a build script that needs a missing `protoc`, say), `korsai` prints `rustc`'s and Cargo's errors, reports only the rules that judge code where it is written for the packages that did compile, skips the rules that need the whole workspace, and exits with code `2`. `korsai fix` and `--write-baseline` need a workspace that compiles. If nothing compiles, it aborts with exit code `2`.
 
 ## What it checks
 

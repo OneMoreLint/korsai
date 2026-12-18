@@ -38,6 +38,45 @@ pub struct Report {
     pub notes: Vec<Note>,
     /// The workspace root that locations are relative to.
     pub root: PathBuf,
+    /// Set when some packages did not compile: the findings are of the others.
+    pub partial: Option<Partial>,
+}
+
+/// What a run in which some packages did not compile left out.
+#[derive(Debug)]
+pub struct Partial {
+    /// The packages Cargo could not compile or whose build script failed. The packages that
+    /// depend on them were not compiled either.
+    pub failed: Vec<String>,
+    /// The selected rules that did not run: their findings rest on what the whole workspace
+    /// does, which the missing packages could change.
+    pub skipped: Vec<Lint>,
+    /// The rustc errors and what Cargo itself reported.
+    pub errors: String,
+}
+
+impl std::fmt::Display for Partial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let failed: Vec<String> = self.failed.iter().map(|name| format!("`{name}`")).collect();
+        write!(
+            f,
+            "cargo check failed for {}, so the results are partial: korsai analyzed only the packages that compiled",
+            if failed.is_empty() {
+                "some packages".to_owned()
+            } else {
+                failed.join(", ")
+            }
+        )?;
+        if !self.skipped.is_empty() {
+            let skipped: Vec<&str> = self.skipped.iter().map(|lint| lint.name()).collect();
+            write!(
+                f,
+                " and skipped the rules that need the whole workspace ({})",
+                skipped.join(", ")
+            )?;
+        }
+        write!(f, "\n\n{}", self.errors.trim_start())
+    }
 }
 
 /// Analyzes the workspace at `configuration.root` via `rustc_driver` and returns the
@@ -46,24 +85,37 @@ pub struct Report {
 /// # Errors
 ///
 /// Returns an error when the settings or the baseline are invalid, or Cargo or
-/// `korsai-driver` cannot analyze the workspace.
+/// `korsai-driver` cannot analyze the whole workspace.
 pub fn run(configuration: &Configuration) -> Result<Vec<Diagnostic>, Error> {
-    check(configuration).map(|report| report.diagnostics)
+    whole(check(configuration)?, "analyze").map(|report| report.diagnostics)
+}
+
+/// `report` if it covers the whole workspace, else the error that korsai cannot `act` on it.
+fn whole(report: Report, act: &str) -> Result<Report, Error> {
+    match report.partial {
+        Some(partial) => Err(Error::cargo(format!(
+            "cargo check failed, so korsai cannot {act} the workspace:\n{}",
+            partial.errors
+        ))),
+        None => Ok(report),
+    }
 }
 
 /// Like [`run`], and also counts what suppressions and the baseline hid.
 ///
 /// Rules come from `--only`, else `--profile`, else the settings, else every rule.
 /// Then findings under
-/// the settings' `exclude_paths` or the `xtask` package, in their `generated` files (and `impl`s
-/// on a type declared in one), findings suppressed with a reason and findings
-/// in the baseline are dropped. `--write-baseline` records the findings left
-/// before the baseline step and then hides them all.
+/// the settings' `exclude_paths` or the `xtask` package, in their `generated` files or build
+/// script output (and `impl`s on a type declared in one), findings suppressed with a reason and
+/// findings in the baseline are dropped. `--write-baseline` records the findings left
+/// before the baseline step and then hides them all. When some packages do not compile, only
+/// the rules that hold on the facts of the others run, and [`Report::partial`] says so.
 ///
 /// # Errors
 ///
 /// Returns an error when the settings or the baseline are invalid, the baseline
-/// cannot be written, or Cargo or `korsai-driver` cannot analyze the workspace.
+/// cannot be written, Cargo or `korsai-driver` cannot analyze the workspace, or
+/// `--write-baseline` is given and some packages do not compile.
 pub fn check(configuration: &Configuration) -> Result<Report, Error> {
     let located = facts::locate(configuration)?;
     let settings =
@@ -72,15 +124,38 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
     };
-    let mut program = facts::analyze(located, configuration, settings.models())?;
+    let (mut program, failure) = facts::analyze(located, configuration, settings.models())?;
     for file in &mut program.files {
         if settings.generated(&file.path) {
             file.generated = true;
         }
     }
-    let mut diagnostics = lints::check(&program, settings.selected(), settings.options());
+    // Without the facts of the packages that did not compile, only the rules that judge the
+    // code where it is written can tell; nothing may be recorded or fixed from a part.
+    let (selected, partial) = match failure {
+        None => (settings.selected().clone(), None),
+        Some(failure) if configuration.write_baseline.is_some() => {
+            return Err(Error::cargo(format!(
+                "cargo check failed, so korsai cannot record a baseline:\n{}",
+                failure.errors
+            )));
+        }
+        Some(failure) => {
+            let (kept, skipped): (BTreeSet<Lint>, BTreeSet<Lint>) = settings
+                .selected()
+                .iter()
+                .partition(|lint| lint.holds_on_partial_facts());
+            let partial = Partial {
+                failed: failure.packages,
+                skipped: skipped.into_iter().collect(),
+                errors: failure.errors,
+            };
+            (kept, Some(partial))
+        }
+    };
+    let mut diagnostics = lints::check(&program, &selected, settings.options());
     diagnostics.retain(|diagnostic| {
-        settings.selected().contains(&diagnostic.lint)
+        selected.contains(&diagnostic.lint)
             && !diagnostic
                 .location
                 .as_ref()
@@ -92,12 +167,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         .filter(|file| !settings.out_of_scope(&file.path))
         .map(|file| file.path.clone())
         .collect();
-    let outcome = suppress::apply(
-        &settings.workspace,
-        &files,
-        settings.selected(),
-        diagnostics,
-    );
+    let outcome = suppress::apply(&settings.workspace, &files, &selected, diagnostics);
     let mut diagnostics = outcome.kept;
     let baselined = if let Some(path) = &configuration.write_baseline {
         baseline::write(path, &diagnostics)?;
@@ -117,6 +187,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         suppressed: outcome.suppressed,
         notes: outcome.notes,
         root: settings.workspace,
+        partial,
     })
 }
 
