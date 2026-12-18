@@ -22,6 +22,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Fixed
 
+- `panic-reachable-from-pub`: indexing that a proc macro writes with the span of a token of its input (`values[0]` placed at the attribute that asks for it) is treated as code of that macro, like such calls already are, instead of being reported in the user's code.
 - `synonym-function`: proc-macro entry points (`#[proc_macro_attribute]` functions that call one helper), exported symbols, and functions whose body only panics (`unimplemented!()`, `todo!()`) are no longer reported as synonyms: an entry point goes by its name, and a stub is not a second name for the panic.
 - `single-impl-trait`: a trait that a macro writes (a versioned copy of the user's trait that a proc macro adds, a helper trait a `macro_rules!` defines) is no longer reported, as `unwired-code` and `pub-without-workspace-user` already leave macro-written items out.
 - `single-impl-trait`: implementations of two traits of one name (`alpha::Config` and `beta::Config`, `fmt::Write` and `io::Write`) for one type in one module are no longer merged into one, which reported the second trait as having no implementation or no test double. `impl-away-from-type` and `single-instantiation-generic` see both implementations too.

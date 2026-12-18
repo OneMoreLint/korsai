@@ -804,8 +804,33 @@ pub fn as_expanded(tcx: TyCtxt<'_>, call: &Expr<'_>, span: Span) -> Span {
         },
         _ => None,
     };
-    let expn = tcx.expn_that_defined(call.hir_id.owner.to_def_id());
-    if expn == ExpnId::root() || !name.is_some_and(|name| hir_util::respanned(tcx, name)) {
+    macro_span(
+        tcx,
+        call,
+        span,
+        name.is_some_and(|name| hir_util::respanned(tcx, name)),
+    )
+}
+
+/// The span of indexing that a proc macro wrote with the span of a token of its input: the
+/// source at its span does not end with the `]` of an index. See [`as_expanded`].
+pub fn index_as_expanded(tcx: TyCtxt<'_>, index: &Expr<'_>) -> Span {
+    let span = index.span;
+    let respanned = !span.from_expansion()
+        && !span.is_dummy()
+        && tcx
+            .sess
+            .source_map()
+            .span_to_snippet(span)
+            .is_ok_and(|text| !text.trim_end().ends_with(']'));
+    macro_span(tcx, index, span, respanned)
+}
+
+/// `span` in the expansion of the macro that defined the item around `written`, when that
+/// macro wrote it with the span of a token of its input (`respanned`).
+fn macro_span(tcx: TyCtxt<'_>, written: &Expr<'_>, span: Span, respanned: bool) -> Span {
+    let expn = tcx.expn_that_defined(written.hir_id.owner.to_def_id());
+    if expn == ExpnId::root() || !respanned {
         return span;
     }
     span.with_ctxt(SyntaxContext::root().apply_mark(expn, Transparency::Opaque))

@@ -121,7 +121,8 @@ impl<'tcx> Collector<'tcx> for Panics {
         let ExprKind::Index(base, index, _) = expr.kind else {
             return;
         };
-        if skipped(cx, expr.span) {
+        let span = panics::index_as_expanded(cx.tcx, expr);
+        if skipped(cx, span) {
             return;
         }
         let Some(typeck) = cx.scope.typeck_of(expr.hir_id) else {
@@ -161,7 +162,7 @@ impl<'tcx> Collector<'tcx> for Panics {
         self.site(
             cx,
             expr.hir_id,
-            expr.span,
+            span,
             panics::PanickingCall {
                 kind: WirePanicKind::Indexing,
                 call: "indexing".to_owned(),
