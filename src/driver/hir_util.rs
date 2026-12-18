@@ -11,7 +11,7 @@ use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{
     self, GenericArgKind, GenericArgs, Instance, Ty, TyCtxt, TypeVisitableExt, TypeckResults,
 };
-use rustc_span::{ExpnData, ExpnKind, MacroKind, Span};
+use rustc_span::{BytePos, ExpnData, ExpnKind, Ident, MacroKind, Span};
 
 use crate::keys::KeyBuilder;
 use crate::paths;
@@ -143,6 +143,45 @@ pub fn is_include_expansion(span: Span) -> bool {
             span.ctxt().outer_expn_data().kind,
             ExpnKind::Macro(MacroKind::Bang, name) if name.as_str() == "include"
         )
+}
+
+/// A name that a proc macro wrote with the span of another token of its input
+/// (`quote_spanned!`), so the code looks written by hand: the source at the span does not
+/// read as the name. Names written by a `macro_rules!` keep an expansion span and are not
+/// judged here.
+pub fn respanned(tcx: TyCtxt<'_>, ident: Ident) -> bool {
+    !ident.span.from_expansion()
+        && !ident.span.is_dummy()
+        && tcx
+            .sess
+            .source_map()
+            .span_to_snippet(ident.span)
+            .is_ok_and(|text| text.strip_prefix("r#").unwrap_or(&text) != ident.as_str())
+}
+
+/// An item that a proc macro wrote with spans of its input, so that it looks written by hand:
+/// its name is [`respanned`], or its `pub` is not written at its span (a wrapper function that
+/// gets the span of the user's function, or of its `fn`).
+pub fn respanned_item(tcx: TyCtxt<'_>, local_did: LocalDefId) -> bool {
+    let (vis, ident) = match tcx.hir_node_by_def_id(local_did) {
+        hir::Node::Item(item) => (Some(item.vis_span), item.kind.ident()),
+        hir::Node::ImplItem(item) => match item.impl_kind {
+            hir::ImplItemImplKind::Inherent { vis_span } => (Some(vis_span), Some(item.ident)),
+            hir::ImplItemImplKind::Trait { .. } => (None, Some(item.ident)),
+        },
+        hir::Node::TraitItem(item) => (None, Some(item.ident)),
+        _ => return false,
+    };
+    let pub_elsewhere = vis.is_some_and(|vis| {
+        !vis.is_empty()
+            && !vis.from_expansion()
+            && tcx
+                .sess
+                .source_map()
+                .span_to_snippet(vis.with_hi(vis.lo() + BytePos(3)))
+                .is_ok_and(|text| text != "pub")
+    });
+    pub_elsewhere || ident.is_some_and(|ident| respanned(tcx, ident))
 }
 
 /// `async` blocks and closures: `async {}`, `async move || {}`.

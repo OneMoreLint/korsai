@@ -51,6 +51,7 @@ warning[pub-without-workspace-user]: `core_lib::Engine::advance` is `pub`, but o
 - **Publishable packages:** Packages without `publish = false` are skipped because external consumers are invisible.
 - **Private modules:** Un-re-exported `pub` items inside private modules are skipped (`rustc`'s `dead_code` already covers them).
 - **Unused or test-only items:** Items used only by tests or not used at all are left to `unwired-code`.
+- **Macro-written items:** Items a macro writes are not reported, including those a proc macro gives the span of a token of its input (`quote_spanned!`), recognized by a name that is not written where its span points or by a `pub` that is not written where its span points; their uses of other items count.
 - **Unchecked items:** Trait members, trait impls, struct fields, and enum variants are not checked.
 - **Signature tracking:** Only functions and inherent methods with bodies count as signatures; a type named only by a trait method or a `pub const` of a used item is still reported.
 

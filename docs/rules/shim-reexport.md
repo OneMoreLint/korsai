@@ -51,6 +51,7 @@ facades = ["prelude"]
 ## Exemptions & limitations
 
 - **Intentional aliases & macro support:** Generic/const-applied `pub type` aliases (`pub type DimWorld = World<Dim>`), `#[cfg(...)]`-gated siblings of the same name in one module, and `#[doc(hidden)]` or `__`-prefixed items/modules are exempt.
+- **Macro-written re-exports:** A `pub use` or alias that a macro writes is not reported, including one a proc macro gives the span of a token of its input (`quote_spanned!`), recognized by a name that is not written where its span points.
 - **Unchecked re-exports & inline paths:** Glob re-exports (`pub use other::*`) and module/crate re-exports are not checked; only `use` paths starting at a workspace crate count (inline paths like `facade::Compression::new(1)` do not).
 - **Expanded type aliases:** A defining crate's type alias is expanded in signatures, so `pub use other::Result` counts as named only when a signature writes `Result` as a path.
 
