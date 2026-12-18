@@ -713,6 +713,17 @@ calls = ["custom::sync_io"]
     }
 
     #[test]
+    fn toml_errors_end_without_a_line_break() {
+        let file: File = toml::from_str("[rules.tangle]\nenable = false\n").unwrap();
+        let message = rule_tables(file.rules).unwrap_err().to_string();
+        assert!(
+            message.starts_with("[rules.tangle]: unknown field `enable`"),
+            "{message:?}"
+        );
+        assert!(!message.ends_with('\n'), "{message:?}");
+    }
+
+    #[test]
     fn panic_reachable_rule_options_parse_and_reject_unknown_values() {
         let file: File = toml::from_str(
             r#"
