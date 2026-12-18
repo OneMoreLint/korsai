@@ -455,19 +455,26 @@ pub fn is_production_site(program: &Program, file: FileId, holder: Option<ItemId
     })
 }
 
-/// Production call edges filtered by `skip_ref_flags` and `allow_callee`, sorted and without repeats.
-pub fn production_call_graph(
+/// `(holder, item)` of the references that carry none of `skip_ref_flags`.
+pub fn reference_edges(
     program: &Program,
     skip_ref_flags: RefFlags,
+) -> impl Iterator<Item = (ItemId, ItemId)> + '_ {
+    program
+        .references
+        .iter()
+        .filter(move |reference| !reference.flags.intersects(skip_ref_flags))
+        .filter_map(|reference| Some((reference.holder?, reference.item)))
+}
+
+/// The `edges` between production functions whose callee passes `allow_callee`, by caller,
+/// sorted and without repeats.
+pub fn production_call_graph(
+    program: &Program,
+    edges: impl Iterator<Item = (ItemId, ItemId)>,
     allow_callee: impl Fn(&Item) -> bool,
 ) -> HashMap<ItemId, Vec<ItemId>> {
     let mut callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
-    let edges = program
-        .references
-        .iter()
-        .filter(|reference| !reference.flags.intersects(skip_ref_flags))
-        .filter_map(|reference| Some((reference.holder?, reference.item)))
-        .chain(program.dispatches.iter().copied());
     for (caller, callee) in edges {
         if caller != callee
             && is_production_fn(program, caller)
@@ -486,7 +493,9 @@ pub fn production_call_graph(
 
 /// The production functions each production function calls, sorted and without repeats.
 pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
-    production_call_graph(program, RefFlags::TEST | RefFlags::DEBUG_ONLY, |_| true)
+    let edges = reference_edges(program, RefFlags::TEST | RefFlags::DEBUG_ONLY)
+        .chain(program.dispatches.iter().copied());
+    production_call_graph(program, edges, |_| true)
 }
 
 #[cfg(test)]

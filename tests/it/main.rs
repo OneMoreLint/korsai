@@ -6003,3 +6003,44 @@ fn untyped_json_catches_chains_and_multi_key_extraction() {
         "untyped-json must not run under --profile slop"
     );
 }
+
+#[test]
+fn blocking_in_async_ignores_trait_dispatch_inside_offload() {
+    let root = workspace("clean", None);
+    fs::write(
+        root.join("src").join("lib.rs"),
+        r#"pub trait Store {
+    fn load(&self) -> std::io::Result<Vec<u8>>;
+}
+
+pub struct Disk;
+
+impl Store for Disk {
+    fn load(&self) -> std::io::Result<Vec<u8>> {
+        std::fs::read("data.bin")
+    }
+}
+
+pub async fn offloaded(disk: Disk) {
+    let handle = std::thread::spawn(move || {
+        let _ = disk.load();
+    });
+    drop(handle);
+}
+
+pub async fn inline(disk: Disk) -> std::io::Result<Vec<u8>> {
+    disk.load()
+}
+"#,
+    )
+    .unwrap();
+    let found: BTreeSet<String> = keys(root)
+        .into_iter()
+        .filter(|k| k.starts_with("blocking-in-async "))
+        .collect();
+    // A trait dispatch carries no offload flag, so `inline` is not followed either.
+    assert!(
+        !found.contains("blocking-in-async clean::offloaded"),
+        "{found:?}"
+    );
+}
