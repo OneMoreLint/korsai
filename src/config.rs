@@ -1,5 +1,8 @@
+use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::PathBuf;
+
+use lexopt::prelude::*;
 
 use crate::diagnostic::{Error, Lint};
 use crate::rules::{Profile, parse_profile, parse_rule};
@@ -151,74 +154,65 @@ enum Command {
 /// Returns an error for an unknown flag, a flag without its value, a boolean flag
 /// given a value, a non-setup flag under `korsai setup`, an unknown rule, profile
 /// or format, a workspace path that does not exist, or a second workspace path.
-pub fn parse(
-    arguments: impl IntoIterator<Item = String>,
-) -> Result<(Request, Configuration), Error> {
+pub fn parse<I, S>(arguments: I) -> Result<(Request, Configuration), Error>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
     let mut configuration = Configuration {
         root: PathBuf::from("."),
         ..Configuration::default()
     };
-    let mut arguments = arguments.into_iter();
+    let mut parser = lexopt::Parser::from_args(arguments);
     let mut root = None;
     let mut command: Option<Command> = None;
     let mut non_setup_flag: Option<String> = None;
-    while let Some(argument) = arguments.next() {
-        let (flag, inline) = match argument.split_once('=') {
-            Some((flag, value)) if flag.starts_with('-') => (flag, Some(value)),
-            _ => (argument.as_str(), None),
-        };
-        match flag {
-            "-h" | "--help" => {
-                reject_value(flag, inline)?;
+    while let Some(arg) = parser.next().map_err(cli_error)? {
+        match arg {
+            Short('h') => return Ok((Request::Help, configuration)),
+            Long("help") => {
+                reject_inline_value("help", &mut parser)?;
                 return Ok((Request::Help, configuration));
             }
-            "-V" | "--version" => {
-                reject_value(flag, inline)?;
+            Short('V') => return Ok((Request::Version, configuration)),
+            Long("version") => {
+                reject_inline_value("version", &mut parser)?;
                 return Ok((Request::Version, configuration));
             }
-            "check" if root.is_none() && command.is_none() => command = Some(Command::Check),
-            "setup" if root.is_none() && command.is_none() => {
-                if let Some(bad) = &non_setup_flag {
-                    return Err(Error::cli(format!(
-                        "`{bad}` cannot be used with `korsai setup`"
-                    )));
-                }
-                command = Some(Command::Setup);
+            Long("target") => {
+                configuration.target = Some(take_string(&mut parser)?);
             }
-            "fix" if root.is_none() && command.is_none() => {
-                command = Some(Command::Fix(Fixing::default()));
-            }
-            "--target" => {
-                configuration.target = Some(take_value("--target", inline, &mut arguments)?);
-            }
-            _ if command == Some(Command::Setup) && flag.starts_with('-') => {
-                return Err(Error::cli(format!(
-                    "`{flag}` cannot be used with `korsai setup`"
-                )));
-            }
-            "--dry-run" if let Some(Command::Fix(fix)) = &mut command => {
-                reject_value(flag, inline)?;
+            Long("dry-run") if let Some(Command::Fix(fix)) = &mut command => {
+                reject_inline_value("dry-run", &mut parser)?;
                 fix.dry_run = true;
             }
-            "--allow-dirty" if let Some(Command::Fix(fix)) = &mut command => {
-                reject_value(flag, inline)?;
+            Long("allow-dirty") if let Some(Command::Fix(fix)) = &mut command => {
+                reject_inline_value("allow-dirty", &mut parser)?;
                 fix.allow_dirty = true;
             }
-            _ if flag.starts_with('-') => {
-                non_setup_flag.get_or_insert_with(|| flag.to_owned());
-                parse_option(flag, inline, &mut arguments, &mut configuration)?;
+            Long(flag) if command == Some(Command::Setup) => {
+                return Err(Error::cli(format!(
+                    "`--{flag}` cannot be used with `korsai setup`"
+                )));
             }
-            _ if command == Some(Command::Setup) => {
-                return Err(Error::cli(format!("unexpected argument `{argument}`")));
+            Short(flag) if command == Some(Command::Setup) => {
+                return Err(Error::cli(format!(
+                    "`-{flag}` cannot be used with `korsai setup`"
+                )));
             }
-            _ if root.is_none() => {
-                let path = PathBuf::from(&argument);
-                if !path.exists() {
-                    return Err(Error::cli(format!("unknown command or path `{argument}`")));
-                }
-                root = Some(path);
+            Long(flag) => {
+                let option = LongOption::parse(flag)?;
+                non_setup_flag.get_or_insert_with(|| format!("--{}", option.name()));
+                apply_long_option(option, &mut parser, &mut configuration)?;
             }
-            _ => return Err(Error::cli(format!("unexpected argument `{argument}`"))),
+            Short('F') => {
+                non_setup_flag.get_or_insert_with(|| "-F".to_owned());
+                push_features(&take_string(&mut parser)?, &mut configuration);
+            }
+            Short(flag) => return Err(Error::cli(format!("unknown option `-{flag}`"))),
+            Value(value) => {
+                parse_positional(value, &mut command, &mut root, non_setup_flag.as_deref())?;
+            }
         }
     }
     if command == Some(Command::Setup) {
@@ -238,91 +232,206 @@ pub fn parse(
     Ok((request, configuration))
 }
 
-fn reject_value(flag: &str, inline: Option<&str>) -> Result<(), Error> {
-    if inline.is_some() {
-        return Err(Error::cli(format!("`{flag}` does not take a value")));
+fn parse_positional(
+    value: OsString,
+    command: &mut Option<Command>,
+    root: &mut Option<PathBuf>,
+    non_setup_flag: Option<&str>,
+) -> Result<(), Error> {
+    if root.is_none()
+        && command.is_none()
+        && let Some(sub) = value.to_str()
+    {
+        match sub {
+            "check" => {
+                *command = Some(Command::Check);
+                return Ok(());
+            }
+            "setup" => {
+                if let Some(bad) = non_setup_flag {
+                    return Err(Error::cli(format!(
+                        "`{bad}` cannot be used with `korsai setup`"
+                    )));
+                }
+                *command = Some(Command::Setup);
+                return Ok(());
+            }
+            "fix" => {
+                *command = Some(Command::Fix(Fixing::default()));
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    if *command == Some(Command::Setup) {
+        return Err(Error::cli(format!(
+            "unexpected argument `{}`",
+            value.to_string_lossy()
+        )));
+    }
+    if root.is_none() {
+        let path = PathBuf::from(value);
+        if !path.exists() {
+            return Err(Error::cli(format!(
+                "unknown command or path `{}`",
+                path.display()
+            )));
+        }
+        *root = Some(path);
+        Ok(())
+    } else {
+        Err(Error::cli(format!(
+            "unexpected argument `{}`",
+            value.to_string_lossy()
+        )))
+    }
+}
+
+fn cli_error(error: lexopt::Error) -> Error {
+    match error {
+        lexopt::Error::MissingValue { option } => Error::cli(format!(
+            "{} needs a value",
+            option.unwrap_or_else(|| "option".to_owned())
+        )),
+        lexopt::Error::UnexpectedValue { option, .. } => {
+            Error::cli(format!("`--{option}` does not take a value"))
+        }
+        lexopt::Error::UnexpectedOption(option) => Error::cli(format!("unknown option `{option}`")),
+        other => Error::cli(other.to_string()),
+    }
+}
+
+fn reject_inline_value(flag: &str, parser: &mut lexopt::Parser) -> Result<(), Error> {
+    if parser.optional_value().is_some() {
+        return Err(Error::cli(format!("`--{flag}` does not take a value")));
     }
     Ok(())
 }
 
-fn take_value(
-    name: &str,
-    inline: Option<&str>,
-    arguments: &mut impl Iterator<Item = String>,
-) -> Result<String, Error> {
-    inline
-        .map(str::to_owned)
-        .or_else(|| arguments.next())
-        .ok_or_else(|| Error::cli(format!("{name} needs a value")))
+fn take_string(parser: &mut lexopt::Parser) -> Result<String, Error> {
+    parser.value().and_then(ValueExt::string).map_err(cli_error)
 }
 
-fn parse_option(
-    flag: &str,
-    inline: Option<&str>,
-    arguments: &mut impl Iterator<Item = String>,
+fn take_path(parser: &mut lexopt::Parser) -> Result<PathBuf, Error> {
+    parser.value().map(PathBuf::from).map_err(cli_error)
+}
+
+fn push_features(raw: &str, configuration: &mut Configuration) {
+    configuration.features.extend(
+        raw.split([',', ' '])
+            .filter(|feature| !feature.is_empty())
+            .map(str::to_owned),
+    );
+}
+
+#[derive(Clone, Copy)]
+enum LongOption {
+    Json,
+    Format,
+    Color,
+    Profile,
+    Only,
+    Baseline,
+    WriteBaseline,
+    AllFeatures,
+    NoDefaultFeatures,
+    Features,
+    Exclude,
+    Ignore,
+}
+
+impl LongOption {
+    fn parse(flag: &str) -> Result<Self, Error> {
+        match flag {
+            "json" => Ok(Self::Json),
+            "format" => Ok(Self::Format),
+            "color" => Ok(Self::Color),
+            "profile" => Ok(Self::Profile),
+            "only" => Ok(Self::Only),
+            "baseline" => Ok(Self::Baseline),
+            "write-baseline" => Ok(Self::WriteBaseline),
+            "all-features" => Ok(Self::AllFeatures),
+            "no-default-features" => Ok(Self::NoDefaultFeatures),
+            "features" => Ok(Self::Features),
+            "exclude" => Ok(Self::Exclude),
+            "ignore" => Ok(Self::Ignore),
+            _ => Err(Error::cli(format!("unknown option `--{flag}`"))),
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Format => "format",
+            Self::Color => "color",
+            Self::Profile => "profile",
+            Self::Only => "only",
+            Self::Baseline => "baseline",
+            Self::WriteBaseline => "write-baseline",
+            Self::AllFeatures => "all-features",
+            Self::NoDefaultFeatures => "no-default-features",
+            Self::Features => "features",
+            Self::Exclude => "exclude",
+            Self::Ignore => "ignore",
+        }
+    }
+}
+
+fn apply_long_option(
+    option: LongOption,
+    parser: &mut lexopt::Parser,
     configuration: &mut Configuration,
 ) -> Result<(), Error> {
-    match flag {
-        "--json" => {
-            reject_value(flag, inline)?;
+    match option {
+        LongOption::Json => {
+            reject_inline_value(option.name(), parser)?;
             configuration.format = Format::Json;
         }
-        "--format" => {
-            configuration.format = parse_format(&take_value("--format", inline, arguments)?)?;
+        LongOption::Format => {
+            configuration.format = parse_format(&take_string(parser)?)?;
         }
-        "--color" => {
-            configuration.color = parse_color(&take_value("--color", inline, arguments)?)?;
+        LongOption::Color => {
+            configuration.color = parse_color(&take_string(parser)?)?;
         }
-        "--profile" => {
-            for name in names(&take_value("--profile", inline, arguments)?) {
+        LongOption::Profile => {
+            for name in names(&take_string(parser)?) {
                 configuration
                     .profiles
                     .extend_from_slice(parse_profile(name)?);
             }
         }
-        "--only" => {
-            for name in names(&take_value("--only", inline, arguments)?) {
+        LongOption::Only => {
+            for name in names(&take_string(parser)?) {
                 configuration.only.push(parse_rule(name)?);
             }
         }
-        "--baseline" => {
-            configuration.baseline =
-                Some(PathBuf::from(take_value("--baseline", inline, arguments)?));
+        LongOption::Baseline => {
+            configuration.baseline = Some(take_path(parser)?);
         }
-        "--write-baseline" => {
-            configuration.write_baseline = Some(PathBuf::from(take_value(
-                "--write-baseline",
-                inline,
-                arguments,
-            )?));
+        LongOption::WriteBaseline => {
+            configuration.write_baseline = Some(take_path(parser)?);
         }
-        "--all-features" => {
-            reject_value(flag, inline)?;
+        LongOption::AllFeatures => {
+            reject_inline_value(option.name(), parser)?;
             configuration.all_features = true;
         }
-        "--no-default-features" => {
-            reject_value(flag, inline)?;
+        LongOption::NoDefaultFeatures => {
+            reject_inline_value(option.name(), parser)?;
             configuration.no_default_features = true;
         }
-        "-F" | "--features" => {
-            configuration.features.extend(
-                take_value("--features", inline, arguments)?
-                    .split([',', ' '])
-                    .filter(|feature| !feature.is_empty())
-                    .map(str::to_owned),
-            );
+        LongOption::Features => {
+            push_features(&take_string(parser)?, configuration);
         }
-        "--exclude" => {
+        LongOption::Exclude => {
             configuration
                 .exclude
-                .extend(names(&take_value("--exclude", inline, arguments)?).map(str::to_owned));
+                .extend(names(&take_string(parser)?).map(str::to_owned));
         }
-        "--ignore" => {
-            for name in names(&take_value("--ignore", inline, arguments)?) {
+        LongOption::Ignore => {
+            for name in names(&take_string(parser)?) {
                 configuration.ignored.push(parse_rule(name)?);
             }
         }
-        _ => return Err(Error::cli(format!("unknown option `{flag}`"))),
     }
     Ok(())
 }
@@ -415,5 +524,13 @@ mod tests {
             parse(args(&["setup", "--target", "wasm32-unknown-unknown"])).unwrap();
         assert_eq!(request, Request::Setup);
         assert_eq!(config.target.as_deref(), Some("wasm32-unknown-unknown"));
+    }
+
+    #[test]
+    fn supports_attached_short_features_and_double_dash() {
+        let (request, config) = parse(["-Fa,b", "--", "."]).unwrap();
+        assert_eq!(request, Request::Run);
+        assert_eq!(config.features, vec!["a", "b"]);
+        assert_eq!(config.root, PathBuf::from("."));
     }
 }
