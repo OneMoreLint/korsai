@@ -23,6 +23,7 @@ pub use program::{
     Reference, SourceErasure, StubFn, SwallowedError, TestInstance, TupleIndex, TyArg, Visibility,
     Wrapper,
 };
+pub(crate) use toolchain::rustc_path;
 pub use tree::{NodeId, NodeKind, Tree};
 
 /// Finds the workspace through `cargo metadata` without compiling anything.

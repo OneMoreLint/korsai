@@ -7,6 +7,7 @@ mod graph;
 mod lints;
 mod output;
 mod rules;
+mod scan;
 mod settings;
 mod suppress;
 pub mod wire;
@@ -18,7 +19,8 @@ pub use config::{Color, Configuration, Fixing, Format, Request, USAGE, parse};
 pub use diagnostic::{Change, Diagnostic, Edit, Error, Lint, Location, Note};
 pub use facts::models;
 pub use fix::{Fixed, fix, render as render_fixed};
-pub use rules::Profile;
+pub use lints::counted;
+pub use rules::{Profile, Severity};
 
 /// The findings of one run, and what was hidden from them.
 #[derive(Debug, Default)]
@@ -63,7 +65,7 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
     let located = facts::locate(configuration)?;
     let settings =
         settings::Settings::load(configuration, located.workspace_root(), located.xtask_dir())?;
-    let mut known = match &configuration.baseline {
+    let known = match &configuration.baseline {
         Some(path) => baseline::read(path)?,
         None => BTreeSet::new(),
     };
@@ -92,14 +94,20 @@ pub fn check(configuration: &Configuration) -> Result<Report, Error> {
         diagnostics,
     );
     let mut diagnostics = outcome.kept;
-    if let Some(path) = &configuration.write_baseline {
+    let baselined = if let Some(path) = &configuration.write_baseline {
         baseline::write(path, &diagnostics)?;
-        known.extend(diagnostics.iter().map(baseline::fingerprint));
-    }
-    let before = diagnostics.len();
-    diagnostics.retain(|diagnostic| !known.contains(&baseline::fingerprint(diagnostic)));
+        let count = diagnostics.len();
+        diagnostics.clear();
+        count
+    } else if known.is_empty() {
+        0
+    } else {
+        let before = diagnostics.len();
+        diagnostics.retain(|diagnostic| !known.contains(&baseline::fingerprint(diagnostic)));
+        before - diagnostics.len()
+    };
     Ok(Report {
-        baselined: before - diagnostics.len(),
+        baselined,
         diagnostics,
         suppressed: outcome.suppressed,
         notes: outcome.notes,
@@ -164,10 +172,14 @@ fn worker_count(tasks: usize) -> usize {
     cpus.min(tasks)
 }
 
-#[must_use]
-pub fn render(configuration: &Configuration, report: &Report) -> String {
+/// Renders `report` in the format requested by `configuration`.
+///
+/// # Errors
+///
+/// Returns an error if serializing JSON or SARIF output fails.
+pub fn render(configuration: &Configuration, report: &Report) -> Result<String, Error> {
     match configuration.format {
-        Format::Text => output::text(report, configuration.color.enabled()),
+        Format::Text => Ok(output::text(report, configuration.color.enabled())),
         Format::Json => output::json(report),
         Format::Sarif => output::sarif(report),
     }

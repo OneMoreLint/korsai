@@ -1,11 +1,11 @@
 use crate::facts::{ItemId, ItemKind, NodeId, Program, Reference, Wrapper};
 
 pub struct Graph {
-    pub things: Vec<Thing>,
-    pub thing_of: Vec<Option<ThingId>>,
+    things: Vec<Thing>,
+    thing_of: Vec<Option<ThingId>>,
     pub uses: Vec<Use>,
     pub tangles: Vec<Vec<ThingId>>,
-    pub tangle_of: Vec<Option<TangleId>>,
+    tangle_of: Vec<Option<TangleId>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -282,7 +282,7 @@ impl ThingId {
         ThingId(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
-    pub fn index(self) -> usize {
+    fn index(self) -> usize {
         self.0 as usize
     }
 }

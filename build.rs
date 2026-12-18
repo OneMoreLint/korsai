@@ -30,14 +30,17 @@ fn main() -> ExitCode {
     println!("cargo:rustc-env=KORSAI_BUILD_SYSROOT={build_sysroot}");
     println!("cargo:rustc-env=KORSAI_HOST={host}");
 
-    if cfg!(target_os = "macos") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_unix = std::env::var_os("CARGO_CFG_UNIX").is_some();
+
+    if target_os == "macos" {
         println!("cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,@executable_path/../lib");
         if !host.is_empty() {
             println!(
                 "cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,@executable_path/../lib/rustlib/{host}/lib"
             );
         }
-    } else if cfg!(unix) {
+    } else if target_unix {
         println!("cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,$ORIGIN/../lib");
         if !host.is_empty() {
             println!(
@@ -46,7 +49,7 @@ fn main() -> ExitCode {
         }
     }
 
-    if cfg!(unix) && !portable {
+    if target_unix && !portable {
         println!("cargo:rustc-link-arg-bin=korsai-driver=-Wl,-rpath,{sysroot}/lib");
         if !host.is_empty() {
             println!(

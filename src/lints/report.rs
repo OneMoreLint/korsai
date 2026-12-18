@@ -308,6 +308,7 @@ pub fn listed(names: &[String]) -> String {
     }
 }
 
+#[must_use]
 pub fn counted(count: usize, noun: &str) -> String {
     if count == 1 {
         format!("1 {noun}")

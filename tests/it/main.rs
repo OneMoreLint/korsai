@@ -5653,7 +5653,7 @@ fn tab_indented_lines_align_diagnostic_columns_and_underlines() {
     assert_eq!(bool_loc.line, 6);
     assert_eq!(bool_loc.column, 5);
 
-    let rendered = korsai::render(&cfg, &report);
+    let rendered = korsai::render(&cfg, &report).unwrap();
     let lines: Vec<&str> = rendered.lines().collect();
 
     let assert_underlined = |code_substr: &str, expected_span: &str| {

@@ -68,7 +68,7 @@ impl Version {
                             || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                     })
                 {
-                    return Err(Error::new(format!(
+                    return Err(Error::config(format!(
                         "invalid build metadata in version `{input}`"
                     )));
                 }
@@ -77,19 +77,19 @@ impl Version {
             None => trimmed,
         };
         let (core, pre) = match without_build.split_once('-') {
-            Some((core, pre_str)) => (core, parse_pre(pre_str, input).map_err(Error::new)?),
+            Some((core, pre_str)) => (core, parse_pre(pre_str, input)?),
             None => (without_build, Vec::new()),
         };
         let mut parts = core.split('.');
         let (Some(maj), Some(min), Some(pat), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
-            return Err(Error::new(format!("invalid version `{input}`")));
+            return Err(Error::config(format!("invalid version `{input}`")));
         };
         Ok(Self {
-            major: parse_num(maj, input).map_err(Error::new)?,
-            minor: parse_num(min, input).map_err(Error::new)?,
-            patch: parse_num(pat, input).map_err(Error::new)?,
+            major: parse_num(maj, input)?,
+            minor: parse_num(min, input)?,
+            patch: parse_num(pat, input)?,
             pre,
         })
     }
@@ -146,7 +146,7 @@ impl VersionReq {
     pub fn parse(input: &str) -> Result<Self, Error> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
-            return Err(Error::new("empty version requirement"));
+            return Err(Error::config("empty version requirement"));
         }
         if matches!(trimmed, "*" | "x" | "X") {
             return Ok(Self {
@@ -157,14 +157,14 @@ impl VersionReq {
         for raw in trimmed.split(',') {
             let part = raw.trim();
             if part.is_empty() {
-                return Err(Error::new(format!(
+                return Err(Error::config(format!(
                     "empty comparator in version requirement `{input}`"
                 )));
             }
             if matches!(part, "*" | "x" | "X") {
                 continue;
             }
-            comparators.push(Comparator::parse(part, input).map_err(Error::new)?);
+            comparators.push(Comparator::parse(part, input)?);
         }
         Ok(Self { comparators })
     }
@@ -196,7 +196,7 @@ impl VersionReq {
 }
 
 impl Comparator {
-    fn parse(part: &str, full: &str) -> Result<Self, String> {
+    fn parse(part: &str, full: &str) -> Result<Self, Error> {
         let (explicit_op, rest) = if let Some(rest) = part.strip_prefix(">=") {
             (Some(Op::GreaterEq), rest)
         } else if let Some(rest) = part.strip_prefix("<=") {
@@ -222,7 +222,9 @@ impl Comparator {
         };
         let segments: Vec<&str> = core.split('.').collect();
         if segments.is_empty() || segments.len() > 3 {
-            return Err(format!("invalid comparator `{part}` in `{full}`"));
+            return Err(Error::config(format!(
+                "invalid comparator `{part}` in `{full}`"
+            )));
         }
         let is_star = |s: &str| matches!(s, "*" | "x" | "X");
         let major = parse_num(segments[0], full)?;
@@ -232,7 +234,9 @@ impl Comparator {
             [_, minor_str] => (Some(parse_num(minor_str, full)?), None, false),
             [_, minor_str, patch_str] if is_star(minor_str) => {
                 if !is_star(patch_str) {
-                    return Err(format!("invalid wildcard `{part}` in `{full}`"));
+                    return Err(Error::config(format!(
+                        "invalid wildcard `{part}` in `{full}`"
+                    )));
                 }
                 (None, None, true)
             }
@@ -244,18 +248,22 @@ impl Comparator {
                 Some(parse_num(patch_str, full)?),
                 false,
             ),
-            _ => return Err(format!("invalid comparator `{part}` in `{full}`")),
+            _ => {
+                return Err(Error::config(format!(
+                    "invalid comparator `{part}` in `{full}`"
+                )));
+            }
         };
         if !pre.is_empty() && patch.is_none() {
-            return Err(format!(
+            return Err(Error::config(format!(
                 "pre-release tag requires major.minor.patch in `{part}`"
-            ));
+            )));
         }
         let op = match (explicit_op, wildcard) {
             (Some(_), true) => {
-                return Err(format!(
+                return Err(Error::config(format!(
                     "wildcard cannot be combined with operator in `{part}`"
-                ));
+                )));
             }
             (None, true) => Op::Wildcard,
             (Some(op), false) => op,
@@ -374,37 +382,41 @@ impl Comparator {
     }
 }
 
-fn parse_num(raw: &str, full: &str) -> Result<u64, String> {
+fn parse_num(raw: &str, full: &str) -> Result<u64, Error> {
     if raw.is_empty()
         || (raw.len() > 1 && raw.starts_with('0'))
         || !raw.bytes().all(|b| b.is_ascii_digit())
     {
-        return Err(format!("invalid numeric component `{raw}` in `{full}`"));
+        return Err(Error::config(format!(
+            "invalid numeric component `{raw}` in `{full}`"
+        )));
     }
     raw.parse::<u64>()
-        .map_err(|_| format!("numeric overflow in `{raw}` of `{full}`"))
+        .map_err(|_| Error::config(format!("numeric overflow in `{raw}` of `{full}`")))
 }
 
-fn parse_pre(raw: &str, full: &str) -> Result<Vec<PreIdent>, String> {
+fn parse_pre(raw: &str, full: &str) -> Result<Vec<PreIdent>, Error> {
     if raw.is_empty() {
-        return Err(format!("empty pre-release tag in `{full}`"));
+        return Err(Error::config(format!("empty pre-release tag in `{full}`")));
     }
     let mut idents = Vec::new();
     for part in raw.split('.') {
         if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return Err(format!(
+            return Err(Error::config(format!(
                 "invalid pre-release identifier `{part}` in `{full}`"
-            ));
+            )));
         }
         if part.bytes().all(|b| b.is_ascii_digit()) {
             if part.len() > 1 && part.starts_with('0') {
-                return Err(format!(
+                return Err(Error::config(format!(
                     "leading zero in numeric pre-release identifier `{part}` in `{full}`"
-                ));
+                )));
             }
-            let n = part
-                .parse::<u64>()
-                .map_err(|_| format!("pre-release numeric overflow in `{part}` of `{full}`"))?;
+            let n = part.parse::<u64>().map_err(|_| {
+                Error::config(format!(
+                    "pre-release numeric overflow in `{part}` of `{full}`"
+                ))
+            })?;
             idents.push(PreIdent::Numeric(n));
         } else {
             idents.push(PreIdent::AlphaNumeric(part.to_owned()));

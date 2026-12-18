@@ -10,7 +10,7 @@ use super::report::{
 use super::{Diagnostic, Lint};
 use crate::facts::{FileId, ItemId, PanicKind, PanicSite, Program};
 use crate::models::normalize_crate_name;
-use crate::settings::PanicReachableOptions;
+use crate::settings::{AllowPanic, PanicReachableOptions};
 use locks::{Locks, Row};
 
 /// What a finding is about: the panics of one function, or those that one workspace
@@ -353,7 +353,11 @@ fn legit_if(root: &str, found: &[&PanicSite]) -> String {
 }
 
 fn is_ignored(site: &PanicSite, options: &PanicReachableOptions) -> bool {
-    if options.allow.iter().any(|&allowed| allowed.matches(site)) {
+    if options
+        .allow
+        .iter()
+        .any(|&allowed| allow_matches(allowed, site))
+    {
         return true;
     }
     site.error_type.as_deref().is_some_and(|actual| {
@@ -362,6 +366,28 @@ fn is_ignored(site: &PanicSite, options: &PanicReachableOptions) -> bool {
             .iter()
             .any(|pattern| matches_error_type(pattern, actual))
     })
+}
+
+fn allow_matches(allowed: AllowPanic, site: &PanicSite) -> bool {
+    match allowed {
+        AllowPanic::Expect => site.expect_with_reason,
+        AllowPanic::Poisoned => site.kind == PanicKind::Poisoned,
+        AllowPanic::Assert => site.kind == PanicKind::Assert,
+        AllowPanic::Unreachable => {
+            site.kind == PanicKind::Macro && matches_macro_call(&site.call, "unreachable!")
+        }
+        AllowPanic::Panic => {
+            site.kind == PanicKind::Macro && matches_macro_call(&site.call, "panic!")
+        }
+        AllowPanic::Indexing => site.kind == PanicKind::Indexing,
+    }
+}
+
+fn matches_macro_call(call: &str, expected: &str) -> bool {
+    call == expected
+        || call
+            .strip_prefix(expected)
+            .is_some_and(|rest| rest.starts_with(" in "))
 }
 
 fn matches_error_type(pattern: &str, actual: &str) -> bool {

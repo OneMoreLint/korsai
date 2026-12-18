@@ -1,13 +1,15 @@
 //! `korsai fix`: makes the changes that findings with edits ask for, keeps those that build,
 //! and reports what is left for a person.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::diagnostic::{Change, Diagnostic, Edit, Error, Lint};
+use crate::lints::counted;
 use crate::{Configuration, Fixing, Report, check};
 
 mod hidden;
@@ -47,60 +49,73 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
         clean_tree(&report.root)?;
     }
     let root = report.root.clone();
-    let mut groups: Vec<Group> = Vec::new();
-    // What the chosen findings change: file, byte range, and whether it is a deletion.
-    let mut taken: Vec<(String, usize, usize, bool)> = Vec::new();
-    let mut originals: HashMap<String, String> = HashMap::new();
-    let mut unmatched = Vec::new();
-    let mut gated = Vec::new();
-    let elsewhere = if report.diagnostics.iter().any(|d| !d.edits.is_empty()) {
-        let active = hidden::Active::of(
-            &root,
-            configuration.target.as_deref(),
-            configuration.all_features,
-        );
-        hidden::scan(&root, &active)?
-    } else {
-        Vec::new()
-    };
-    for diagnostic in report.diagnostics {
-        if diagnostic.edits.is_empty() {
-            continue;
-        }
-        match locate_all(&root, &diagnostic.edits, &mut originals)? {
-            Some(spans) if mentioned_elsewhere(&root, &spans, &originals, &elsewhere) => {
-                gated.push(diagnostic);
-            }
-            Some(spans) if !overlapping(&spans, &taken) => {
-                taken.extend(
-                    spans
-                        .iter()
-                        .map(|span| (span.file.clone(), span.from, span.to, span.text.is_none())),
-                );
-                groups.push(Group { diagnostic, spans });
-            }
-            _ => unmatched.push(diagnostic),
-        }
+    let has_edits = report.diagnostics.iter().any(|d| !d.edits.is_empty());
+    if !has_edits {
+        return Ok(Fixed {
+            applied: Vec::new(),
+            undone: Vec::new(),
+            unmatched: Vec::new(),
+            gated: Vec::new(),
+            formatted: false,
+            left: report,
+            dry_run: fixing.dry_run,
+        });
     }
-    let formatted_before = !fixing.dry_run && !groups.is_empty() && formatted(&root);
-    let mut kept: Vec<usize> = Vec::new();
-    let mut broke: Vec<usize> = Vec::new();
-    let outcome = settle(
+
+    let Collected {
+        groups,
+        originals,
+        unmatched,
+        gated,
+    } = collect_groups(&root, configuration, &report.diagnostics)?;
+
+    if groups.is_empty() {
+        return Ok(Fixed {
+            applied: Vec::new(),
+            undone: Vec::new(),
+            unmatched,
+            gated,
+            formatted: false,
+            left: report,
+            dry_run: fixing.dry_run,
+        });
+    }
+
+    let formatted_before = !fixing.dry_run && formatted(&root);
+    let indices: Vec<usize> = (0..groups.len()).collect();
+    let mut state = SettleState {
         configuration,
-        &root,
-        &groups,
-        &originals,
-        (0..groups.len()).collect(),
-        &mut kept,
-        &mut broke,
-    )
-    .and_then(|()| write(&root, &groups, &originals, &kept))
-    .map(|()| !kept.is_empty() && formatted_before && run_fmt(&root))
-    .and_then(|formatted| Ok((formatted, check(configuration)?)));
+        root: &root,
+        groups: &groups,
+        originals: &originals,
+        on_disk: originals.clone(),
+        kept: Vec::new(),
+        broke: Vec::new(),
+        last_ok: None,
+    };
+    let outcome = settle(&mut state, &indices).and_then(|()| {
+        write(&root, &groups, &originals, &mut state.on_disk, &state.kept)?;
+        let did_fmt =
+            !state.kept.is_empty() && formatted_before && !formatted(&root) && run_fmt(&root);
+        if did_fmt {
+            // `cargo fmt` rewrote files on disk, so our cached on-disk state is stale and
+            // we re-run `check` to get fresh locations.
+            state.on_disk.clear();
+            let left = check(configuration)?;
+            return Ok((true, left));
+        }
+        let left = match state.last_ok.take() {
+            Some(cached) => cached,
+            None if state.kept.is_empty() => report,
+            None => check(configuration)?,
+        };
+        Ok((false, left))
+    });
     if outcome.is_err() || fixing.dry_run {
-        restore(&root, &originals)?;
+        restore(&root, &originals, &mut state.on_disk)?;
     }
     let (formatted, left) = outcome?;
+    let SettleState { kept, broke, .. } = state;
     let mut groups: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
     let mut take = |index: usize| groups.get_mut(index).and_then(Option::take);
     let applied = kept
@@ -124,6 +139,65 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
     })
 }
 
+struct Collected {
+    groups: Vec<Group>,
+    originals: BTreeMap<String, String>,
+    unmatched: Vec<Diagnostic>,
+    gated: Vec<Diagnostic>,
+}
+
+fn collect_groups(
+    root: &Path,
+    configuration: &Configuration,
+    diagnostics: &[Diagnostic],
+) -> Result<Collected, Error> {
+    let mut packages = hidden::Packages::default();
+    let active = hidden::Active::of(
+        root,
+        configuration.target.as_deref(),
+        configuration.all_features,
+    );
+    let elsewhere = hidden::scan(root, &active, &mut packages)?;
+
+    let mut groups: Vec<Group> = Vec::new();
+    let mut read_cache: BTreeMap<String, String> = BTreeMap::new();
+    let mut originals: BTreeMap<String, String> = BTreeMap::new();
+    let mut unmatched = Vec::new();
+    let mut gated = Vec::new();
+    for diagnostic in diagnostics {
+        if diagnostic.edits.is_empty() {
+            continue;
+        }
+        match locate_all(root, &diagnostic.edits, &mut read_cache)? {
+            Some(spans)
+                if mentioned_elsewhere(root, &spans, &read_cache, &elsewhere, &mut packages) =>
+            {
+                gated.push(diagnostic.clone());
+            }
+            Some(spans) if !overlapping(&spans, &groups) => {
+                for span in &spans {
+                    if !originals.contains_key(&span.file)
+                        && let Some(text) = read_cache.get(&span.file)
+                    {
+                        originals.insert(span.file.clone(), text.clone());
+                    }
+                }
+                groups.push(Group {
+                    diagnostic: diagnostic.clone(),
+                    spans,
+                });
+            }
+            _ => unmatched.push(diagnostic.clone()),
+        }
+    }
+    Ok(Collected {
+        groups,
+        originals,
+        unmatched,
+        gated,
+    })
+}
+
 /// The edits of one finding, as byte ranges of the original files.
 struct Group {
     diagnostic: Diagnostic,
@@ -138,51 +212,53 @@ struct Span {
     text: Option<String>,
 }
 
+struct SettleState<'a> {
+    configuration: &'a Configuration,
+    root: &'a Path,
+    groups: &'a [Group],
+    originals: &'a BTreeMap<String, String>,
+    on_disk: BTreeMap<String, String>,
+    kept: Vec<usize>,
+    broke: Vec<usize>,
+    last_ok: Option<Report>,
+}
+
 /// Keeps every group of `trying` with which the workspace builds on top of `kept`: all at
 /// once when they build together, else each half on its own.
-fn settle(
-    configuration: &Configuration,
-    root: &Path,
-    groups: &[Group],
-    originals: &HashMap<String, String>,
-    trying: Vec<usize>,
-    kept: &mut Vec<usize>,
-    broke: &mut Vec<usize>,
-) -> Result<(), Error> {
+fn settle(state: &mut SettleState<'_>, trying: &[usize]) -> Result<(), Error> {
     if trying.is_empty() {
         return Ok(());
     }
-    let with: Vec<usize> = kept.iter().chain(&trying).copied().collect();
-    write(root, groups, originals, &with)?;
-    if check(configuration).is_ok() {
-        kept.extend(trying);
+    let with: Vec<usize> = state.kept.iter().chain(trying).copied().collect();
+    write(
+        state.root,
+        state.groups,
+        state.originals,
+        &mut state.on_disk,
+        &with,
+    )?;
+    if let Ok(report) = check(state.configuration) {
+        state.kept.extend_from_slice(trying);
+        state.last_ok = Some(report);
         return Ok(());
     }
-    if let [only] = trying.as_slice() {
-        broke.push(*only);
+    if let [only] = trying {
+        state.broke.push(*only);
         return Ok(());
     }
     let Some((left, right)) = trying.split_at_checked(trying.len() / 2) else {
         return Ok(());
     };
-    let right = right.to_vec();
-    settle(
-        configuration,
-        root,
-        groups,
-        originals,
-        left.to_vec(),
-        kept,
-        broke,
-    )?;
-    settle(configuration, root, groups, originals, right, kept, broke)
+    settle(state, left)?;
+    settle(state, right)
 }
 
-/// Writes every file that a group touches: the original text with the edits of `chosen`.
+/// Writes every file whose contents under `chosen` differ from `on_disk`.
 fn write(
     root: &Path,
     groups: &[Group],
-    originals: &HashMap<String, String>,
+    originals: &BTreeMap<String, String>,
+    on_disk: &mut BTreeMap<String, String>,
     chosen: &[usize],
 ) -> Result<(), Error> {
     let mut by_file: BTreeMap<&str, Vec<&Span>> = BTreeMap::new();
@@ -198,60 +274,88 @@ fn write(
         let Some(original) = originals.get(file) else {
             continue;
         };
-        spans.sort_by_key(|span| (span.from, span.to));
-        // Deletions of neighbours can share the blank line between them: one deletion each.
-        let mut merged: Vec<(usize, usize, Option<&str>)> = Vec::new();
-        for span in spans {
-            match merged.last_mut() {
-                Some(last) if span.text.is_none() && last.2.is_none() && span.from < last.1 => {
-                    last.1 = last.1.max(span.to);
-                }
-                _ => merged.push((span.from, span.to, span.text.as_deref())),
-            }
-        }
-        let mut text = original.clone();
-        for (mut from, to, with) in merged.into_iter().rev() {
-            // A run of deletions that ends a block takes the blank line above it too.
-            let closes = original
-                .get(to..)
-                .is_some_and(|after| after.trim_start_matches([' ', '\t']).starts_with('}'));
-            if with.is_none() && closes && original.get(..from).is_some_and(|b| b.ends_with("\n\n"))
-            {
-                from -= 1;
-            }
-            text.replace_range(from..to, with.unwrap_or_default());
+        let text = apply_spans(original, &mut spans);
+        if on_disk.get(file).is_some_and(|current| current == &text) {
+            continue;
         }
         let path = root.join(file);
-        fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        fs::write(&path, &text)
+            .map_err(|e| Error::io(format!("cannot write {}", path.display()), e))?;
+        on_disk.insert(file.to_owned(), text);
     }
     Ok(())
 }
 
-fn restore(root: &Path, originals: &HashMap<String, String>) -> Result<(), Error> {
+/// Applies `spans` to `original`, merging adjacent or overlapping deletions and trimming a
+/// trailing blank line before a closing `}` without crossing any preceding span.
+fn apply_spans(original: &str, spans: &mut [&Span]) -> String {
+    spans.sort_by_key(|span| (span.from, span.to));
+    // Deletions of neighbours can share or touch the blank line between them: merge them.
+    let mut merged: Vec<(usize, usize, Option<&str>)> = Vec::new();
+    for span in spans.iter() {
+        match merged.last_mut() {
+            Some(last) if span.text.is_none() && last.2.is_none() && span.from <= last.1 => {
+                last.1 = last.1.max(span.to);
+            }
+            _ => merged.push((span.from, span.to, span.text.as_deref())),
+        }
+    }
+    let mut text = original.to_owned();
+    for (idx, &(mut from, to, with)) in merged.iter().enumerate().rev() {
+        let prev_to = idx
+            .checked_sub(1)
+            .and_then(|prev| merged.get(prev))
+            .map_or(0, |span| span.1);
+        // A run of deletions that ends a block takes the blank line above it too.
+        let closes = original
+            .get(to..)
+            .is_some_and(|after| after.trim_start_matches([' ', '\t']).starts_with('}'));
+        if with.is_none()
+            && closes
+            && from > prev_to
+            && original.get(..from).is_some_and(|b| b.ends_with("\n\n"))
+        {
+            from -= 1;
+        }
+        text.replace_range(from..to, with.unwrap_or_default());
+    }
+    text
+}
+
+fn restore(
+    root: &Path,
+    originals: &BTreeMap<String, String>,
+    on_disk: &mut BTreeMap<String, String>,
+) -> Result<(), Error> {
     for (file, text) in originals {
+        if on_disk.get(file).is_some_and(|current| current == text) {
+            continue;
+        }
         let path = root.join(file);
-        fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        fs::write(&path, text)
+            .map_err(|e| Error::io(format!("cannot write {}", path.display()), e))?;
+        on_disk.insert(file.clone(), text.clone());
     }
     Ok(())
 }
 
-/// The byte ranges of `edits`, reading each file once into `originals`; `None` when one of
+/// The byte ranges of `edits`, reading each file once into `files`; `None` when one of
 /// them does not match the source.
 fn locate_all(
     root: &Path,
     edits: &[Edit],
-    originals: &mut HashMap<String, String>,
+    files: &mut BTreeMap<String, String>,
 ) -> Result<Option<Vec<Span>>, Error> {
     let mut spans = Vec::new();
     for edit in edits {
-        if !originals.contains_key(&edit.file) {
-            let path = root.join(&edit.file);
-            let text = fs::read_to_string(&path)
-                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            originals.insert(edit.file.clone(), text);
-        }
-        let Some(text) = originals.get(&edit.file) else {
-            return Ok(None);
+        let text = match files.entry(edit.file.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let path = root.join(&edit.file);
+                let content = fs::read_to_string(&path)
+                    .map_err(|e| Error::io(format!("cannot read {}", path.display()), e))?;
+                entry.insert(content)
+            }
         };
         match locate(text, edit) {
             Some(span) => spans.push(span),
@@ -310,7 +414,7 @@ fn locate(text: &str, edit: &Edit) -> Option<Span> {
                     text: Some("use".to_owned()),
                 });
             }
-            let (from, to) = delete_use(text, from, to)?;
+            let (from, to) = delete_use_at(text, head, from, to, end)?;
             Some(Span {
                 file: edit.file.clone(),
                 from,
@@ -321,12 +425,17 @@ fn locate(text: &str, edit: &Edit) -> Option<Span> {
     }
 }
 
-/// What goes when the name from `from` to `to` leaves its `pub use`: the whole statement
-/// when it is the only name, else the name and a comma beside it in its `{ .. }` group.
-fn delete_use(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
-    let head = text.get(..from)?.rfind("pub use ")?;
+/// What goes when the name from `from` to `to` leaves its `pub use` spanning `head..=end`:
+/// the whole statement when it is the only name, else the name and a comma beside it in
+/// its `{ .. }` group.
+fn delete_use_at(
+    text: &str,
+    head: usize,
+    from: usize,
+    to: usize,
+    end: usize,
+) -> Option<(usize, usize)> {
     let path = text.get(head + "pub use ".len()..from)?;
-    let end = to + text.get(to..)?.find(';')?;
     let plain = |c: char| c.is_alphanumeric() || "_:{},".contains(c) || c.is_whitespace();
     if !path.chars().all(plain) || !text.get(to..end)?.chars().all(plain) {
         return None;
@@ -403,15 +512,18 @@ fn whole_lines(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
     let before = text.get(..start)?;
     let blank_before = before.is_empty() || before.ends_with("\n\n");
     let after = text.get(end..)?;
-    let next = after
-        .find('\n')
-        .map_or(after, |at| after.get(..at).unwrap_or(after));
-    if blank_before && next.trim().is_empty() && !after.is_empty() {
-        // One blank line stays between the neighbours.
-        end += next.len() + 1;
+    if let Some(nl) = after.find('\n') {
+        let next = after.get(..nl).unwrap_or("");
+        if blank_before && next.trim().is_empty() {
+            // One blank line stays between the neighbours.
+            end += nl + 1;
+        } else if blank_before && !before.is_empty() && next.trim_start().starts_with('}') {
+            // The last definition of a block: the blank line above it goes too.
+            start -= 1;
+        }
     } else if blank_before
         && !before.is_empty()
-        && (after.is_empty() || next.trim_start().starts_with('}'))
+        && (after.trim().is_empty() || after.trim_start().starts_with('}'))
     {
         // The last definition of a block or file: the blank line above it goes too.
         start -= 1;
@@ -472,23 +584,24 @@ fn brackets(line: &str) -> i32 {
 fn mentioned_elsewhere(
     root: &Path,
     spans: &[Span],
-    originals: &HashMap<String, String>,
+    files: &BTreeMap<String, String>,
     elsewhere: &[hidden::Hidden],
+    packages: &mut hidden::Packages,
 ) -> bool {
     let names: Vec<String> = spans
         .iter()
-        .flat_map(|span| touched(originals.get(&span.file).map_or("", String::as_str), span))
+        .flat_map(|span| touched(files.get(&span.file).map_or("", String::as_str), span))
         .collect();
     // A name that becomes `pub(crate)` stays visible in its own library; another package
     // reaches it only through a dependency.
     let narrows = spans
         .iter()
         .all(|span| span.text.as_deref() == Some("pub(crate)"));
-    let owners: Vec<(Option<PathBuf>, Option<String>)> = spans
+    let owners: Vec<(Option<std::path::PathBuf>, Option<String>)> = spans
         .iter()
         .map(|span| {
-            let dir = hidden::package(&root.join(&span.file));
-            let name = dir.as_deref().and_then(hidden::package_name);
+            let (dir, manifest) = packages.owner(&root.join(&span.file));
+            let name = manifest.and_then(|m| m.name.clone());
             (dir, name)
         })
         .collect();
@@ -551,20 +664,18 @@ fn touched(original: &str, span: &Span) -> Vec<String> {
     names
 }
 
-/// Whether two of `spans`, or one of them and one of `taken`, change the same text.
-fn overlapping(spans: &[Span], taken: &[(String, usize, usize, bool)]) -> bool {
+/// Whether two of `spans`, or one of them and an already-chosen group's span, change the same text.
+fn overlapping(spans: &[Span], groups: &[Group]) -> bool {
     spans.iter().enumerate().any(|(index, span)| {
-        let hits = |file: &str, from: usize, to: usize| {
-            file == span.file && span.from < to && from < span.to
+        let conflicts = |other: &Span| {
+            other.file == span.file
+                && span.from < other.to
+                && other.from < span.to
+                // Two deletions may overlap: `apply_spans` merges them.
+                && !(span.text.is_none() && other.text.is_none())
         };
-        // Two deletions may overlap: `write` makes one of them.
-        let deletes = span.text.is_none();
-        taken
-            .iter()
-            .any(|(file, from, to, other)| hits(file, *from, *to) && !(deletes && *other))
-            || spans.get(..index).into_iter().flatten().any(|other| {
-                hits(&other.file, other.from, other.to) && !(deletes && other.text.is_none())
-            })
+        groups.iter().flat_map(|group| &group.spans).any(conflicts)
+            || spans.get(..index).into_iter().flatten().any(conflicts)
     })
 }
 
@@ -576,7 +687,7 @@ fn clean_tree(root: &Path) -> Result<(), Error> {
         .arg(root)
         .args(["status", "--porcelain", "--untracked-files=no", "--", "."])
         .output()
-        .map_err(|e| format!("cannot run git: {e}; pass --allow-dirty to fix anyway"))?;
+        .map_err(|e| Error::io("cannot run git (pass --allow-dirty to fix anyway)", e))?;
     // A workspace in a directory git ignores is not under version control either.
     let ignored = Command::new("git")
         .arg("-C")
@@ -585,7 +696,7 @@ fn clean_tree(root: &Path) -> Result<(), Error> {
         .status()
         .is_ok_and(|status| status.success());
     if !output.status.success() || ignored {
-        return Err(Error::new(format!(
+        return Err(Error::fix(format!(
             "git does not track {}, so the fixes could not be undone; pass --allow-dirty to fix anyway",
             root.display()
         )));
@@ -594,7 +705,7 @@ fn clean_tree(root: &Path) -> Result<(), Error> {
     if changed.trim().is_empty() {
         return Ok(());
     }
-    Err(Error::new(format!(
+    Err(Error::fix(format!(
         "the work tree has uncommitted changes; commit or stash them so the fixes can be reviewed apart, or pass --allow-dirty:\n{}",
         changed.trim_end()
     )))
@@ -636,6 +747,10 @@ pub fn render(fixed: &Fixed) -> String {
             &fixed.unmatched,
             "the code is not in a shape korsai can edit, or another fix changes the same lines",
         ),
+        (
+            &fixed.gated,
+            "code that `#[cfg]` leaves out of this build mentions their names, so only a build with that platform or feature can tell",
+        ),
     ] {
         if left.is_empty() {
             continue;
@@ -646,16 +761,6 @@ pub fn render(fixed: &Fixed) -> String {
             counted(left.len(), "fixable finding")
         );
         for diagnostic in left {
-            let _ = writeln!(out, "  {}", described(diagnostic));
-        }
-    }
-    if !fixed.gated.is_empty() {
-        let _ = writeln!(
-            out,
-            "korsai: left {} as they were: code that `#[cfg]` leaves out of this build mentions their names, so only a build with that platform or feature can tell",
-            counted(fixed.gated.len(), "fixable finding")
-        );
-        for diagnostic in &fixed.gated {
             let _ = writeln!(out, "  {}", described(diagnostic));
         }
     }
@@ -696,17 +801,15 @@ fn by_rule(diagnostics: &[Diagnostic]) -> Vec<(Lint, usize)> {
     counts
 }
 
-fn counted(count: usize, noun: &str) -> String {
-    if count == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{delete_use, offset, whole_lines};
+    use super::{Span, apply_spans, delete_use_at, offset, whole_lines};
+
+    fn delete_use(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
+        let head = text.get(..from)?.rfind("pub use ")?;
+        let end = to + text.get(to..)?.find(';')?;
+        delete_use_at(text, head, from, to, end)
+    }
 
     /// `text` without what `delete_use` takes for `name`.
     fn without(text: &str, name: &str) -> String {
@@ -758,6 +861,72 @@ mod tests {
         let mut kept = text.to_owned();
         kept.replace_range(start..end, "");
         assert_eq!(kept, "impl A {\n    fn a() {}\n}\n");
+    }
+
+    #[test]
+    fn whole_lines_handles_eof_whitespace_without_trailing_newline() {
+        let text = "fn a() {}\n\nfn b() {}\n   ";
+        let from = text.find("fn b").unwrap();
+        let (start, end) = whole_lines(text, from, from + "fn b() {}".len()).unwrap();
+        assert!(end <= text.len(), "end {end} exceeded len {}", text.len());
+        let mut kept = text.to_owned();
+        kept.replace_range(start..end, "");
+        assert_eq!(kept, "fn a() {}\n   ");
+
+        let only = "fn b() {}\n   ";
+        let (start, end) = whole_lines(only, 0, "fn b() {}".len()).unwrap();
+        assert!(end <= only.len());
+        let mut kept = only.to_owned();
+        kept.replace_range(start..end, "");
+        assert_eq!(kept, "   ");
+    }
+
+    #[test]
+    fn adjacent_spans_before_closing_brace_do_not_corrupt_or_panic() {
+        // Two adjacent deletions at the end of a block are merged cleanly.
+        let text = "impl A {\n    fn keep() {}\n\n    fn dead1() {}\n\n    fn dead2() {}\n}\n";
+        let d1_from = text.find("fn dead1").unwrap();
+        let (s1, e1) = whole_lines(text, d1_from, d1_from + "fn dead1() {}".len()).unwrap();
+        let d2_from = text.find("fn dead2").unwrap();
+        let (s2, e2) = whole_lines(text, d2_from, d2_from + "fn dead2() {}".len()).unwrap();
+        let sp1 = Span {
+            file: "a.rs".to_owned(),
+            from: s1,
+            to: e1,
+            text: None,
+        };
+        let sp2 = Span {
+            file: "a.rs".to_owned(),
+            from: s2,
+            to: e2,
+            text: None,
+        };
+        let mut spans = [&sp1, &sp2];
+        assert_eq!(
+            apply_spans(text, &mut spans),
+            "impl A {\n    fn keep() {}\n}\n"
+        );
+
+        // A replacement ending right before a closing-block deletion never has its range crossed.
+        let text2 = "impl A {\n    fn a() {}\n\n    fn b() {}\n}\n";
+        let b_start = text2.find("    fn b").unwrap();
+        let rep = Span {
+            file: "a.rs".to_owned(),
+            from: text2.find("fn a").unwrap(),
+            to: b_start,
+            text: Some("fn a_new() {}\n\n".to_owned()),
+        };
+        let del = Span {
+            file: "a.rs".to_owned(),
+            from: b_start,
+            to: text2.rfind("}\n").unwrap(),
+            text: None,
+        };
+        let mut spans2 = [&rep, &del];
+        assert_eq!(
+            apply_spans(text2, &mut spans2),
+            "impl A {\n    fn a_new() {}\n\n}\n"
+        );
     }
 
     #[test]

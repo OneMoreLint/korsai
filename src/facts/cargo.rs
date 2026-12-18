@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 
 use crate::config::Configuration;
+use crate::diagnostic::Error;
 use crate::wire::{
     BUG_REPORT_URL, CrateFacts, Role, TargetInfo, WIRE_VERSION, WorkspacePlan, facts_file_name,
 };
@@ -44,10 +45,10 @@ impl CargoCheck<'_> {
         plan: &WorkspacePlan,
         members: &HashMap<String, String>,
         facts_dir: &Path,
-    ) -> Result<Facts, String> {
+    ) -> Result<Facts, Error> {
         let build = self.run()?;
         if !build.success {
-            return Err(build.failure(members, self.configuration));
+            return Err(Error::cargo(build.failure(members, self.configuration)));
         }
         let units = build.units(
             plan,
@@ -139,14 +140,14 @@ impl CargoCheck<'_> {
         cmd
     }
 
-    fn run(&self) -> Result<Build, String> {
+    fn run(&self) -> Result<Build, Error> {
         let mut child = self
             .command()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("failed to execute cargo check: {e}"))?;
+            .map_err(|e| Error::io("failed to execute cargo check", e))?;
         let stderr = child.stderr.take();
         let stderr_reader = std::thread::spawn(move || -> std::io::Result<String> {
             let mut bytes = Vec::new();
@@ -173,13 +174,13 @@ impl CargoCheck<'_> {
         progress.finish();
         let status = child
             .wait()
-            .map_err(|e| format!("failed to wait for cargo check: {e}"))?;
+            .map_err(|e| Error::io("failed to wait for cargo check", e))?;
         build.stderr = stderr_reader
             .join()
-            .map_err(|_| "the cargo stderr reader panicked".to_owned())?
-            .map_err(|e| format!("failed to read cargo stderr: {e}"))?;
+            .map_err(|_| Error::cargo("the cargo stderr reader panicked"))?
+            .map_err(|e| Error::io("failed to read cargo stderr", e))?;
         if let Some(error) = read_error {
-            return Err(format!("failed to read cargo output: {error}"));
+            return Err(Error::io("failed to read cargo output", error));
         }
         build.success = status.success();
         Ok(build)
@@ -379,7 +380,7 @@ impl Build {
         members: &HashMap<String, String>,
         target_dir: &Path,
         requested_target: Option<&str>,
-    ) -> Result<Vec<Unit>, String> {
+    ) -> Result<Vec<Unit>, Error> {
         let ws_root = Path::new(&plan.workspace_root);
         let mut targets_by_src: HashMap<(&str, &Path), Vec<&TargetInfo>> = HashMap::new();
         for target in &plan.targets {
@@ -412,10 +413,10 @@ impl Build {
                 .first()
                 .and_then(|f| facts_file(&target.crate_name, f))
                 .ok_or_else(|| {
-                    format!(
+                    Error::cargo(format!(
                         "cannot identify the cargo unit of `{}`",
                         artifact.target.name
-                    )
+                    ))
                 })?;
             let target_src = relative(ws_root, &src);
             let rank = unit_rank(artifact, target_dir, requested_target);
@@ -456,13 +457,17 @@ pub(super) struct Unit {
 impl Unit {
     /// Removes the unit's outputs, which makes Cargo compile it (and so run
     /// the driver) again on the next `cargo check`.
-    pub(super) fn invalidate(&self, target_dir: &Path) -> Result<(), String> {
+    pub(super) fn invalidate(&self, target_dir: &Path) -> Result<(), Error> {
         for file in &self.filenames {
             if !file.starts_with(target_dir) || !file.is_file() {
                 continue;
             }
-            fs::remove_file(file)
-                .map_err(|e| format!("failed to remove stale output `{}`: {e}", file.display()))?;
+            fs::remove_file(file).map_err(|e| {
+                Error::io(
+                    format!("failed to remove stale output `{}`", file.display()),
+                    e,
+                )
+            })?;
         }
         Ok(())
     }

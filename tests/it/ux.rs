@@ -97,7 +97,7 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
             "src/main.rs:34:1: korsai-ignore[no-such-rule] names unknown rule `no-such-rule` and is ignored",
         ]
     );
-    let text = render(&configuration, &report);
+    let text = render(&configuration, &report).unwrap();
     assert!(
         text.ends_with("4 findings in 2 files (4 suppressed)\n"),
         "{text}"
@@ -120,13 +120,14 @@ fn suppressions_need_a_reason_and_unused_ones_are_noted() {
 fn text_output_shows_the_source_and_counts_grammatically() {
     let root = workspace("ux_mixed", None);
     let (configuration, report) = cli(&root, &["--profile", "all"]).unwrap();
-    let text = render(&configuration, &report);
+    let text = render(&configuration, &report).unwrap();
     assert_eq!(
         text,
         render(
             &configuration,
             &cli(&root, &["--profile", "all"]).unwrap().1
         )
+        .unwrap()
     );
     let places: Vec<&str> = text
         .lines()
@@ -159,13 +160,17 @@ fn text_output_shows_the_source_and_counts_grammatically() {
     );
 
     let (configuration, report) = cli(&root, &["--only", "module-cycle"]).unwrap();
-    assert!(render(&configuration, &report).ends_with("\n\n1 finding in 1 file\n"));
+    assert!(
+        render(&configuration, &report)
+            .unwrap()
+            .ends_with("\n\n1 finding in 1 file\n")
+    );
 
     let (configuration, report) = cli(&root, &["--only", "silent-error"]).unwrap();
+    let rendered = render(&configuration, &report).unwrap();
     assert!(
-        render(&configuration, &report).ends_with("\n\nkorsai: no findings\n"),
-        "{}",
-        render(&configuration, &report)
+        rendered.ends_with("\n\nkorsai: no findings\n"),
+        "{rendered}"
     );
 }
 
@@ -317,6 +322,7 @@ fn baseline_round_trip_reports_only_new_findings() {
     assert_eq!(report.baselined, 4);
     assert!(
         render(&configuration, &report)
+            .unwrap()
             .ends_with("\n1 finding in 1 file (4 suppressed, 4 baselined)\n")
     );
 
@@ -346,7 +352,7 @@ fn json_follows_the_shared_contract() {
     let root = workspace("ux_mixed", None);
     let (configuration, report) = cli(&root, &["--json", "--profile", "all"]).unwrap();
     assert_eq!(configuration.format, Format::Json);
-    let rendered = render(&configuration, &report);
+    let rendered = render(&configuration, &report).unwrap();
     let json: Value = serde_json::from_str(&rendered).unwrap();
     assert_eq!(json["schema_version"], 2);
     assert_eq!(json["tool"]["name"], "korsai");
@@ -422,7 +428,7 @@ fn json_follows_the_shared_contract() {
 fn sarif_carries_levels_regions_and_categories() {
     let root = workspace("ux_mixed", None);
     let (configuration, report) = cli(&root, &["--format", "sarif", "--profile", "all"]).unwrap();
-    let sarif: Value = serde_json::from_str(&render(&configuration, &report)).unwrap();
+    let sarif: Value = serde_json::from_str(&render(&configuration, &report).unwrap()).unwrap();
     assert_eq!(sarif["version"], "2.1.0");
     assert!(sarif["$schema"].as_str().unwrap().contains("sarif-2.1.0"));
     let run = &sarif["runs"][0];

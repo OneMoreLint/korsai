@@ -11,7 +11,7 @@ pub(super) fn setup(target: Option<&str>) -> Result<(), Error> {
     if let Some(triple) = target
         && !is_target_triple(triple)
     {
-        return Err(Error::new(format!("`{triple}` is not a target triple")));
+        return Err(Error::cli(format!("`{triple}` is not a target triple")));
     }
     if let Some(sysroot) = bundled_sysroot() {
         match target {
@@ -21,22 +21,26 @@ pub(super) fn setup(target: Option<&str>) -> Result<(), Error> {
         return Ok(());
     }
     eprintln!("korsai: installing `{TOOLCHAIN}` with `rustc-dev` via rustup...");
-    run_tool(Command::new("rustup").args([
-        "toolchain",
-        "install",
-        TOOLCHAIN,
-        "--profile",
-        "minimal",
-        "--component",
-        "rustc-dev",
-        "--component",
-        "llvm-tools-preview",
-    ]))
-    .map_err(|e| format!("rustup failed to install `{TOOLCHAIN}`: {e}"))?;
+    run_tool(
+        Command::new("rustup").args([
+            "toolchain",
+            "install",
+            TOOLCHAIN,
+            "--profile",
+            "minimal",
+            "--component",
+            "rustc-dev",
+            "--component",
+            "llvm-tools-preview",
+        ]),
+        &format!("rustup failed to install `{TOOLCHAIN}`"),
+    )?;
     if let Some(triple) = target {
         eprintln!("korsai: adding the `{triple}` standard library to `{TOOLCHAIN}` via rustup...");
-        run_tool(Command::new("rustup").args(["target", "add", "--toolchain", TOOLCHAIN, triple]))
-            .map_err(|e| format!("rustup failed to add target `{triple}`: {e}"))?;
+        run_tool(
+            Command::new("rustup").args(["target", "add", "--toolchain", TOOLCHAIN, triple]),
+            &format!("rustup failed to add target `{triple}`"),
+        )?;
     }
     Ok(())
 }
@@ -51,7 +55,7 @@ fn is_target_triple(triple: &str) -> bool {
 
 /// Downloads the pinned nightly's `rust-std` component for `triple` from
 /// static.rust-lang.org, checks its SHA-256 and unpacks it into the bundle.
-fn install_bundled_std(sysroot: &Path, triple: &str) -> Result<(), String> {
+fn install_bundled_std(sysroot: &Path, triple: &str) -> Result<(), Error> {
     let rustlib = sysroot.join("lib").join("rustlib");
     let dest = rustlib.join(triple);
     if dest.join("lib").is_dir() {
@@ -59,16 +63,19 @@ fn install_bundled_std(sysroot: &Path, triple: &str) -> Result<(), String> {
         return Ok(());
     }
     let date = TOOLCHAIN.strip_prefix("nightly-").ok_or_else(|| {
-        format!("cannot download the standard library for toolchain `{TOOLCHAIN}`")
+        Error::toolchain(format!(
+            "cannot download the standard library for toolchain `{TOOLCHAIN}`"
+        ))
     })?;
     let name = format!("rust-std-nightly-{triple}");
     let url = format!("https://static.rust-lang.org/dist/{date}/{name}.tar.xz");
     let work = rustlib.join(format!(".korsai-setup-{}", std::process::id()));
-    fs::create_dir_all(&work).map_err(|e| format!("failed to create `{}`: {e}", work.display()))?;
+    fs::create_dir_all(&work)
+        .map_err(|e| Error::io(format!("failed to create `{}`", work.display()), e))?;
     eprintln!("korsai: downloading {url}...");
     let installed = download_std(&url, &work, &name, triple, &dest);
     let cleaned = fs::remove_dir_all(&work)
-        .map_err(|e| format!("failed to remove `{}`: {e}", work.display()));
+        .map_err(|e| Error::io(format!("failed to remove `{}`", work.display()), e));
     installed.and(cleaned)?;
     eprintln!("korsai: installed the `{triple}` standard library");
     Ok(())
@@ -80,7 +87,7 @@ fn download_std(
     name: &str,
     triple: &str,
     dest: &Path,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let archive = work.join(format!("{name}.tar.xz"));
     let checksum = work.join(format!("{name}.tar.xz.sha256"));
     for (from, to) in [
@@ -92,14 +99,14 @@ fn download_std(
                 .args(["--proto", "=https", "--tlsv1.2", "-fsSL", "-o"])
                 .arg(to)
                 .arg(&from),
-        )
-        .map_err(|e| format!("failed to download {from}: {e}"))?;
+            &format!("failed to download {from}"),
+        )?;
     }
     let expected = fs::read_to_string(&checksum)
-        .map_err(|e| format!("failed to read `{}`: {e}", checksum.display()))?;
+        .map_err(|e| Error::io(format!("failed to read `{}`", checksum.display()), e))?;
     let actual = sha256(&archive)?;
     if expected.split_whitespace().next() != Some(actual.as_str()) {
-        return Err(format!("checksum mismatch for {url}"));
+        return Err(Error::toolchain(format!("checksum mismatch for {url}")));
     }
     run_tool(
         Command::new("tar")
@@ -107,8 +114,8 @@ fn download_std(
             .arg(&archive)
             .arg("-C")
             .arg(work),
-    )
-    .map_err(|e| format!("failed to unpack {name}.tar.xz (is `xz` installed?): {e}"))?;
+        &format!("failed to unpack {name}.tar.xz (is `xz` installed?)"),
+    )?;
     let unpacked = work
         .join(name)
         .join(format!("rust-std-{triple}"))
@@ -116,16 +123,19 @@ fn download_std(
         .join("rustlib")
         .join(triple);
     fs::rename(&unpacked, dest).map_err(|e| {
-        format!(
-            "failed to move `{}` to `{}`: {e}",
-            unpacked.display(),
-            dest.display()
+        Error::io(
+            format!(
+                "failed to move `{}` to `{}`",
+                unpacked.display(),
+                dest.display()
+            ),
+            e,
         )
     })
 }
 
-fn sha256(file: &Path) -> Result<String, String> {
-    let mut last_error = String::new();
+fn sha256(file: &Path) -> Result<String, Error> {
+    let mut last_error: Option<Error> = None;
     for (tool, args) in [("sha256sum", &[][..]), ("shasum", &["-a", "256"][..])] {
         match Command::new(tool).args(args).arg(file).output() {
             Ok(output) if output.status.success() => {
@@ -133,31 +143,49 @@ fn sha256(file: &Path) -> Result<String, String> {
                 if let Some(hash) = text.split_whitespace().next() {
                     return Ok(hash.to_owned());
                 }
-                last_error = format!("`{tool}` printed no checksum");
+                last_error = Some(Error::toolchain(format!(
+                    "cannot compute SHA-256 of `{}`: `{tool}` printed no checksum",
+                    file.display()
+                )));
             }
-            Ok(output) => last_error = format!("`{tool}` failed: {}", output.status),
-            Err(error) => last_error = format!("failed to run `{tool}`: {error}"),
+            Ok(output) => {
+                last_error = Some(Error::toolchain(format!(
+                    "cannot compute SHA-256 of `{}`: `{tool}` failed: {}",
+                    file.display(),
+                    output.status
+                )));
+            }
+            Err(error) => {
+                last_error = Some(Error::io(
+                    format!(
+                        "cannot compute SHA-256 of `{}`: failed to run `{tool}`",
+                        file.display()
+                    ),
+                    error,
+                ));
+            }
         }
     }
-    Err(format!(
-        "cannot compute SHA-256 of `{}`: {last_error}",
-        file.display()
-    ))
+    Err(last_error.unwrap_or_else(|| {
+        Error::toolchain(format!("cannot compute SHA-256 of `{}`", file.display()))
+    }))
 }
 
-fn run_tool(command: &mut Command) -> Result<(), String> {
+fn run_tool(command: &mut Command, context: &str) -> Result<(), Error> {
     let program = command.get_program().to_string_lossy().into_owned();
     let status = command
         .status()
-        .map_err(|e| format!("failed to execute `{program}`: {e}"))?;
+        .map_err(|e| Error::io(format!("{context}: failed to execute `{program}`"), e))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("`{program}` exited with {status}"))
+        Err(Error::toolchain(format!(
+            "{context}: `{program}` exited with {status}"
+        )))
     }
 }
 
-pub(super) fn find_driver() -> Result<PathBuf, String> {
+pub(super) fn find_driver() -> Result<PathBuf, Error> {
     if let Ok(explicit) = std::env::var("KORSAI_DRIVER")
         && !explicit.is_empty()
     {
@@ -178,12 +206,12 @@ pub(super) fn find_driver() -> Result<PathBuf, String> {
             }
         }
     }
-    Err(format!(
+    Err(Error::toolchain(format!(
         "could not locate `{name}` next to the `korsai` executable (set KORSAI_DRIVER to override)"
-    ))
+    )))
 }
 
-pub(super) fn resolve_sysroot() -> Result<PathBuf, String> {
+pub(super) fn resolve_sysroot() -> Result<PathBuf, Error> {
     if let Ok(explicit) = std::env::var("KORSAI_SYSROOT")
         && !explicit.is_empty()
     {
@@ -191,26 +219,55 @@ pub(super) fn resolve_sysroot() -> Result<PathBuf, String> {
         if is_valid_sysroot(&path) {
             return Ok(path);
         }
-        return Err(format!(
+        return Err(Error::toolchain(format!(
             "KORSAI_SYSROOT `{}` does not contain `bin/rustc`",
             path.display()
-        ));
+        )));
     }
-    if let Some(bundled) = bundled_sysroot() {
-        return Ok(bundled);
-    }
-    if !BUILD_SYSROOT.is_empty() {
-        let build_sysroot = PathBuf::from(BUILD_SYSROOT);
-        if is_valid_sysroot(&build_sysroot) {
-            return Ok(build_sysroot);
-        }
+    if let Some(sysroot) = local_sysroot() {
+        return Ok(sysroot);
     }
     if let Some(via_rustup) = rustup_sysroot(TOOLCHAIN) {
         return Ok(via_rustup);
     }
-    Err(format!(
+    Err(Error::toolchain(format!(
         "could not locate the `{TOOLCHAIN}` rustc sysroot; run `korsai setup` (requires rustup) or install a standalone release bundle"
-    ))
+    )))
+}
+
+/// Resolves the `rustc` binary using `KORSAI_SYSROOT`, the bundled sysroot next to the
+/// executable, `KORSAI_BUILD_SYSROOT`, `RUSTC`, or a plain `rustc` fallback.
+pub(crate) fn rustc_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("KORSAI_SYSROOT")
+        && !explicit.is_empty()
+    {
+        let path = PathBuf::from(explicit);
+        if is_valid_sysroot(&path) {
+            return tool_path(&path, "rustc");
+        }
+    }
+    if let Some(sysroot) = local_sysroot() {
+        return tool_path(&sysroot, "rustc");
+    }
+    if let Ok(rustc) = std::env::var("RUSTC")
+        && !rustc.is_empty()
+    {
+        return PathBuf::from(rustc);
+    }
+    PathBuf::from(if cfg!(windows) { "rustc.exe" } else { "rustc" })
+}
+
+fn local_sysroot() -> Option<PathBuf> {
+    if let Some(bundled) = bundled_sysroot() {
+        return Some(bundled);
+    }
+    if !BUILD_SYSROOT.is_empty() {
+        let build_sysroot = PathBuf::from(BUILD_SYSROOT);
+        if is_valid_sysroot(&build_sysroot) {
+            return Some(build_sysroot);
+        }
+    }
+    None
 }
 
 fn bundled_sysroot() -> Option<PathBuf> {

@@ -170,8 +170,12 @@ pub(super) fn load(
     let target_dir = workspace_root.join("target").join("korsai");
     let config_hash = fingerprint(configuration);
     let facts_dir = target_dir.join("facts").join(format!("{config_hash:016x}"));
-    fs::create_dir_all(&facts_dir)
-        .map_err(|e| format!("failed to create facts dir `{}`: {e}", facts_dir.display()))?;
+    fs::create_dir_all(&facts_dir).map_err(|e| {
+        Error::io(
+            format!("failed to create facts dir `{}`", facts_dir.display()),
+            e,
+        )
+    })?;
     mark_cache_dir(&target_dir);
 
     let plan = WorkspacePlan {
@@ -182,9 +186,9 @@ pub(super) fn load(
     };
     let plan_path = facts_dir.join("plan.json");
     let plan_bytes = serde_json::to_vec(&plan)
-        .map_err(|e| format!("failed to serialize workspace plan: {e}"))?;
+        .map_err(|e| Error::json("failed to serialize workspace plan", e))?;
     fs::write(&plan_path, &plan_bytes)
-        .map_err(|e| format!("failed to write workspace plan: {e}"))?;
+        .map_err(|e| Error::io("failed to write workspace plan", e))?;
 
     let lockfile = seed_lockfile(&workspace_root, &target_dir)?;
     let resolved_crates = query_resolved_crates(
@@ -197,9 +201,9 @@ pub(super) fn load(
     let active_models = crate::models::resolve(&resolved_crates, models_config, &workspace_root)?;
     let models_path = target_dir.join("models.json");
     let models_bytes = serde_json::to_vec(&active_models)
-        .map_err(|e| format!("failed to serialize crate models: {e}"))?;
+        .map_err(|e| Error::json("failed to serialize crate models", e))?;
     fs::write(&models_path, &models_bytes)
-        .map_err(|e| format!("failed to write crate models: {e}"))?;
+        .map_err(|e| Error::io("failed to write crate models", e))?;
 
     // Units of excluded members match no plan target and are skipped by `Build::units`.
     let members: HashMap<String, String> = metadata
@@ -233,7 +237,7 @@ pub(super) fn load(
         }
         found = check.facts(&plan, &members, &facts_dir)?;
         if let Some(unit) = found.stale.first() {
-            return Err(Error::new(format!(
+            return Err(Error::cargo(format!(
                 "korsai-driver wrote no valid facts for `{}` ({}); please report this at {BUG_REPORT_URL}",
                 unit.crate_name, unit.target_src
             )));
@@ -362,7 +366,7 @@ fn collect_workspace_targets(
     metadata: &Metadata,
     workspace_root: &Path,
     exclude: &[String],
-) -> Result<WorkspaceTargets, String> {
+) -> Result<WorkspaceTargets, Error> {
     let mut packages = Vec::new();
     let mut publishable_packages = HashSet::new();
     let mut registry_packages = HashSet::new();
@@ -440,7 +444,7 @@ fn driver_stamp(driver_bin: &Path) -> String {
     format!("{}-{len}-{mtime}", env!("CARGO_PKG_VERSION"))
 }
 
-fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Metadata, String> {
+fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Metadata, Error> {
     let mut cmd = Command::new(cargo_bin);
     cmd.args(["metadata", "--format-version=1", "--no-deps"])
         .env("RUSTC", rustc_bin)
@@ -453,13 +457,16 @@ fn query_metadata(cargo_bin: &Path, rustc_bin: &Path, root: &Path) -> Result<Met
     }
     let output = cmd
         .output()
-        .map_err(|e| format!("failed to execute cargo metadata: {e}"))?;
+        .map_err(|e| Error::io("failed to execute cargo metadata", e))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("cargo metadata failed:\n{}", stderr.trim()));
+        return Err(Error::cargo(format!(
+            "cargo metadata failed:\n{}",
+            stderr.trim()
+        )));
     }
     serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("failed to parse cargo metadata: {e}"))
+        .map_err(|e| Error::json("failed to parse cargo metadata", e))
 }
 
 #[derive(Deserialize)]
@@ -490,7 +497,7 @@ fn query_resolved_crates(
     workspace_root: &Path,
     lockfile: &Path,
     configuration: &Configuration,
-) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
     const HOST: &str = env!("KORSAI_HOST");
     let mut cmd = Command::new(cargo_bin);
     cmd.current_dir(workspace_root)
@@ -523,13 +530,16 @@ fn query_resolved_crates(
     }
     let output = cmd
         .output()
-        .map_err(|e| format!("failed to execute cargo metadata: {e}"))?;
+        .map_err(|e| Error::io("failed to execute cargo metadata", e))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("cargo metadata failed:\n{}", stderr.trim()));
+        return Err(Error::cargo(format!(
+            "cargo metadata failed:\n{}",
+            stderr.trim()
+        )));
     }
     let resolved: ResolvedMetadata = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("failed to parse cargo metadata: {e}"))?;
+        .map_err(|e| Error::json("failed to parse cargo metadata", e))?;
     let mut crates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for pkg in resolved.packages {
         let pkg_key = crate::models::normalize_crate_name(&pkg.name);
@@ -553,12 +563,12 @@ fn query_resolved_crates(
 /// korsai's nightly Cargo may rewrite or create `Cargo.lock` (a newer lockfile
 /// version), so Cargo uses a copy in `target/korsai` and the user's file stays
 /// byte-identical, or absent.
-fn seed_lockfile(workspace_root: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+fn seed_lockfile(workspace_root: &Path, target_dir: &Path) -> Result<PathBuf, Error> {
     let ours = target_dir.join("Cargo.lock");
     let theirs = workspace_root.join("Cargo.lock");
     if theirs.is_file() {
         fs::copy(&theirs, &ours)
-            .map_err(|e| format!("failed to copy `{}`: {e}", theirs.display()))?;
+            .map_err(|e| Error::io(format!("failed to copy `{}`", theirs.display()), e))?;
     }
     Ok(ours)
 }
@@ -576,14 +586,14 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     StableHash::new().bytes(bytes).finish()
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, String> {
-    crate::wire::canonicalize(path).map_err(|e| format!("`{}`: {e}", path.display()))
+fn canonical(path: &Path) -> Result<PathBuf, Error> {
+    crate::wire::canonicalize(path).map_err(|e| Error::io(format!("`{}`", path.display()), e))
 }
 
-fn path_string(path: &Path) -> Result<String, String> {
+fn path_string(path: &Path) -> Result<String, Error> {
     path.to_str()
         .map(str::to_owned)
-        .ok_or_else(|| format!("`{}` is not valid UTF-8", path.display()))
+        .ok_or_else(|| Error::cargo(format!("`{}` is not valid UTF-8", path.display())))
 }
 
 /// Names the facts directory of one build configuration, the same for every korsai build.
