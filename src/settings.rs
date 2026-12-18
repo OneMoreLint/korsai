@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::config::Configuration;
 use crate::diagnostic::{Error, Lint};
+use crate::facts::TARGET_DIR;
 use crate::models::normalize_crate_name;
 use crate::models::schema::{InlineModels, ModelsConfig};
 use crate::rules::{Profile, RULES, parse_profile, parse_rule};
@@ -248,9 +249,12 @@ impl Settings {
             .any(|pattern| pattern.matches(file))
     }
 
+    /// Files the settings call generated, and build script output under korsai's target
+    /// directory (`include!(concat!(env!("OUT_DIR"), ..))`), which no one edits by hand.
     #[must_use]
     pub fn generated(&self, file: &str) -> bool {
-        self.generated.iter().any(|pattern| pattern.matches(file))
+        Path::new(file).starts_with(TARGET_DIR)
+            || self.generated.iter().any(|pattern| pattern.matches(file))
     }
 
     /// Code that no finding is about: excluded paths and generated files.

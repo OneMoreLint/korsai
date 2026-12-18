@@ -196,6 +196,30 @@ fn included_files() {
     ]);
 }
 
+/// Build script output `include!`d from `OUT_DIR` is generated: nothing in it is reported, but
+/// what it calls stays used. A hand-written `include!`d file holding only a `pub use` is
+/// reported at that `pub use`.
+#[test]
+fn build_script_output() {
+    let found = diagnostics(workspace("generated_out_dir", None));
+    assert_eq!(
+        keyed(&found),
+        BTreeSet::from([
+            "shim-reexport facade::Window".to_owned(),
+            "silent-error facade::cleanup".to_owned(),
+        ])
+    );
+    let window = found
+        .iter()
+        .find(|diagnostic| diagnostic.key == "facade::Window")
+        .and_then(|diagnostic| diagnostic.location.as_ref())
+        .unwrap();
+    assert_eq!(
+        (window.file.as_str(), window.line),
+        ("facade/src/written.rs", 1)
+    );
+}
+
 #[test]
 fn xtask_package_is_skipped() {
     check(&[
@@ -1822,8 +1846,10 @@ fn excluded_packages_need_not_compile() {
         root,
         ..Configuration::default()
     };
-    let error = failure(&configuration).replace('\\', "/");
-    assert!(error.contains("broken/src/lib.rs"), "{error}");
+    let partial = korsai::check(&configuration).unwrap().partial.unwrap();
+    assert_eq!(partial.failed, ["broken"]);
+    let errors = partial.errors.replace('\\', "/");
+    assert!(errors.contains("broken/src/lib.rs"), "{errors}");
     configuration.exclude = vec!["broken".to_owned()];
     assert_eq!(
         configured_keys(&configuration),
@@ -1832,6 +1858,48 @@ fn excluded_packages_need_not_compile() {
             "unwired-code good::used".to_owned(),
         ])
     );
+}
+
+/// A package that does not compile (its build script fails, as without `protoc`) leaves the
+/// others analyzed by the rules that judge code where it is written. The rules that need the
+/// whole workspace do not run: the missing package may use what looks unused. Nothing is
+/// recorded or fixed from a part, and `run`, which returns only findings, fails.
+#[test]
+fn partial_build_reports_what_compiled() {
+    let root = workspace("build_partial", None);
+    let mut configuration = Configuration {
+        root,
+        ..Configuration::default()
+    };
+    let report = korsai::check(&configuration).unwrap();
+    assert_eq!(
+        keyed(&report.diagnostics),
+        BTreeSet::from(["silent-error core_lib::cleanup".to_owned()])
+    );
+    let partial = report.partial.unwrap();
+    assert_eq!(partial.failed, ["proto"]);
+    assert!(partial.skipped.contains(&korsai::Lint::UnwiredCode));
+    assert!(!partial.skipped.contains(&korsai::Lint::SilentError));
+    assert!(
+        partial.errors.contains("could not find `protoc`"),
+        "{}",
+        partial.errors
+    );
+    let message = partial.to_string();
+    assert!(
+        message.starts_with("cargo check failed for `proto`, so the results are partial"),
+        "{message}"
+    );
+
+    let fixing = korsai::Fixing {
+        dry_run: true,
+        allow_dirty: true,
+    };
+    let error = korsai::fix(&configuration, fixing).unwrap_err().to_string();
+    assert!(error.contains("cannot fix the workspace"), "{error}");
+    assert!(failure(&configuration).contains("cannot analyze the workspace"));
+    configuration.write_baseline = Some(configuration.root.join("baseline.json"));
+    assert!(failure(&configuration).contains("cannot record a baseline"));
 }
 
 #[test]

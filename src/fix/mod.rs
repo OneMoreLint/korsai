@@ -10,7 +10,7 @@ use std::process::Command;
 
 use crate::diagnostic::{Change, Diagnostic, Edit, Error, Lint};
 use crate::lints::counted;
-use crate::{Configuration, Fixing, Report, check};
+use crate::{Configuration, Fixing, Report, check, whole};
 
 mod hidden;
 
@@ -44,7 +44,7 @@ pub struct Fixed {
 /// Returns an error when the workspace does not build or has uncommitted changes (unless
 /// `--allow-dirty`), a file cannot be read or written, or the analysis fails.
 pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error> {
-    let report = check(configuration)?;
+    let report = check_built(configuration)?;
     if !fixing.allow_dirty {
         clean_tree(&report.root)?;
     }
@@ -101,13 +101,13 @@ pub fn fix(configuration: &Configuration, fixing: Fixing) -> Result<Fixed, Error
             // `cargo fmt` rewrote files on disk, so our cached on-disk state is stale and
             // we re-run `check` to get fresh locations.
             state.on_disk.clear();
-            let left = check(configuration)?;
+            let left = check_built(configuration)?;
             return Ok((true, left));
         }
         let left = match state.last_ok.take() {
             Some(cached) => cached,
             None if state.kept.is_empty() => report,
-            None => check(configuration)?,
+            None => check_built(configuration)?,
         };
         Ok((false, left))
     });
@@ -212,6 +212,11 @@ struct Span {
     text: Option<String>,
 }
 
+/// [`check`] of a workspace that compiles: fixes are kept only while it does.
+fn check_built(configuration: &Configuration) -> Result<Report, Error> {
+    whole(check(configuration)?, "fix")
+}
+
 struct SettleState<'a> {
     configuration: &'a Configuration,
     root: &'a Path,
@@ -237,7 +242,7 @@ fn settle(state: &mut SettleState<'_>, trying: &[usize]) -> Result<(), Error> {
         &mut state.on_disk,
         &with,
     )?;
-    if let Ok(report) = check(state.configuration) {
+    if let Ok(report) = check_built(state.configuration) {
         state.kept.extend_from_slice(trying);
         state.last_ok = Some(report);
         return Ok(());

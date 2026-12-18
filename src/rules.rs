@@ -251,6 +251,31 @@ impl Lint {
             .find(|rule| rule.name == name)
             .map(|rule| rule.lint)
     }
+
+    /// Whether the rule's findings still hold when some packages did not compile and have
+    /// no facts: it reports what the code it looks at contains, never that nothing in the
+    /// workspace uses, calls, implements, instantiates or reads something. `long-file` does
+    /// not: a package whose dev-dependency failed has no test build to tell its inline
+    /// `#[cfg(test)]` modules apart.
+    #[must_use]
+    pub fn holds_on_partial_facts(self) -> bool {
+        matches!(
+            self,
+            Lint::ModuleCycle
+                | Lint::WideDirectory
+                | Lint::SilentError
+                | Lint::BlockingInAsync
+                | Lint::StringlyError
+                | Lint::StringlyMatchedError
+                | Lint::LogAndSwallow
+                | Lint::ErrorSourceErasure
+                | Lint::DetachedFallibleTask
+                | Lint::HeldAcrossAwait
+                | Lint::BoolLiteralArgument
+                | Lint::DuplicateBody
+                | Lint::UntypedJson
+        )
+    }
 }
 
 /// Every rule name, for error messages.

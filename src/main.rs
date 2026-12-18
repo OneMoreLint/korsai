@@ -13,7 +13,9 @@ fn write_stdout(text: &str, success: ExitCode) -> ExitCode {
 }
 
 fn exit_for(report: &korsai::Report) -> ExitCode {
-    if report.diagnostics.is_empty() {
+    if report.partial.is_some() {
+        ExitCode::from(2)
+    } else if report.diagnostics.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -59,6 +61,9 @@ fn main() -> ExitCode {
         },
         korsai::Request::Run => match korsai::check(&configuration) {
             Ok(report) => {
+                if let Some(partial) = &report.partial {
+                    eprintln!("korsai: {partial}");
+                }
                 if let Some(path) = &configuration.write_baseline {
                     eprintln!(
                         "korsai: recorded {} in {}",

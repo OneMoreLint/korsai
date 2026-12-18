@@ -5,7 +5,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-use super::cargo::{CargoCheck, toml_string};
+use super::cargo::{BuildFailure, CargoCheck, toml_string};
 use super::toolchain::{cargo_path, find_driver, resolve_sysroot, tool_path};
 use crate::BUG_REPORT_URL;
 use crate::config::Configuration;
@@ -15,6 +15,10 @@ use crate::models::schema::ModelsConfig;
 use crate::wire::{
     CrateFacts, PackageInfo, Role, StableHash, TargetInfo, TargetKind, WorkspacePlan,
 };
+
+/// korsai's own Cargo target directory, relative to the workspace root. Build scripts write
+/// their output (`OUT_DIR`) under it, so code `include!`d from there is generated.
+pub const TARGET_DIR: &str = "target/korsai";
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -77,6 +81,8 @@ fn enabled() -> bool {
 
 pub(super) struct LoadedWorkspace {
     pub(super) crates: Vec<CrateFacts>,
+    /// Set when some packages did not compile: `crates` holds the facts of the others.
+    pub(super) failure: Option<BuildFailure>,
     pub(super) publishable_packages: BTreeSet<String>,
     /// Publishable libraries that a registry would accept: `publish` names a registry, or the
     /// package has the `description` and `license` (or `license-file`) crates.io requires.
@@ -184,7 +190,7 @@ pub(super) fn load(
         collect_non_production_packages(&ws_members, &registry_packages);
     let dependencies = collect_dependencies(&ws_members, &dev_only_packages);
 
-    let target_dir = workspace_root.join("target").join("korsai");
+    let target_dir = workspace_root.join(TARGET_DIR);
     let config_hash = fingerprint(configuration);
     let facts_dir = target_dir.join("facts").join(format!("{config_hash:016x}"));
     fs::create_dir_all(&facts_dir).map_err(|e| {
@@ -262,6 +268,7 @@ pub(super) fn load(
     found.prune(&facts_dir);
     Ok(LoadedWorkspace {
         crates: found.crates,
+        failure: found.failure,
         publishable_packages,
         registry_packages,
         dev_only_packages,

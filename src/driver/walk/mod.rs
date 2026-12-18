@@ -299,6 +299,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             let top_level = self.keys.is_top_level_def(def_id.to_def_id());
             let generated = scan::is_generated(self.tcx, self.keys, item);
             if top_level {
+                // Records the file the item is written in, also an `include!`d file that holds
+                // nothing but `pub use` items, so that the facts of its items name a known file.
+                let scope = self.module_scope(def_id);
+                self.sites
+                    .position(item.span, &scope.module, scope.is_test());
                 self.each(|collector, cx| collector.top_item(cx, item, generated));
             }
             if generated {

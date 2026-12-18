@@ -13,7 +13,8 @@ use crate::diagnostic::Error;
 use models::schema::ModelsConfig;
 
 pub use crate::wire::TargetKind;
-pub use load::Located;
+pub use cargo::BuildFailure;
+pub use load::{Located, TARGET_DIR};
 pub use program::{
     BlockingCall, BodyHash, BoolArg, BoolArgVia, BoundKind, BoundSite, Callee, ClockContextKind,
     ClockUse, CrateAllow, DetachedTask, ErrorTextMatch, File, FileId, Forwarder, Gate,
@@ -30,20 +31,23 @@ pub fn locate(configuration: &Configuration) -> Result<Located, Error> {
     load::locate(configuration)
 }
 
+/// Compiles the workspace and merges its facts. Comes with the failure when some packages
+/// did not compile: the program then holds the facts of the others.
 pub fn analyze(
     located: Located,
     configuration: &Configuration,
     models: &ModelsConfig,
-) -> Result<Program, Error> {
+) -> Result<(Program, Option<BuildFailure>), Error> {
     let loaded = load::load(located, configuration, models)?;
-    Ok(merge::merge(
+    let program = merge::merge(
         loaded.crates,
         &loaded.publishable_packages,
         &loaded.registry_packages,
         &loaded.dev_only_packages,
         &loaded.build_only_packages,
         &loaded.dependencies,
-    ))
+    );
+    Ok((program, loaded.failure))
 }
 
 pub fn setup(target: Option<&str>) -> Result<(), Error> {

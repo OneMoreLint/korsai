@@ -6,6 +6,17 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A workspace in which some packages do not compile (a build script that needs a missing `protoc`, say) is no longer all or nothing: `korsai check` prints the errors and which packages failed, reports the findings of the rules that judge code where it is written (`silent-error`, `blocking-in-async`, `module-cycle`, ...) for the packages that compiled, skips the rules that need the whole workspace (`unwired-code`, `pub-without-workspace-user`, `shim-reexport`, ...), and still exits with code `2`. `korsai fix` and `--write-baseline` still need a workspace that compiles.
+- Facts wire format updated (`WIRE_VERSION` 53).
+
+### Fixed
+
+- Code that build scripts generate under `OUT_DIR` and that the workspace `include!`s is treated as generated: no finding is located in it any more (before, `silent-error`, `impl-away-from-type`, `tangle`, `unwired-code` and others reported in `target/korsai/debug/build/.../out/*.rs`), while what it calls still counts as used.
+- The errors korsai prints for a failed `cargo check` no longer include the `help:` suggestions of Cargo's warnings.
+- `shim-reexport`: a `pub use` in an `include!`d file that holds nothing else no longer comes out without a location, or merged with another such `pub use` on the same line and column; it points at the `pub use`, and is not reported when the file is build script output.
+
 ## [0.10.0] - 2026-12-18
 
 ### Changed

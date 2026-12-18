@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
@@ -38,9 +38,10 @@ pub(super) struct CargoCheck<'a> {
 }
 
 impl CargoCheck<'_> {
-    /// Runs `cargo check` and reads the facts of exactly the units it reported.
-    /// Fails when any unit failed, so leftovers of an earlier run never stand in
-    /// for code that no longer compiles.
+    /// Runs `cargo check` and reads the facts of exactly the units it reported, so
+    /// leftovers of an earlier run never stand in for code that no longer compiles.
+    /// When some units failed, the facts of the others come with the failure; fails
+    /// when no workspace unit compiled or the standard library is missing.
     pub(super) fn facts(
         &self,
         plan: &WorkspacePlan,
@@ -48,16 +49,23 @@ impl CargoCheck<'_> {
         facts_dir: &Path,
     ) -> Result<Facts, Error> {
         let build = self.run()?;
-        if !build.success {
-            return Err(Error::cargo(build.failure(members, self.configuration)));
-        }
         let units = build.units(
             plan,
             members,
             &self.target_dir,
             self.configuration.target.as_deref(),
         )?;
-        Ok(read_facts(units, facts_dir))
+        if build.success {
+            return Ok(read_facts(units, facts_dir, None));
+        }
+        if units.is_empty() || build.errors.iter().any(|e| e.missing_std.is_some()) {
+            return Err(Error::cargo(build.failure(members, self.configuration)));
+        }
+        let failure = BuildFailure {
+            packages: build.failed_packages(),
+            errors: build.errors(members),
+        };
+        Ok(read_facts(units, facts_dir, Some(failure)))
     }
 
     fn command(&self) -> Command {
@@ -298,8 +306,7 @@ impl Build {
         }
     }
 
-    /// The message for a failed `cargo check`: only the rustc errors (no
-    /// warnings), workspace crates first, then what Cargo itself reported.
+    /// The message for a `cargo check` that korsai cannot analyze at all.
     fn failure(&self, members: &HashMap<String, String>, configuration: &Configuration) -> String {
         if let Some(triple) = self.errors.iter().find_map(|e| e.missing_std.as_ref()) {
             let triple = if triple.is_empty() {
@@ -311,6 +318,15 @@ impl Build {
                 "korsai's toolchain has no standard library for `{triple}`; install it with `korsai setup --target {triple}`, or analyze for the host target"
             );
         }
+        format!(
+            "cargo check failed, so korsai cannot analyze the workspace:\n{}",
+            self.errors(members)
+        )
+    }
+
+    /// The rustc errors (no warnings), workspace crates first, then what Cargo
+    /// itself reported.
+    fn errors(&self, members: &HashMap<String, String>) -> String {
         let errors = self
             .errors
             .iter()
@@ -320,8 +336,7 @@ impl Build {
                     .iter()
                     .filter(|e| !members.contains_key(&e.package_id)),
             );
-        let mut text =
-            String::from("cargo check failed, so korsai cannot analyze the workspace:\n");
+        let mut text = String::new();
         let mut seen = HashSet::new();
         let mut hidden = 0usize;
         for error in errors {
@@ -352,6 +367,26 @@ impl Build {
             );
         }
         text.trim_end().to_owned()
+    }
+
+    /// The packages Cargo names as failed: those it could not compile and those whose
+    /// build script failed, plus any that rustc reported an error for.
+    fn failed_packages(&self) -> Vec<String> {
+        let mut packages: BTreeSet<String> = self
+            .errors
+            .iter()
+            .filter_map(|e| package_name(&e.package_id))
+            .map(str::to_owned)
+            .collect();
+        for line in self.stderr.lines() {
+            let rest = line
+                .strip_prefix("error: could not compile `")
+                .or_else(|| line.strip_prefix("error: failed to run custom build command for `"));
+            if let Some(name) = rest.and_then(|rest| rest.split([' ', '`']).next()) {
+                packages.insert(name.to_owned());
+            }
+        }
+        packages.into_iter().collect()
     }
 
     fn crashed_crate(&self, members: &HashMap<String, String>) -> Option<String> {
@@ -530,7 +565,18 @@ fn facts_file(crate_name: &str, artifact: &Path) -> Option<String> {
 pub(super) struct Facts {
     pub(super) crates: Vec<CrateFacts>,
     pub(super) stale: Vec<Unit>,
+    /// Set when `cargo check` failed for some units: the facts are of the others.
+    pub(super) failure: Option<BuildFailure>,
     files: HashSet<String>,
+}
+
+/// A `cargo check` that failed for some packages and compiled others.
+#[derive(Debug)]
+pub struct BuildFailure {
+    /// The packages Cargo could not compile or whose build script failed, sorted.
+    pub packages: Vec<String>,
+    /// The rustc errors and what Cargo itself reported.
+    pub errors: String,
 }
 
 impl Facts {
@@ -556,7 +602,7 @@ impl Facts {
     }
 }
 
-fn read_facts(units: Vec<Unit>, facts_dir: &Path) -> Facts {
+fn read_facts(units: Vec<Unit>, facts_dir: &Path, failure: Option<BuildFailure>) -> Facts {
     let files = units.iter().map(|unit| unit.facts_file.clone()).collect();
     let loaded = crate::parallel_map(&units, |unit| read_unit_facts(unit, facts_dir));
     let mut crates = Vec::new();
@@ -570,6 +616,7 @@ fn read_facts(units: Vec<Unit>, facts_dir: &Path) -> Facts {
     Facts {
         crates,
         stale,
+        failure,
         files,
     }
 }
@@ -625,7 +672,7 @@ fn cargo_errors(stderr: &str) -> String {
             in_warning = true;
             continue;
         }
-        if !line.starts_with(' ') && !line.is_empty() {
+        if !continues_diagnostic(line) {
             in_warning = false;
         }
         if in_warning || is_status_line(line) || is_backtrace_frame(line) {
@@ -634,6 +681,18 @@ fn cargo_errors(stderr: &str) -> String {
         lines.push(line);
     }
     lines.join("\n").trim().to_owned()
+}
+
+/// A line of a rendered diagnostic after its first: blank, indented, a `help:` or `note:`,
+/// or a numbered source line of a suggestion (`32 + [lints]`).
+fn continues_diagnostic(line: &str) -> bool {
+    line.is_empty()
+        || line.starts_with([' ', '|'])
+        || line.starts_with("help:")
+        || line.starts_with("note:")
+        || line.split_once(' ').is_some_and(|(number, _)| {
+            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// `  12:     0x1091dd7dc - symbol` and its `at file:line` continuation.
@@ -724,8 +783,17 @@ pub(super) fn toml_string(value: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::facts_file;
+    use super::{cargo_errors, facts_file};
     use crate::wire::facts_file_name;
+
+    #[test]
+    fn cargo_errors_drop_whole_warnings() {
+        let stderr = "warning: crates/a/Cargo.toml: no `[lints]` table\nhelp: to inherit `workspace.lints`, add:\n   |\n31 ~ ]\n32 + [lints]\n33 + workspace = true\n   |\nnote: see the manifest\nerror: failed to run custom build command for `a v0.1.0 (/ws/crates/a)`\n\nCaused by:\n  could not find `protoc`";
+        assert_eq!(
+            cargo_errors(stderr),
+            "error: failed to run custom build command for `a v0.1.0 (/ws/crates/a)`\n\nCaused by:\n  could not find `protoc`"
+        );
+    }
 
     #[test]
     fn facts_file_ignores_hex_looking_target_names_without_extra_filename() {
