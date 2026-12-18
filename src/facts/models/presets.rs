@@ -19,6 +19,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("eyre", include_str!("../../../models/eyre.toml")),
     ("flume", include_str!("../../../models/flume.toml")),
     ("futures", include_str!("../../../models/futures.toml")),
+    ("gpui", include_str!("../../../models/gpui.toml")),
     ("hmac", include_str!("../../../models/hmac.toml")),
     ("hyper", include_str!("../../../models/hyper.toml")),
     ("jiff", include_str!("../../../models/jiff.toml")),

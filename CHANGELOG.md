@@ -8,6 +8,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Added
 
+- A built-in `gpui` model: discarding the error of `WeakEntity::update`, `update_in` and `read_with`, of `WindowHandle` and `AnyWindowHandle` updates and reads, of `AsyncWindowContext::update` and `AppContext::update_window` is not a `silent-error` (the only error is that the entity or window is gone), and `BackgroundExecutor::spawn` and `AppContext::background_spawn` run their work off the window thread for `blocking-in-async`.
 - Crate models take `[panics] pure = [...]`: functions whose result depends only on their arguments. Built-in models list `regex::Regex::new` (a new `regex` model), `url::Url::parse`, `serde_json::from_str`, `toml::from_str` and `serde_yaml::from_str`.
 
 ### Changed
@@ -22,6 +23,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Fixed
 
+- `blocking-in-async`: a future handed to a call that a crate model lists under `offload` (`executor.spawn(async move { std::fs::read(..) })`) runs where that call runs its work, off the executor, and is no longer reported, as a closure handed to `spawn_blocking` already was not.
 - `panic-reachable-from-pub`: indexing that a proc macro writes with the span of a token of its input (`values[0]` placed at the attribute that asks for it) is treated as code of that macro, like such calls already are, instead of being reported in the user's code.
 - `synonym-function`: proc-macro entry points (`#[proc_macro_attribute]` functions that call one helper), exported symbols, and functions whose body only panics (`unimplemented!()`, `todo!()`) are no longer reported as synonyms: an entry point goes by its name, and a stub is not a second name for the panic.
 - `single-impl-trait`: a trait that a macro writes (a versioned copy of the user's trait that a proc macro adds, a helper trait a `macro_rules!` defines) is no longer reported, as `unwired-code` and `pub-without-workspace-user` already leave macro-written items out.

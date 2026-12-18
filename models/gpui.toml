@@ -1,0 +1,25 @@
+[crate]
+name = "gpui"
+version = ">=0.1, <0.4"
+
+# An entity or window handle held across an await may outlive what it points at: the only error of these
+# calls is that it is gone, and then there is nothing left to update or read.
+[silent_error]
+normal_err = [
+    "gpui::AnyWindowHandle::read",
+    "gpui::AnyWindowHandle::update",
+    "gpui::AppContext::update_window",
+    "gpui::AsyncWindowContext::update",
+    "gpui::WeakEntity::read_with",
+    "gpui::WeakEntity::update",
+    "gpui::WeakEntity::update_in",
+    "gpui::WindowHandle::read_with",
+    "gpui::WindowHandle::update",
+]
+
+# The background executor runs on a thread pool, off the thread that draws the windows.
+[blocking]
+offload = [
+    "gpui::AppContext::background_spawn",
+    "gpui::BackgroundExecutor::spawn",
+]
