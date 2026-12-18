@@ -4,7 +4,8 @@ use rustc_hir::def::{DefKind, Res};
 use rustc_hir::{
     BinOpKind, BindingMode, ByRef, Expr, ExprKind, HirId, Mutability, Node, PatKind, UnOp,
 };
-use rustc_middle::ty::{self, Ty, TyCtxt, TypeckResults};
+use rustc_middle::ty::{self, ScalarInt, Ty, TyCtxt, TypeVisitableExt, TypeckResults};
+use rustc_span::DUMMY_SP;
 
 use korsai::models::schema::ActiveModels;
 
@@ -449,15 +450,7 @@ impl<'tcx> Bounds<'_, 'tcx> {
                 LitKind::Int(value, _) => Some(value.get()),
                 _ => None,
             },
-            ExprKind::Path(ref qpath) => {
-                let Res::Def(DefKind::Const | DefKind::AssocConst, def_id) =
-                    self.typeck.qpath_res(qpath, expr.hir_id)
-                else {
-                    return None;
-                };
-                let value = self.tcx.const_eval_poly(def_id).ok()?;
-                Some(value.try_to_scalar_int()?.to_bits_unchecked())
-            }
+            ExprKind::Path(_) => Some(self.named_constant(expr)?.to_bits_unchecked()),
             ExprKind::Binary(op, left, right) => {
                 let (left, right) = (self.constant(left)?, self.constant(right)?);
                 match op.node {
@@ -474,6 +467,34 @@ impl<'tcx> Bounds<'_, 'tcx> {
             }
             _ => None,
         }
+    }
+
+    /// The value of the named constant that the path `expr` reads. A constant of a trait
+    /// counts only where the type that implements it is known: an implementation can override
+    /// the default, and without a default there is nothing to evaluate.
+    fn named_constant(&self, expr: &Expr<'_>) -> Option<ScalarInt> {
+        let ExprKind::Path(ref qpath) = expr.kind else {
+            return None;
+        };
+        let Res::Def(DefKind::Const | DefKind::AssocConst, def_id) =
+            self.typeck.qpath_res(qpath, expr.hir_id)
+        else {
+            return None;
+        };
+        let value = if self.tcx.trait_of_assoc(def_id).is_some() {
+            let args = self.typeck.node_args(expr.hir_id);
+            if args.has_param() || args.has_infer() || args.references_error() {
+                return None;
+            }
+            let typing_env = ty::TypingEnv::fully_monomorphized();
+            let instance = ty::Instance::try_resolve(self.tcx, typing_env, def_id, args).ok()??;
+            self.tcx
+                .const_eval_instance(typing_env, instance, DUMMY_SP)
+                .ok()?
+        } else {
+            self.tcx.const_eval_poly(def_id).ok()?
+        };
+        value.try_to_scalar_int()
     }
 
     /// `expr <= limit`, following at most two locals or conditions.
@@ -834,18 +855,8 @@ impl<'tcx> Bounds<'_, 'tcx> {
                     _ => None,
                 }
             }
-            ExprKind::Path(ref qpath) => {
-                let Res::Def(DefKind::Const | DefKind::AssocConst, def_id) =
-                    self.typeck.qpath_res(qpath, expr.hir_id)
-                else {
-                    return None;
-                };
-                let bits = self
-                    .tcx
-                    .const_eval_poly(def_id)
-                    .ok()?
-                    .try_to_scalar_int()?
-                    .to_bits_unchecked();
+            ExprKind::Path(_) => {
+                let bits = self.named_constant(expr)?.to_bits_unchecked();
                 match width {
                     ty::FloatTy::F32 => u32::try_from(bits)
                         .ok()
@@ -1126,11 +1137,8 @@ impl<'tcx> Bounds<'_, 'tcx> {
             ExprKind::Lit(lit) => matches!(lit.node, LitKind::Int(value, _) if value.get() != 0),
             ExprKind::DropTemps(inner) => self.positive(inner, hops),
             ExprKind::Path(ref qpath) => match self.typeck.qpath_res(qpath, expr.hir_id) {
-                Res::Def(DefKind::Const | DefKind::AssocConst, def_id) => self
-                    .tcx
-                    .const_eval_poly(def_id)
-                    .ok()
-                    .and_then(|value| value.try_to_scalar_int())
+                Res::Def(DefKind::Const | DefKind::AssocConst, _) => self
+                    .named_constant(expr)
                     .is_some_and(|scalar| scalar.to_int(scalar.size()) > 0),
                 Res::Local(local) if hops < 2 => immutable_let_init(self.tcx, local)
                     .is_some_and(|init| self.positive(init, hops + 1)),

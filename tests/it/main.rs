@@ -6003,3 +6003,79 @@ fn untyped_json_catches_chains_and_multi_key_extraction() {
         "untyped-json must not run under --profile slop"
     );
 }
+
+/// The functions `panic-reachable-from-pub` reports in a one-file crate `name` with `src`.
+fn panic_reach_keys_of(name: &str, src: &str) -> BTreeSet<String> {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n"
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("src/lib.rs"), src).unwrap();
+    reports(root, "panic-reachable-from-pub")
+        .into_iter()
+        .map(|d| d.key)
+        .collect()
+}
+
+const TRAIT_CONSTANTS_SRC: &str = r"
+pub trait Sized4 {
+    const N: usize = 4;
+}
+pub trait Unsized {
+    const N: usize;
+}
+pub struct Zero;
+impl Sized4 for Zero {
+    const N: usize = 0;
+}
+pub struct Four;
+impl Sized4 for Four {}
+pub struct Two;
+impl Sized4 for Two {
+    const N: usize = 2;
+}
+
+pub fn bad_generic_default<T: Sized4>(v: &[u8]) -> usize {
+    v.chunks(T::N).count()
+}
+
+pub fn bad_generic_without_default<T: Unsized>(v: &[u8]) -> usize {
+    v.chunks(T::N).count()
+}
+
+pub fn bad_overridden_zero(v: &[u8]) -> usize {
+    v.chunks(Zero::N).count()
+}
+
+pub fn good_inherited_default(v: &[u8]) -> usize {
+    v.chunks(Four::N).count()
+}
+
+pub fn good_overridden(v: &[u8]) -> usize {
+    v.chunks(<Two as Sized4>::N).count()
+}
+
+pub fn good_free_constant(v: &[u8]) -> usize {
+    const K: usize = 3;
+    v.chunks(K).count()
+}
+";
+
+/// A constant of a trait has the value of the implementation the call site picks, not the
+/// default of the trait, and one without a default (`T::N`) is not evaluated at all.
+#[test]
+fn panic_reachable_trait_constants_follow_the_implementation() {
+    assert_eq!(
+        panic_reach_keys_of("trait_constants", TRAIT_CONSTANTS_SRC),
+        BTreeSet::from([
+            "trait_constants::bad_generic_default".to_owned(),
+            "trait_constants::bad_generic_without_default".to_owned(),
+            "trait_constants::bad_overridden_zero".to_owned(),
+        ])
+    );
+}
