@@ -449,10 +449,16 @@ fn delete_use_at(
             whole_lines(text, head, end + 1)
         }
         // `B, ` up to the next name.
-        ('{' | ',', ',') => {
+        (previous @ ('{' | ','), ',') => {
             let comma = to + (after.len() - next.len()) + 1;
             let rest = text.get(comma..)?;
-            Some((from, comma + (rest.len() - rest.trim_start().len())))
+            let following = rest.trim_start();
+            if previous == ',' && following.starts_with('}') {
+                // The last name, with a trailing comma: from the comma before it, so the
+                // `}` keeps its place.
+                return Some((before.len(), comma));
+            }
+            Some((from, comma + (rest.len() - following.len())))
         }
         // `, B` after the last but one.
         (',', '}') => Some((before.len() - 1, to)),
@@ -818,6 +824,8 @@ mod tests {
         assert_eq!(without(group, "E"), "pub use b::{C, D};\n");
         let lines = "pub use b::{\n    C,\n    D,\n};\n";
         assert_eq!(without(lines, "C"), "pub use b::{\n    D,\n};\n");
+        assert_eq!(without(lines, "D"), "pub use b::{\n    C,\n};\n");
+        assert_eq!(without("pub use b::{C, D,};\n", "D"), "pub use b::{C,};\n");
         assert_eq!(without("pub use b::{C};\n", "C"), "");
         assert_eq!(delete_use("pub use b::C as D;\n", 11, 12), None);
     }
