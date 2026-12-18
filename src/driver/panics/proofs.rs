@@ -38,8 +38,8 @@ use super::places::{
     CHECK_VIEWS, ForLoop, ITERS, Place, Range, UNWRAP_VIEWS, callee, calls, enumerated_receiver,
     for_loop, immutable_let_init, int_literal, is_immutable_binding, is_indexable_sequence,
     is_ok_or, is_variant_pattern, length_of, let_init, pattern_init, peel_try_desugar,
-    plain_immutable_binding, range, same_loop, seen, shared_use, unchanged_between, unchanged_in,
-    viewed,
+    plain_immutable_binding, range, same_loop, seen, shared_use, stable_between, unchanged_between,
+    unchanged_in, viewed,
 };
 use super::search::{Bound, Found, ascii_text_len, search_of};
 use crate::paths;
@@ -754,9 +754,17 @@ fn term_of<'tcx>(
             let Res::Local(local) = path.res else {
                 return None;
             };
+            // The local holds what its initializer read when the `let` ran: a length or a
+            // variable that has changed since is not what the local holds.
             if hops < 2
                 && let Some(init) = immutable_let_init(tcx, local)
                 && let Some(term) = term_of(tcx, typeck, init, hops + 1, models)
+                && match &term.base {
+                    Base::Zero => true,
+                    Base::Var(place) | Base::Len(place) => {
+                        stable_between(tcx, typeck, place, init, expr)
+                    }
+                }
             {
                 return Some(term);
             }

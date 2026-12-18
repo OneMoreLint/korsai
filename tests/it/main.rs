@@ -6109,3 +6109,56 @@ fn panic_reachable_reads_only_range_literals() {
         BTreeSet::from(["range_calls::bad_range_from_call".to_owned()])
     );
 }
+
+const STALE_LOCALS_SRC: &str = r"
+pub fn bad_length_read_before_truncate(v: &mut Vec<u8>) -> usize {
+    let n = v.len();
+    v.truncate(1);
+    v[..n].len()
+}
+
+pub fn bad_length_read_before_clear(v: &mut Vec<u8>, i: usize) -> u8 {
+    let n = v.len();
+    v.clear();
+    if i < n { v[i] } else { 0 }
+}
+
+pub fn bad_index_copied_before_change(v: &[u8], mut i: usize) -> u8 {
+    let j = i;
+    i += 5;
+    if j < v.len() { v[i] } else { 0 }
+}
+
+pub fn good_length_local(v: &[u8], i: usize) -> u8 {
+    let n = v.len();
+    if i < n { v[i] } else { 0 }
+}
+
+pub fn good_length_local_loop(v: &[u8]) -> u32 {
+    let n = v.len();
+    let mut sum = 0;
+    for i in 0..n {
+        sum += u32::from(v[i]);
+    }
+    sum
+}
+
+pub fn good_length_local_prefix(v: &mut Vec<u8>) -> usize {
+    let n = v.len();
+    v[0..0].len() + v[..n].len()
+}
+";
+
+/// A local bound to `v.len()` or to another variable holds the value from when the `let` ran:
+/// a change to the place between the `let` and the read leaves the local behind.
+#[test]
+fn panic_reachable_locals_hold_the_value_of_their_let() {
+    assert_eq!(
+        panic_reach_keys_of("stale_locals", STALE_LOCALS_SRC),
+        BTreeSet::from([
+            "stale_locals::bad_index_copied_before_change".to_owned(),
+            "stale_locals::bad_length_read_before_clear".to_owned(),
+            "stale_locals::bad_length_read_before_truncate".to_owned(),
+        ])
+    );
+}
