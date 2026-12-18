@@ -22,6 +22,7 @@ All notable changes to `korsai` are documented here. The format follows
 
 ### Fixed
 
+- `single-impl-trait`: a trait that a macro writes (a versioned copy of the user's trait that a proc macro adds, a helper trait a `macro_rules!` defines) is no longer reported, as `unwired-code` and `pub-without-workspace-user` already leave macro-written items out.
 - `single-impl-trait`: implementations of two traits of one name (`alpha::Config` and `beta::Config`, `fmt::Write` and `io::Write`) for one type in one module are no longer merged into one, which reported the second trait as having no implementation or no test double. `impl-away-from-type` and `single-instantiation-generic` see both implementations too.
 - Code that build scripts generate under `OUT_DIR` and that the workspace `include!`s is treated as generated: no finding is located in it any more (before, `silent-error`, `impl-away-from-type`, `tangle`, `unwired-code` and others reported in `target/korsai/debug/build/.../out/*.rs`), while what it calls still counts as used.
 - The errors korsai prints for a failed `cargo check` no longer include the `help:` suggestions of Cargo's warnings.

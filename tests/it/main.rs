@@ -1563,6 +1563,15 @@ fn single_impl_trait_tells_traits_of_one_name_apart() {
     assert_eq!(keys, ["app::gamma::Lonely"]);
 }
 
+/// A trait that a macro writes is not reported: the user cannot change one use of the macro.
+/// The handwritten trait beside it still is.
+#[test]
+fn single_impl_trait_skips_macro_written_traits() {
+    let found = reports(workspace("single_impl_macro", None), "single-impl-trait");
+    let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(keys, ["app::Handwritten"]);
+}
+
 #[test]
 fn single_impl_trait_skips_extension_traits_and_generic_impls() {
     let found = reports(workspace("prec_traits", None), "single-impl-trait");
