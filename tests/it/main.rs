@@ -6003,3 +6003,25 @@ fn untyped_json_catches_chains_and_multi_key_extraction() {
         "untyped-json must not run under --profile slop"
     );
 }
+
+#[test]
+fn fake_implementation_reads_only_the_comments_right_above_a_stub() {
+    // `answer` sits under `const BASE: u32 = 40; /* .. */`: a code line, so the scan for the
+    // comments above it stops there and the `TODO` in `retries` is not its marker.
+    let found = reports(
+        workspace("stub_trailing_block", None),
+        "fake-implementation",
+    );
+    let keys: BTreeSet<&str> = found
+        .iter()
+        .map(|diagnostic| diagnostic.key.as_str())
+        .collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from(["stub_trailing_block::Answer::oracle"])
+    );
+    assert_eq!(
+        report(&found, "stub_trailing_block::Answer::oracle").evidence,
+        ["its comment calls it a placeholder: \"Placeholder until the oracle service exists.\""]
+    );
+}
