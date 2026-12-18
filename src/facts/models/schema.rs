@@ -59,6 +59,9 @@ pub struct PanicsModel {
     pub slice_types: BTreeSet<String>,
     /// Methods converting `Option<T>` -> `Result<T, E>` preserving the inner value (`anyhow::Context::context`, ...).
     pub context_methods: BTreeSet<String>,
+    /// Calls whose result depends only on their arguments (`regex::Regex::new`, ...): an
+    /// `unwrap` of one with constant arguments fails on every run or on none.
+    pub pure: BTreeSet<String>,
 }
 
 /// Model rules for `silent-error`, `log-and-swallow`, and `error-source-erasure`.
@@ -159,6 +162,7 @@ impl_rule_section!(PanicsModel {
     len_methods,
     slice_types,
     context_methods,
+    pure,
 });
 impl_rule_section!(SilentErrorModel {
     normal_err,

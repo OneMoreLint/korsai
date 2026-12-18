@@ -4,3 +4,9 @@ version = "*"
 
 [silent_error]
 strict_errors = ["serde_json::Error"]
+
+[panics]
+pure = [
+    "serde_json::from_slice",
+    "serde_json::from_str",
+]

@@ -146,6 +146,9 @@ pub struct RawPanicSite {
     /// Whether the site is `.expect(...)` / `.expect_err(...)` with a non-empty reason.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expect_with_reason: bool,
+    /// The input is built from constants by `const fn`s only, so a `const` item can hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub const_input: bool,
     /// The workspace `macro_rules!` whose body writes the panic, where the site is a call of
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

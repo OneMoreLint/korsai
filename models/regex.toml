@@ -1,0 +1,11 @@
+[crate]
+name = "regex"
+version = ">=1.0, <2.0"
+
+[panics]
+pure = [
+    "regex::Regex::new",
+    "regex::RegexSet::new",
+    "regex::bytes::Regex::new",
+    "regex::bytes::RegexSet::new",
+]

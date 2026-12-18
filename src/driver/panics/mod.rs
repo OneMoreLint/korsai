@@ -1,4 +1,5 @@
 pub mod bounds;
+mod constant;
 pub mod json;
 pub mod places;
 pub mod proofs;
@@ -264,6 +265,8 @@ pub struct PanickingCall {
     pub call: String,
     pub error_type: Option<String>,
     pub expect_with_reason: bool,
+    /// The input is built from constants by `const fn`s only, so a `const` item can hold it.
+    pub const_input: bool,
 }
 
 struct CallCtx<'a, 'tcx> {
@@ -349,6 +352,22 @@ pub fn panicking_call<'tcx>(
     if harmless {
         return None;
     }
+    // The same input on every run: a failure shows on the first run, and none can come later.
+    let constant = typeck
+        .filter(|_| !path.starts_with("core::cell::RefCell::"))
+        .and_then(|typeck| {
+            constant::input(
+                tcx,
+                typeck,
+                call,
+                def_id,
+                kind == WirePanicKind::Unwrap,
+                models,
+            )
+        });
+    if constant == Some(constant::Constant::Pure) {
+        return None;
+    }
     let receiver_ty = typeck.zip(receiver).map(|(t, r)| t.expr_ty(r));
     let error_type = if kind == WirePanicKind::Unwrap && spared == Spared::Checked {
         receiver_ty.and_then(|ty| result_error_type(tcx, ty))
@@ -368,6 +387,7 @@ pub fn panicking_call<'tcx>(
         call: label(path, span),
         error_type,
         expect_with_reason: is_expect_with_reason(path, first),
+        const_input: constant.is_some(),
     })
 }
 
@@ -389,6 +409,7 @@ fn panic_macro_call(span: Span) -> PanickingCall {
         call: label,
         error_type: None,
         expect_with_reason: false,
+        const_input: false,
     }
 }
 

@@ -47,6 +47,7 @@ impl Panics {
             call: hit.call,
             error_type: hit.error_type,
             expect_with_reason: hit.expect_with_reason,
+            const_input: hit.const_input,
             written_in,
             closure: enclosing_closure(cx, at),
             cfg_features: cx.scope.cfg_features(),
@@ -166,6 +167,7 @@ impl<'tcx> Collector<'tcx> for Panics {
                 call: "indexing".to_owned(),
                 error_type: None,
                 expect_with_reason: false,
+                const_input: false,
             },
         );
     }

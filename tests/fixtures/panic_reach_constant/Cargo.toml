@@ -1,0 +1,6 @@
+[workspace]
+members = ["app", "dep"]
+resolver = "3"
+
+[workspace.metadata.korsai.models.panics]
+pure = ["dep::parse"]

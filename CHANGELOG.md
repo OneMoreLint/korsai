@@ -6,13 +6,18 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Crate models take `[panics] pure = [...]`: functions whose result depends only on their arguments. Built-in models list `regex::Regex::new` (a new `regex` model), `url::Url::parse`, `serde_json::from_str`, `toml::from_str` and `serde_yaml::from_str`.
+
 ### Changed
 
+- `panic-reachable-from-pub`: an `unwrap`/`expect` or a panicking library call whose input is the same on every run is no longer reported when a function that is not a `const fn` computes it (`"127.0.0.1".parse::<Ipv4Addr>().unwrap()`, `Regex::new("^a+$").unwrap()`, `serde_json::from_str(DEFAULTS).unwrap()`): it fails on the first run or never. Constant input is built from literals, `const` items and immutable locals through operators, `vec!`, stable `const fn`s, the parsing and conversion traits and the `pure` calls of crate models. When only `const fn`s compute it (`NonZeroU32::new(LIMIT).unwrap()`), the finding stays and its fix says to compute the value in a named `const` (which `cargo check` evaluates) or in `const { .. }`. Parameters, statics, `mut` locals and calls such as `std::env::var("HOME")` are input that can differ between runs and are reported as before. So is the `unwrap` of a `const` that is itself an `Option` or a `Result`, which some build leaves empty on purpose.
 - A workspace in which some packages do not compile (a build script that needs a missing `protoc`, say) is no longer all or nothing: `korsai check` prints the errors and which packages failed, reports the findings of the rules that judge code where it is written (`silent-error`, `blocking-in-async`, `module-cycle`, ...) for the packages that compiled, skips the rules that need the whole workspace (`unwired-code`, `pub-without-workspace-user`, `shim-reexport`, ...), and still exits with code `2`. `korsai fix` and `--write-baseline` still need a workspace that compiles.
 - `panic-reachable-from-pub`: code that a proc macro of another workspace crate writes is reported once, at the macro's definition, like a workspace `macro_rules!` body, instead of once per item the macro expands on.
 - `panic-reachable-from-pub`: one place of the source that a macro compiles into many functions (one impl per tuple arity with `impl_for_tuples`) is one finding, in the function closest to the public API, with the number of functions as evidence.
 - `panic-reachable-from-pub`: the message states what the rule checks: "`X` has a panic the compiler does not rule out (`Result::unwrap`), and the public `Y` reaches it", "the public `Y` has a panic the compiler does not rule out: `indexing`", and "`M` writes code with a panic the compiler does not rule out (...) into N functions", instead of "can panic", which read as a claim that the panic happens when a check elsewhere keeps it from happening. The fix of a poisoned lock says the same of its holder. Keys, and so baselines and inline suppressions, do not change.
-- Facts wire format updated (`WIRE_VERSION` 56).
+- Facts wire format updated (`WIRE_VERSION` 57).
 
 ### Fixed
 

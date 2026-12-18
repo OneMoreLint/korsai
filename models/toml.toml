@@ -12,6 +12,9 @@ strict_errors = [
 [crates.config]
 config_crates = ["toml"]
 
+[crates.panics]
+pure = ["toml::from_str"]
+
 [[crates]]
 name = "toml_edit"
 version = "*"

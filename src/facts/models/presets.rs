@@ -32,6 +32,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("quanta", include_str!("../../../models/quanta.toml")),
     ("rayon", include_str!("../../../models/rayon.toml")),
     ("redis", include_str!("../../../models/redis.toml")),
+    ("regex", include_str!("../../../models/regex.toml")),
     ("reqwest", include_str!("../../../models/reqwest.toml")),
     ("rusqlite", include_str!("../../../models/rusqlite.toml")),
     ("rustls", include_str!("../../../models/rustls.toml")),

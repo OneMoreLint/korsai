@@ -3136,7 +3136,6 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::header_past_end",
     "panic-reachable-from-pub app::header_shifted",
     "panic-reachable-from-pub app::header_unbounded",
-    "panic-reachable-from-pub app::huge_seconds",
     "panic-reachable-from-pub app::in_vendored_args",
     "panic-reachable-from-pub app::inclusive_guard",
     "panic-reachable-from-pub app::insert_second",
@@ -6196,6 +6195,46 @@ fn lock_patterns_skip_wildcards_and_rest() {
         assert!(
             text.contains("the lock is bound by a pattern"),
             "{key}: {text}"
+        );
+    }
+}
+
+/// A panic whose input is the same on every run is not reported when a function that is not a
+/// `const fn` computes it (a test that runs the code once shows the failure), and is reported
+/// with the fix to compute it in a constant when only `const fn`s do. Input that can differ
+/// between runs (a parameter, the environment, a file, a local that changes, a call that is not
+/// known to depend only on its arguments) is reported as before.
+#[test]
+fn panic_reachable_constant_input() {
+    let found = reports(
+        workspace("panic_reach_constant", None),
+        "panic-reachable-from-pub",
+    );
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "app::const_local",
+            "app::const_split",
+            "app::const_unwrap",
+            "app::environment",
+            "app::file",
+            "app::interior_mutability",
+            "app::mixed",
+            "app::mutable_local",
+            "app::not_modeled",
+            "app::optional_constant",
+            "app::parameter",
+        ])
+    );
+    for diagnostic in &found {
+        let constant = diagnostic.key.starts_with("app::const_");
+        assert_eq!(
+            diagnostic.fix.contains("const { .. }"),
+            constant,
+            "{}: {}",
+            diagnostic.key,
+            diagnostic.fix
         );
     }
 }
