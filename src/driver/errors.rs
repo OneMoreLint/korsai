@@ -17,7 +17,9 @@ use korsai::models::schema::ActiveModels;
 use crate::files::{short_snippet, split_comments};
 use crate::{hir_util, paths, types};
 
-fn is_proc_macro_crate(tcx: TyCtxt<'_>) -> bool {
+/// A `proc-macro = true` crate: its code runs inside the compiler, so a panic there is a
+/// compile error of the crate that uses the macro.
+pub(crate) fn is_proc_macro_crate(tcx: TyCtxt<'_>) -> bool {
     tcx.crate_types().contains(&CrateType::ProcMacro)
 }
 
