@@ -9,7 +9,7 @@ All notable changes to `korsai` are documented here. The format follows
 ### Changed
 
 - Public `korsai::Error` is now a structured enum preserving underlying `std::io::Error`, `toml::de::Error`, and `serde_json::Error` sources via `std::error::Error::source()`, and `korsai::render` returns `Result<String, Error>` instead of swallowing JSON/SARIF serialization failures.
-- CLI parsing now handles `check`, `fix`, and `setup` uniformly, rejects inline values on boolean flags (e.g. `--dry-run=false`, `--all-features=false`), rejects non-setup flags under `korsai setup`, and errors when both `[workspace.metadata.korsai]` and `[package.metadata.korsai]` are configured.
+- CLI parsing now uses `lexopt` (native `OsString` paths, `--` separator, attached `-F<features>`), handles `check`, `fix`, and `setup` uniformly, rejects inline values on boolean flags (e.g. `--dry-run=false`, `--all-features=false`), rejects non-setup flags under `korsai setup`, and errors when both `[workspace.metadata.korsai]` and `[package.metadata.korsai]` are configured.
 - Facts wire format updated (`WIRE_VERSION` 51) with compact bitflags and unused wire fields removed.
 
 ### Fixed
