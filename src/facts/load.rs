@@ -315,6 +315,7 @@ fn collect_non_production_packages(
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut has_bin: HashSet<&str> = HashSet::new();
     let mut dependents: HashMap<&str, Vec<(&str, DepKind)>> = HashMap::new();
+    let mut dependencies: HashMap<&str, Vec<(&str, DepKind)>> = HashMap::new();
     for (pkg, parent) in &ws_members.list {
         let parent = parent.as_str();
         if pkg
@@ -330,8 +331,21 @@ fn collect_non_production_packages(
                     .entry(child)
                     .or_default()
                     .push((parent, dep.kind));
+                dependencies
+                    .entry(parent)
+                    .or_default()
+                    .push((child, dep.kind));
             }
         }
+    }
+    // A dependent that only the crate's own tests build does not make the crate test or build
+    // code: the crate itself as a dev-dependency, or a test helper that depends back on it.
+    // Two crates that are each other's dev-dependency stay ambiguous and keep both edges.
+    for (&crate_name, deps) in &mut dependents {
+        let own_tests = test_build_of(crate_name, &dependencies);
+        deps.retain(|&(parent, kind)| {
+            parent != crate_name && (kind == DepKind::Dev || !own_tests.contains(parent))
+        });
     }
 
     let mut dev_only: HashSet<&str> = HashSet::new();
@@ -386,6 +400,36 @@ fn collect_non_production_packages(
         dev_only.into_iter().map(str::to_owned).collect(),
         build_only.into_iter().map(str::to_owned).collect(),
     )
+}
+
+/// The workspace crates that building `crate_name`'s tests compiles beyond its normal build:
+/// its dev-dependencies and what they depend on.
+fn test_build_of<'a>(
+    crate_name: &str,
+    dependencies: &HashMap<&str, Vec<(&'a str, DepKind)>>,
+) -> HashSet<&'a str> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut pending: Vec<&str> = dependencies
+        .get(crate_name)
+        .into_iter()
+        .flatten()
+        .filter(|&&(_, kind)| kind == DepKind::Dev)
+        .map(|&(child, _)| child)
+        .collect();
+    while let Some(next) = pending.pop() {
+        if !seen.insert(next) {
+            continue;
+        }
+        pending.extend(
+            dependencies
+                .get(next)
+                .into_iter()
+                .flatten()
+                .filter(|&&(_, kind)| kind != DepKind::Dev)
+                .map(|&(child, _)| child),
+        );
+    }
+    seen
 }
 
 struct WorkspaceTargets {
@@ -774,4 +818,100 @@ fn enabled_features<'a>(
         }
     }
     enabled
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::json;
+
+    use super::{Metadata, WorkspaceMembers, collect_non_production_packages};
+
+    /// A workspace member: name, target kind and `(dependency, kind)` edges.
+    type Member<'a> = (&'a str, &'a str, &'a [(&'a str, Option<&'a str>)]);
+
+    /// The workspace as `cargo metadata --no-deps` reports it.
+    fn metadata(packages: &[Member<'_>]) -> Metadata {
+        let packages: Vec<_> = packages
+            .iter()
+            .map(|&(name, kind, deps)| {
+                json!({
+                    "id": format!("path+file:///ws/{name}#0.1.0"),
+                    "name": name,
+                    "manifest_path": format!("/ws/{name}/Cargo.toml"),
+                    "targets": [{
+                        "name": name,
+                        "kind": [kind],
+                        "src_path": format!("/ws/{name}/src/lib.rs"),
+                    }],
+                    "dependencies": deps
+                        .iter()
+                        .map(|&(dep, kind)| json!({ "name": dep, "kind": kind }))
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let members: Vec<_> = packages.iter().map(|pkg| pkg["id"].clone()).collect();
+        serde_json::from_value(json!({
+            "workspace_root": "/ws",
+            "workspace_members": members,
+            "packages": packages,
+        }))
+        .unwrap()
+    }
+
+    fn non_production(metadata: &Metadata) -> (Vec<String>, Vec<String>) {
+        let members = WorkspaceMembers::from_metadata(metadata);
+        let (dev_only, build_only) = collect_non_production_packages(&members, &BTreeSet::new());
+        (
+            dev_only.into_iter().collect(),
+            build_only.into_iter().collect(),
+        )
+    }
+
+    #[test]
+    fn own_test_builds_do_not_make_a_library_test_or_build_code() {
+        // A library that names itself as a dev-dependency to switch features on in its tests.
+        let solo = metadata(&[("solo", "lib", &[("solo", Some("dev"))])]);
+        assert_eq!(non_production(&solo), (vec![], vec![]));
+
+        // A library whose test helper crate depends back on it.
+        let helper = metadata(&[
+            ("core", "lib", &[("core-testing", Some("dev"))]),
+            ("core-testing", "lib", &[("core", None)]),
+        ]);
+        assert_eq!(
+            non_production(&helper),
+            (vec!["core_testing".to_owned()], vec![])
+        );
+    }
+
+    #[test]
+    fn test_and_build_helpers_stay_non_production() {
+        let workspace = metadata(&[
+            (
+                "app",
+                "bin",
+                &[("helpers", Some("dev")), ("codegen", Some("build"))],
+            ),
+            ("helpers", "lib", &[("helpers", Some("dev"))]),
+            ("codegen", "lib", &[]),
+        ]);
+        assert_eq!(
+            non_production(&workspace),
+            (vec!["helpers".to_owned()], vec!["codegen".to_owned()])
+        );
+
+        // A test helper whose own tests use the library it helps test.
+        let mutual = metadata(&[
+            ("cli", "bin", &[("core", None)]),
+            ("core", "lib", &[("fixtures", Some("dev"))]),
+            ("fixtures", "lib", &[("core", Some("dev"))]),
+        ]);
+        assert_eq!(
+            non_production(&mutual),
+            (vec!["fixtures".to_owned()], vec![])
+        );
+    }
 }

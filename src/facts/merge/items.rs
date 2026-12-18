@@ -213,18 +213,11 @@ impl Merger {
         if entry.vis_scope.is_none() {
             entry.vis_scope = vis_scope;
         }
-        if !item.cfg_features.is_empty() {
-            let mut grew = false;
-            for feature in &item.cfg_features {
-                if !entry.cfg_features.contains(feature) {
-                    entry.cfg_features.push(feature.clone());
-                    grew = true;
-                }
-            }
-            if grew {
-                entry.cfg_features.sort();
-            }
-        }
+        // Definitions that share a key (`connect` of `impl Client<A>` and of `impl Client<B>`)
+        // need on only the features that every one of them needs.
+        entry
+            .cfg_features
+            .retain(|feature| item.cfg_features.contains(feature));
     }
 
     fn settle_item_gates(&mut self, gate_facts: &[ItemGateFacts<'_>]) {
@@ -274,4 +267,88 @@ fn has_test_ancestor(items: &[Item], initial_test: &[bool], mut cursor: Option<I
         cursor = items.get(parent.index()).and_then(|p| p.parent);
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use crate::facts::load::Dependencies;
+    use crate::wire::{
+        CanonicalKey, CrateFacts, ItemFlags, RawItem, RawModule, Role, WireItemKind, WireVis,
+    };
+
+    fn connect(line: u32, cfg_features: &[&str]) -> RawItem {
+        let key = CanonicalKey {
+            package: "app".to_owned(),
+            module: Vec::new(),
+            kind: WireItemKind::Function,
+            name: "Client::connect".to_owned(),
+        };
+        RawItem {
+            owner: Vec::new(),
+            key,
+            parent: None,
+            file: Some("src/lib.rs".to_owned()),
+            line,
+            column: 5,
+            flags: ItemFlags::EMPTY,
+            field: None,
+            crate_allow: None,
+            visibility: WireVis::Public,
+            vis_scope: None,
+            cfg_features: cfg_features.iter().map(|&f| f.to_owned()).collect(),
+            pub_at: None,
+            extent: None,
+            sig_types: Vec::new(),
+        }
+    }
+
+    /// `impl Client<Real> { pub fn connect() }` beside
+    /// `#[cfg(feature = "testing")] impl Client<Mock> { pub fn connect() }`: one key, two
+    /// definitions, and only one of them needs the dev-only feature.
+    fn dev_only_gate(items: Vec<RawItem>) -> Option<String> {
+        let krate = CrateFacts {
+            package: "app".to_owned(),
+            target_src: "src/lib.rs".to_owned(),
+            role: Some(Role::Normal),
+            modules: vec![RawModule {
+                path: Vec::new(),
+                file: Some("src/lib.rs".to_owned()),
+                lines: 20,
+                generated: false,
+                inline_in_file: None,
+                test_only: false,
+            }],
+            items,
+            ..CrateFacts::default()
+        };
+        let dependencies = Dependencies {
+            workspace_deps: BTreeMap::new(),
+            dev_only_features: BTreeMap::from([(
+                "app".to_owned(),
+                BTreeSet::from(["testing".to_owned()]),
+            )]),
+        };
+        let none = BTreeSet::new();
+        let program = super::super::merge(vec![krate], &none, &none, &none, &none, &dependencies);
+        let id = program.item_ids.values().next().copied()?;
+        program.dev_only_gate(id).map(str::to_owned)
+    }
+
+    #[test]
+    fn a_key_shared_by_definitions_is_gated_only_by_features_all_of_them_need() {
+        assert_eq!(
+            dev_only_gate(vec![connect(3, &[]), connect(9, &["testing"])]),
+            None
+        );
+        assert_eq!(
+            dev_only_gate(vec![connect(9, &["testing"]), connect(3, &[])]),
+            None
+        );
+        assert_eq!(
+            dev_only_gate(vec![connect(3, &["testing"]), connect(9, &["testing"])]).as_deref(),
+            Some("testing")
+        );
+    }
 }
