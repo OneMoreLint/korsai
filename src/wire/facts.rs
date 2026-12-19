@@ -149,6 +149,9 @@ pub struct RawPanicSite {
     /// The input is built from constants by `const fn`s only, so a `const` item can hold it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub const_input: bool,
+    /// The lookup in a collection that an `unwrap` or an `expect` takes the value out of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<WireLookup>,
     /// The workspace `macro_rules!` whose body writes the panic, where the site is a call of
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,6 +254,33 @@ pub enum WirePanicKind {
     Macro,
     Assert,
     Call,
+}
+
+/// The lookup in a collection that an `unwrap` or an `expect` takes the value out of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireLookup {
+    pub kind: WireLookupKind,
+    /// The lookup, as `Owner::name`: `slice::last`, `HashMap::get_mut`, `Iterator::find`.
+    pub method: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum WireLookupKind {
+    /// The first or the last item, or the largest or the smallest: `None` only when the
+    /// collection is empty.
+    End,
+    /// A search over a range without an end, which stops only when it finds an item.
+    Endless,
+    /// A search in a `const` or a `static` table.
+    Table,
+    /// A search in a `const` or a `static` table for a row that constants alone pick.
+    ConstTable,
+    /// A search for an item that a condition picks.
+    Search,
+    /// A key that the same function put in or looked up before.
+    KeySeen,
+    /// A key that the function did not put in or look up before: other code put it there.
+    Key,
 }
 
 /// A call of a trait method that the type checker resolves to a workspace implementation.

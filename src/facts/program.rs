@@ -4,11 +4,12 @@ use super::tree::{NodeId, Tree};
 pub use crate::wire::{
     BoolArgVia, ClockContextKind, ItemFlags, RawAwaitSite, RawCrateAllow as CrateAllow,
     ReexportKind, RefFlags, WireArgKind as ArgKind, WireFieldFacts as FieldFacts,
-    WireItemKind as ItemKind, WirePanicKind as PanicKind, WireVis as Visibility,
+    WireItemKind as ItemKind, WireLookupKind as LookupKind, WirePanicKind as PanicKind,
+    WireVis as Visibility,
 };
 use crate::wire::{
     CanonicalKey, RawConfigField, RawConfigUse, RawConversion, RawLayerFn, RawLayerType,
-    TargetKind, WireLayer, WireLock, WirePoint, WireSpan,
+    TargetKind, WireLayer, WireLock, WireLookup, WirePoint, WireSpan,
 };
 
 #[derive(Debug, Default)]
@@ -274,6 +275,8 @@ pub struct PanicSite {
     pub expect_with_reason: bool,
     /// The input is built from constants by `const fn`s only, so a `const` item can hold it.
     pub const_input: bool,
+    /// The lookup in a collection that an `unwrap` or an `expect` takes the value out of.
+    pub lookup: Option<WireLookup>,
     /// The workspace `macro_rules!` whose body the place is in, such as `dep::must!`.
     pub macro_body: Option<String>,
     /// The innermost closure that holds the place, inside its function.

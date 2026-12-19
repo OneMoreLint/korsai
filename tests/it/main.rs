@@ -6576,6 +6576,155 @@ fn panic_reachable_through_const_tables() {
     );
 }
 
+const LOOKUPS_SRC: &str = r#"
+use std::collections::HashMap;
+
+pub struct Cursors {
+    list: Vec<u32>,
+}
+
+impl Cursors {
+    pub fn primary(&self) -> u32 {
+        *self.list.last().expect("an editor has a cursor")
+    }
+}
+
+pub fn untitled(taken: &[String]) -> String {
+    (1..)
+        .map(|n| format!("Untitled-{n}"))
+        .find(|name| !taken.contains(name))
+        .expect("a free name")
+}
+
+const COLORS: &[(&str, u32)] = &[("run", 1), ("stop", 2)];
+
+pub fn color(icon: &str) -> u32 {
+    COLORS
+        .iter()
+        .find(|(name, _)| *name == icon)
+        .expect("every icon has a color")
+        .1
+}
+
+const LEVELS: &[(&str, u8)] = &[("info", 1), ("debug", 2)];
+
+pub fn info_level() -> u8 {
+    LEVELS.iter().find(|(name, _)| *name == "info").expect("info is a level").1
+}
+
+pub fn heads(heads: &[u32], count: usize) -> Vec<u32> {
+    let mut moved = heads.iter();
+    (0..count).map(|_| *moved.next().expect("one head per cursor")).collect()
+}
+
+pub fn carriage_return(text: &[u8]) -> usize {
+    text.iter().position(|byte| *byte == b'\r').expect("checked by the loop")
+}
+
+pub struct Docs {
+    open: HashMap<u32, String>,
+}
+
+impl Docs {
+    pub fn reopen(&mut self, id: u32) -> &mut String {
+        self.open.insert(id, String::new());
+        self.open.get_mut(&id).expect("just opened")
+    }
+
+    pub fn title(&self, id: u32) -> &str {
+        self.open.get(&id).expect("an open document")
+    }
+
+    pub fn newest(&self) -> u32 {
+        *self.open.keys().filter(|id| **id > 0).max().expect("a document")
+    }
+}
+
+pub fn section(key: &str) -> &str {
+    key.split('.').next().unwrap()
+}
+"#;
+
+/// An `unwrap` or an `expect` on a lookup in a collection gets the fix for the shape of that
+/// lookup, and a search of a constant table for a constant row the fix to let the compiler find
+/// it; the first item of `split` always exists, so it is no panic.
+#[test]
+fn panic_reachable_lookups_get_a_fix_for_their_shape() {
+    let root = workspace("prec_clock", None);
+    fs::remove_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"lookups\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/lib.rs"), LOOKUPS_SRC).unwrap();
+    let found = reports(root, "panic-reachable-from-pub");
+    let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
+    assert!(!keys.contains("lookups::section"), "{keys:?}");
+    for (key, evidence, fix) in [
+        (
+            "lookups::Cursors::primary",
+            "`slice::last` finds the collection empty",
+            "NonEmpty",
+        ),
+        (
+            "lookups::untitled",
+            "range without an end",
+            "`loop` that counts and `break`s",
+        ),
+        (
+            "lookups::color",
+            "finds no row of the table",
+            "make the key an enum",
+        ),
+        (
+            "lookups::info_level",
+            "finds no row of the table",
+            "give the row its own `const`",
+        ),
+        (
+            "lookups::carriage_return",
+            "`Iterator::position` finds nothing",
+            "instead of searching again",
+        ),
+        (
+            "lookups::Docs::reopen",
+            "`HashMap::get_mut` finds nothing for the key",
+            "entry(key).or_insert(..)",
+        ),
+        (
+            "lookups::Docs::title",
+            "`HashMap::get` finds nothing for the key",
+            "other code puts this key in",
+        ),
+        (
+            "lookups::Docs::newest",
+            "`Iterator::max` finds nothing",
+            "instead of searching again",
+        ),
+    ] {
+        let diagnostic = report(&found, key);
+        assert!(
+            diagnostic
+                .evidence
+                .iter()
+                .any(|line| line.contains(evidence)),
+            "{key}: {:?}",
+            diagnostic.evidence
+        );
+        assert!(diagnostic.fix.contains(fix), "{key}: {}", diagnostic.fix);
+        assert!(
+            !diagnostic.fix.contains("let a type carry"),
+            "{key}: {}",
+            diagnostic.fix
+        );
+    }
+    // `next` on an iterator the code keeps is a step of a walk, not the end of a collection.
+    let walk = report(&found, "lookups::heads");
+    assert!(walk.fix.contains("let a type carry"), "{}", walk.fix);
+    assert!(!walk.fix.contains("NonEmpty"), "{}", walk.fix);
+}
+
 const ARITHMETIC_BOUNDS_SRC: &str = r"
 pub struct Buffer {
     bytes: Vec<u8>,

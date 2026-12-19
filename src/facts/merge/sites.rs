@@ -155,6 +155,7 @@ impl Merger {
                         error_type: raw.error_type.clone(),
                         expect_with_reason: raw.expect_with_reason,
                         const_input: raw.const_input,
+                        lookup: raw.lookup.clone(),
                         macro_body,
                         closure: raw.closure,
                     });

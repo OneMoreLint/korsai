@@ -8,7 +8,7 @@ use super::report::{
     summarize_sites,
 };
 use super::{Diagnostic, Lint};
-use crate::facts::{FileId, ItemFlags, ItemId, PanicKind, PanicSite, Program};
+use crate::facts::{FileId, ItemFlags, ItemId, LookupKind, PanicKind, PanicSite, Program};
 use crate::models::normalize_crate_name;
 use crate::settings::{AllowPanic, PanicReachableOptions};
 use locks::{Locks, Row};
@@ -33,8 +33,24 @@ fn classify_call_panic(call: &str) -> CallPanic {
     }
 }
 
-fn when_it_panics(site: &PanicSite) -> &'static str {
-    match site.kind {
+fn when_it_panics(site: &PanicSite) -> String {
+    if let Some(lookup) = &site.lookup {
+        let method = &lookup.method;
+        return match lookup.kind {
+            LookupKind::End => format!("panics when `{method}` finds the collection empty"),
+            LookupKind::Endless => format!(
+                "panics if `{method}` over a range without an end returns `None`, which only its type allows"
+            ),
+            LookupKind::Table | LookupKind::ConstTable => {
+                format!("panics when `{method}` finds no row of the table")
+            }
+            LookupKind::Search => format!("panics when `{method}` finds nothing"),
+            LookupKind::KeySeen | LookupKind::Key => {
+                format!("panics when `{method}` finds nothing for the key")
+            }
+        };
+    }
+    let text = match site.kind {
         PanicKind::Unwrap => "panics on `None` or `Err`",
         PanicKind::Poisoned => "panics when an earlier holder of the lock panicked",
         PanicKind::Indexing => "panics when the index is out of bounds or the key is missing",
@@ -48,7 +64,8 @@ fn when_it_panics(site: &PanicSite) -> &'static str {
             }
             CallPanic::Other => "panics on some arguments",
         },
-    }
+    };
+    text.to_owned()
 }
 
 /// What a finding is about: the panics of one function, or those that one workspace
@@ -336,8 +353,29 @@ const REFCELL_FIX: &str = "keep the `RefCell` borrow out of reentrant calls (clo
 /// How to avoid a `Duration::from_secs_f32` / `from_secs_f64` panic.
 const DURATION_FIX: &str = "use `Duration::try_from_secs_f32` / `Duration::try_from_secs_f64` and propagate the error, or build the duration from integer units (`from_millis`, `from_secs`)";
 
+/// How to hold an item that a collection always has without an `Option`.
+const END_FIX: &str = "a collection that always holds an item says so in its type: keep that item outside the list (`struct NonEmpty<T> { first: T, rest: Vec<T> }`), so the first or the last item needs no `Option`, or take the list apart where the code knows that it is not empty (`split_first`, `split_last`, a slice pattern such as `[first, ..]`, a `fold` that starts from the first item)";
+
+/// How to search a range without an end without an `Option`.
+const ENDLESS_FIX: &str = "a search over a range without an end always finds an item, but its type is still an `Option`: write it as a `loop` that counts and `break`s with the value, which has the type of the value";
+
+/// How to turn a table that must hold every case into code the compiler checks.
+const TABLE_FIX: &str = "a table that must have a row for every case is a `match`: make the key an enum and write the table as a `match` over it (a `const fn` where constants need it), so a missing case stops the build instead of the program";
+
+/// How to let the compiler find a row that constants alone pick.
+const CONST_TABLE_FIX: &str = "the table and the row the search picks are both constants, so the compiler can find the row: give the row its own `const` and build the table from it, or find it in a `const` item with a `const fn` that loops over the table (`while i < TABLE.len()`), so a missing row stops the build instead of the program";
+
+/// How to keep what a search found instead of searching again.
+const SEARCH_FIX: &str = "carry what the code found from where it learned that the item is there (the item itself, or the index from `iter().enumerate()` or the first `position`) instead of searching again, or handle `None` where no earlier code found the item";
+
+/// How to use the first lookup of a key instead of a second one.
+const KEY_SEEN_FIX: &str = "use what the first call on the collection returned instead of a second lookup: `entry(key).or_insert(..)` gives the `&mut` to the value it put in, `if let Some(value) = map.get_mut(&key)` or `let Some(value) = .. else { .. }` replaces a `contains_key` check and the lookup after it, and `iter_mut` or `values_mut` give each value with its key";
+
+/// How to handle a key that other code puts in.
+const KEY_FIX: &str = "other code puts this key in, and nothing ties the two together: handle a missing key here (`let Some(value) = .. else { return .. }`, or show nothing the way the caller expects), or keep the value with what holds the key (in one struct, or pass the value instead of the key) so the two cannot drift apart";
+
 /// How to let the compiler compute a value that only `const fn`s build from constants.
-const CONST_FIX: &str = "compute the constant input where the compiler checks it: move the expression into a named `const` item, which `cargo check` evaluates, or wrap it in `const { .. }`, which the build evaluates; a value that cannot be built then stops the build instead of the program";
+const CONST_FIX: &str = "compute the constant input where the compiler checks it: move the expression into a named `const` item, which `cargo check` evaluates, or wrap it in `const { .. }`, which the build evaluates (`Option::unwrap` and `Option::expect` run there since Rust 1.83: `const { NonZeroUsize::new(20).unwrap() }`, and `NonZeroU32::MIN` is the one); a value that cannot be built then stops the build instead of the program";
 
 /// What the analysis of the locks says about the poisoned-lock sites of a finding.
 struct LockAnalysis {
@@ -406,9 +444,14 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) 
     let mut has_type = false;
     let mut has_poisoned = false;
     let mut has_const = false;
+    let mut lookups: BTreeSet<LookupKind> = BTreeSet::new();
     for site in found {
         if site.const_input {
             has_const = true;
+            continue;
+        }
+        if let Some(lookup) = &site.lookup {
+            lookups.insert(lookup.kind);
             continue;
         }
         match site.kind {
@@ -422,16 +465,34 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) 
             PanicKind::Poisoned => has_poisoned = true,
         }
     }
-    let shapes: Vec<&str> = [
-        (has_index, INDEX_FIX),
-        (has_type, TYPE_FIX),
-        (has_refcell, REFCELL_FIX),
-        (has_duration, DURATION_FIX),
-        (has_const, CONST_FIX),
-    ]
-    .into_iter()
-    .filter_map(|(matched, text)| matched.then_some(text))
-    .collect();
+    let lookup_fix = |kind: LookupKind| match kind {
+        LookupKind::End => END_FIX,
+        LookupKind::Endless => ENDLESS_FIX,
+        LookupKind::Table => TABLE_FIX,
+        LookupKind::ConstTable => CONST_TABLE_FIX,
+        LookupKind::Search => SEARCH_FIX,
+        LookupKind::KeySeen => KEY_SEEN_FIX,
+        LookupKind::Key => KEY_FIX,
+    };
+    let lookup_fixes: Vec<&str> = lookups.iter().map(|&kind| lookup_fix(kind)).collect();
+    let can_fail = has_index
+        || has_type
+        || lookups.contains(&LookupKind::Search)
+        || lookups.contains(&LookupKind::Key);
+    let shapes: Vec<&str> = [(has_index, INDEX_FIX), (has_type, TYPE_FIX)]
+        .into_iter()
+        .filter_map(|(matched, text)| matched.then_some(text))
+        .chain(lookup_fixes)
+        .chain(
+            [
+                (has_refcell, REFCELL_FIX),
+                (has_duration, DURATION_FIX),
+                (has_const, CONST_FIX),
+            ]
+            .into_iter()
+            .filter_map(|(matched, text)| matched.then_some(text)),
+        )
+        .collect();
     let lock_fix = lock_fix.unwrap_or(LOCK_FIX);
     if shapes.is_empty() {
         return if has_poisoned {
@@ -442,7 +503,7 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) 
             )
         };
     }
-    let general = if has_index || has_type {
+    let general = if can_fail {
         format!(
             "in `{subject}`, {}; where real input can fail it, return the failure as an `Option` or a `Result` and pass it up to `{root}` (`get`, `checked_*`, `?`)",
             shapes.join("; ")
@@ -597,6 +658,7 @@ mod tests {
             error_type: None,
             expect_with_reason: false,
             const_input: false,
+            lookup: None,
             closure: None,
             macro_body: None,
         };

@@ -50,9 +50,23 @@ Reshape invariants into types and iterators first so the compiler enforces themâ
 | an `Option` is always `Some` in one state | an enum whose variant for that state holds the value |
 | a `match` arm is `unreachable!` | a type with only the reachable cases |
 
+An `unwrap` or `expect` on a lookup in a collection gets the fix for the shape of the lookup, and its evidence names the lookup (`` `Option::expect` panics when `HashMap::get_mut` finds nothing for the key ``):
+
+| The lookup | The fix |
+|---|---|
+| `first`, `last`, `pop`, `front`, `max`, `min`, `reduce`, `iter().next()` | the collection is never empty: keep that item outside the list (`struct NonEmpty<T> { first: T, rest: Vec<T> }`), or take the list apart where the code knows it is not empty (`split_first`, `[first, ..]`, a `fold` from the first item) |
+| `find` or `position` over a range without an end (`(1..).map(..).find(..)`) | a `loop` that counts and `break`s with the value |
+| `find` or `position` in a `const` or `static` table | make the key an enum and the table a `match` over it |
+| the same, for a row that constants alone pick (`TABLE.iter().find(\|row\| row.id == "features")`) | give the row its own `const`, or find it in a `const` with a `const fn`: a missing row stops the build |
+| `find`, `position`, `find_map`, or an end after `filter` | carry the item or the index found the first time instead of searching again |
+| `get`, `get_mut` or `remove` of a key that the function put in or looked up before | the `&mut` from `entry(key).or_insert(..)`, or `if let Some(..) = map.get_mut(&key)` instead of a check and a second lookup |
+| `get`, `get_mut` or `remove` of a key that other code put in | handle a missing key here, or keep the value with what holds the key |
+
+`next` on an iterator that the code keeps (`let mut it = v.iter(); .. it.next().unwrap()`) is a step of a walk, not a lookup: `zip` or the value of a `peek` replaces it. `text.split(..).next()` is not reported: a text without the separator is its own first item.
+
 - Where external input can fail, return `Option`/`Result` and propagate with `?` (`get`, `checked_*`).
 - For `Mutex::lock` / `RwLock::read`/`write` poisoning, make the code that runs under the lock unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops. `expect` on the lock result can stay. Keep `unwrap` only if a holder of the lock panics on purpose and stopping is safer than a read of the broken data.
-- Where only `const fn`s compute a constant input (`NonZeroU32::new(LIMIT).unwrap()`), compute it where the compiler checks it: in a named `const` item, which `cargo check` evaluates, or in `const { .. }`, which the build evaluates.
+- Where only `const fn`s compute a constant input (`NonZeroU32::new(LIMIT).unwrap()`), compute it where the compiler checks it: in a named `const` item, which `cargo check` evaluates, or in `const { .. }`, which the build evaluates. `Option::unwrap` and `Option::expect` run in a constant since Rust 1.83 (`const { NonZeroUsize::new(20).unwrap() }`), and `NonZeroU32::MIN` is the one.
 - Suppress only for contracts outside the workspace or constants that a function korsai does not know parses at run time (or list that function under `pure` in a crate model), not for checks elsewhere in the code.
 
 ### Poisoned locks: the fix follows the code under the guard
