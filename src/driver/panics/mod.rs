@@ -1,6 +1,7 @@
 pub mod bounds;
 mod constant;
 pub mod json;
+mod lookup;
 pub mod places;
 pub mod proofs;
 mod search;
@@ -40,7 +41,7 @@ use rustc_span::hygiene::{ExpnId, SyntaxContext, Transparency};
 use rustc_span::{ExpnKind, MacroKind, Span, Symbol, sym};
 
 use korsai::models::schema::ActiveModels;
-use korsai::wire::WirePanicKind;
+use korsai::wire::{WireLookup, WirePanicKind};
 
 use crate::{hir_util, paths};
 use bounds::Bounds;
@@ -267,6 +268,8 @@ pub struct PanickingCall {
     pub expect_with_reason: bool,
     /// The input is built from constants by `const fn`s only, so a `const` item can hold it.
     pub const_input: bool,
+    /// The lookup in a collection that an `unwrap` or an `expect` takes the value out of.
+    pub lookup: Option<WireLookup>,
 }
 
 struct CallCtx<'a, 'tcx> {
@@ -388,6 +391,10 @@ pub fn panicking_call<'tcx>(
         error_type,
         expect_with_reason: is_expect_with_reason(path, first),
         const_input: constant.is_some(),
+        lookup: (kind == WirePanicKind::Unwrap && path.starts_with("core::option::"))
+            .then(|| typeck.zip(receiver))
+            .flatten()
+            .and_then(|(typeck, receiver)| lookup::lookup(tcx, typeck, receiver)),
     })
 }
 
@@ -410,6 +417,7 @@ fn panic_macro_call(span: Span) -> PanickingCall {
         error_type: None,
         expect_with_reason: false,
         const_input: false,
+        lookup: None,
     }
 }
 
@@ -484,6 +492,7 @@ fn holds_value<'tcx>(bounds: &Bounds<'_, 'tcx>, value: &'tcx Expr<'tcx>) -> bool
         || proofs::unwrap_proven(bounds.tcx, bounds.typeck, value, bounds.models)
         || writes_to_string(bounds.tcx, bounds.typeck, value)
         || is_infallible_call(bounds.tcx, bounds.typeck, value, bounds.models, 0)
+        || lookup::first_split(bounds.tcx, bounds.typeck, value)
 }
 
 /// A `Result` whose error type has no values (`Infallible`, `!`, an empty enum, or a

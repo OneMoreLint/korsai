@@ -50,9 +50,11 @@ Reshape invariants into types and iterators first so the compiler enforces themâ
 | an `Option` is always `Some` in one state | an enum whose variant for that state holds the value |
 | a `match` arm is `unreachable!` | a type with only the reachable cases |
 
+An `unwrap` or `expect` on a lookup in a collection (`get`, `last`, `find`, ...) is [`unwrap-on-lookup`](unwrap-on-lookup.md), with a fix for the shape of the lookup; this rule leaves it to that one, and reports it as before (with the same fix) only when `unwrap-on-lookup` does not run.
+
 - Where external input can fail, return `Option`/`Result` and propagate with `?` (`get`, `checked_*`).
 - For `Mutex::lock` / `RwLock::read`/`write` poisoning, make the code that runs under the lock unable to panic: check the input before you take the lock, let that code return an error instead of panicking, and send or notify after the guard drops. `expect` on the lock result can stay. Keep `unwrap` only if a holder of the lock panics on purpose and stopping is safer than a read of the broken data.
-- Where only `const fn`s compute a constant input (`NonZeroU32::new(LIMIT).unwrap()`), compute it where the compiler checks it: in a named `const` item, which `cargo check` evaluates, or in `const { .. }`, which the build evaluates.
+- Where only `const fn`s compute a constant input (`NonZeroU32::new(LIMIT).unwrap()`), compute it where the compiler checks it: in a named `const` item, which `cargo check` evaluates, or in `const { .. }`, which the build evaluates. `Option::unwrap` and `Option::expect` run in a constant since Rust 1.83 (`const { NonZeroUsize::new(20).unwrap() }`), and `NonZeroU32::MIN` is the one.
 - Suppress only for contracts outside the workspace or constants that a function korsai does not know parses at run time (or list that function under `pure` in a crate model), not for checks elsewhere in the code.
 
 ### Poisoned locks: the fix follows the code under the guard
@@ -89,7 +91,7 @@ A section is clean only when every expression is of a kind that cannot panic: re
 
 </details>
 
-- **Limitations:** No monomorphization (calls via generic bounds, `dyn Trait`, or fn pointers are missed); operators, `Deref`, `Drop`, arithmetic overflow, and division by zero are not tracked; trait methods only called externally are not roots unless exported; `#[allow(clippy::..)]`/`#[expect(clippy::..)]` do not silence findings; unmodeled foreign `Index` types (`Vec3`, `Rgba`), multi-hop search wrappers, `rev`/`zip`/`find_map` adapter chains, and loop invariants are not proven safe; `&mut` receiver uses (other than indexing or slice/array methods) invalidate bounds while raw-pointer aliasing is unseen.
+- **Limitations:** No monomorphization (calls via generic bounds, `dyn Trait`, or fn pointers are missed, except functions and closures held in a `const` table, which every function that reads the table reaches); operators, `Deref`, `Drop`, arithmetic overflow, and division by zero are not tracked; trait methods only called externally are not roots unless exported; `#[allow(clippy::..)]`/`#[expect(clippy::..)]` do not silence findings; unmodeled foreign `Index` types (`Vec3`, `Rgba`), multi-hop search wrappers, `rev`/`zip`/`find_map` adapter chains, and loop invariants are not proven safe; `&mut` receiver uses (other than indexing or slice/array methods) invalidate bounds while raw-pointer aliasing is unseen.
 
 ## Options
 

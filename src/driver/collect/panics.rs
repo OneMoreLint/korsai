@@ -1,12 +1,15 @@
+use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::{Expr, ExprKind, HirId, Node};
 use rustc_span::Span;
 
-use korsai::wire::{CrateFacts, RawDispatch, RawMacroBody, RawPanicSite, WirePanicKind, WireSpan};
+use korsai::wire::{
+    CrateFacts, RawDispatch, RawMacroBody, RawPanicSite, WireAccess, WirePanicKind, WireSpan,
+};
 
 use crate::panics::bounds::Bounds;
 use crate::panics::{self, Bound};
-use crate::walk::{Call, Collector, Cx};
+use crate::walk::{Call, Collector, Cx, Reference};
 use crate::{errors, hir_util};
 
 /// Places in production code that panic, and calls of trait methods that run a workspace
@@ -48,6 +51,7 @@ impl Panics {
             error_type: hit.error_type,
             expect_with_reason: hit.expect_with_reason,
             const_input: hit.const_input,
+            lookup: hit.lookup,
             written_in,
             closure: enclosing_closure(cx, at),
             cfg_features: cx.scope.cfg_features(),
@@ -79,8 +83,25 @@ fn enclosing_closure(cx: &Cx<'_, '_>, at: HirId) -> Option<WireSpan> {
     cx.sites.wire_span(span)
 }
 
+/// Whether the code is in a `static`: a closure there initializes it (`LazyLock::new(|| ..)`),
+/// once, and is out of scope.
+fn in_static(cx: &Cx<'_, '_>) -> bool {
+    cx.scope
+        .holder_def()
+        .is_some_and(|def| matches!(cx.tcx.def_kind(def), DefKind::Static { .. }))
+}
+
+/// Whether the code is in a `const`: a table of functions and closures (`const CHECKS: &[fn(&str)
+/// -> bool] = &[..]`) runs them when a function that reads it calls them.
+fn in_const_item(cx: &Cx<'_, '_>) -> bool {
+    cx.scope
+        .holder_def()
+        .is_some_and(|def| matches!(cx.tcx.def_kind(def), DefKind::Const | DefKind::AssocConst))
+}
+
 fn skipped(cx: &Cx<'_, '_>, span: Span) -> bool {
     cx.scope.is_test()
+        || in_static(cx)
         || cx.scope.debug_only()
         || errors::is_proc_macro_crate(cx.tcx)
         || panics::from_dependency_macro(cx.tcx, span, |def_id| cx.keys.is_workspace_def(def_id))
@@ -91,6 +112,13 @@ impl<'tcx> Collector<'tcx> for Panics {
         let written = |span| panics::as_expanded(cx.tcx, call.expr, span);
         if skipped(cx, written(call.expr.span)) {
             return;
+        }
+        // A call in a closure that a `const` holds runs where the closure is called.
+        if in_const_item(cx)
+            && !panics::in_const_context(cx.tcx, call.expr.hir_id)
+            && cx.keys.is_workspace_def(call.def_id)
+        {
+            self.dispatch(cx, call.def_id);
         }
         if let Some(hit) = panics::panicking_call(
             cx.tcx,
@@ -169,8 +197,25 @@ impl<'tcx> Collector<'tcx> for Panics {
                 error_type: None,
                 expect_with_reason: false,
                 const_input: false,
+                lookup: None,
             },
         );
+    }
+
+    fn reference(&mut self, cx: &mut Cx<'_, 'tcx>, reference: &Reference) {
+        // A function or another `const` that a `const` holds as a value, not one it calls while
+        // compiling (`const LIMIT: u32 = limit();`).
+        if reference.access == WireAccess::CopyOrRead
+            && in_const_item(cx)
+            && !cx.scope.is_test()
+            && let Res::Def(
+                DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::AssocConst,
+                def_id,
+            ) = reference.res
+            && cx.keys.is_workspace_def(def_id)
+        {
+            self.dispatch(cx, def_id);
+        }
     }
 
     fn finish(self: Box<Self>, facts: &mut CrateFacts) {

@@ -141,7 +141,7 @@ Plus the `architecture` rules (design opinions; see every rule page under [`docs
 |---|---|
 | **Visibility & boundaries** | [`pub-without-workspace-user`](docs/rules/pub-without-workspace-user.md) *(autofix)* · [`shim-reexport`](docs/rules/shim-reexport.md) *(autofix)* · [`field-leak`](docs/rules/field-leak.md) · [`impl-away-from-type`](docs/rules/impl-away-from-type.md) · [`dependency-for-one-item`](docs/rules/dependency-for-one-item.md) |
 | **Hollow & redundant APIs** | [`accessor-beside-pub-field`](docs/rules/accessor-beside-pub-field.md) *(autofix)* · [`synonym-function`](docs/rules/synonym-function.md) *(autofix)* · [`pass-through-layer`](docs/rules/pass-through-layer.md) · [`forwarding-wrapper`](docs/rules/forwarding-wrapper.md) · [`single-instantiation-generic`](docs/rules/single-instantiation-generic.md) · [`bool-literal-argument`](docs/rules/bool-literal-argument.md) |
-| **Error & return safety** | [`panic-reachable-from-pub`](docs/rules/panic-reachable-from-pub.md) · [`log-and-swallow`](docs/rules/log-and-swallow.md) · [`tuple-return-indexed`](docs/rules/tuple-return-indexed.md) · [`untyped-json`](docs/rules/untyped-json.md) |
+| **Error & return safety** | [`panic-reachable-from-pub`](docs/rules/panic-reachable-from-pub.md) · [`unwrap-on-lookup`](docs/rules/unwrap-on-lookup.md) · [`log-and-swallow`](docs/rules/log-and-swallow.md) · [`tuple-return-indexed`](docs/rules/tuple-return-indexed.md) · [`untyped-json`](docs/rules/untyped-json.md) |
 | **Cycles & layout** | [`module-cycle`](docs/rules/module-cycle.md) · [`tangle`](docs/rules/tangle.md) · [`wide-directory`](docs/rules/wide-directory.md) · [`long-file`](docs/rules/long-file.md) |
 
 ## Measured on real repositories

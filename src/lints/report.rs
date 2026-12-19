@@ -474,11 +474,20 @@ pub fn production_call_graph(
     edges: impl Iterator<Item = (ItemId, ItemId)>,
     allow_callee: impl Fn(&Item) -> bool,
 ) -> HashMap<ItemId, Vec<ItemId>> {
+    call_graph(program, edges, is_production_fn, allow_callee)
+}
+
+fn call_graph(
+    program: &Program,
+    edges: impl Iterator<Item = (ItemId, ItemId)>,
+    is_node: impl Fn(&Program, ItemId) -> bool,
+    allow_callee: impl Fn(&Item) -> bool,
+) -> HashMap<ItemId, Vec<ItemId>> {
     let mut callees: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
     for (caller, callee) in edges {
         if caller != callee
-            && is_production_fn(program, caller)
-            && is_production_fn(program, callee)
+            && is_node(program, caller)
+            && is_node(program, callee)
             && program.item(callee).is_some_and(&allow_callee)
         {
             callees.entry(caller).or_default().push(callee);
@@ -491,11 +500,24 @@ pub fn production_call_graph(
     callees
 }
 
-/// The production functions each production function calls, sorted and without repeats.
+/// The production functions and constants each production function calls or reads, and what
+/// a constant holds for its readers to call, sorted and without repeats. What else a constant
+/// references runs while compiling, and the driver leaves it out of the dispatches.
 pub fn production_callees(program: &Program) -> HashMap<ItemId, Vec<ItemId>> {
     let edges = reference_edges(program, RefFlags::TEST | RefFlags::DEBUG_ONLY)
+        .filter(|&(caller, _)| is_production_fn(program, caller))
         .chain(program.dispatches.iter().copied());
-    production_call_graph(program, edges, |_| true)
+    call_graph(program, edges, is_production_node, |_| true)
+}
+
+/// A production function, or a production `const` or `static` (`ItemKind::Constant`).
+pub fn is_production_node(program: &Program, id: ItemId) -> bool {
+    is_production_fn(program, id)
+        || program.item(id).is_some_and(|item| {
+            item.kind == ItemKind::Constant
+                && !item.is_test()
+                && program.dev_only_gate(id).is_none()
+        })
 }
 
 #[cfg(test)]

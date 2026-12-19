@@ -6,6 +6,20 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `unwrap-on-lookup` (architecture): an `unwrap` or `expect` on what a lookup in a collection returns (`get`, `get_mut`, `remove`, `first`, `last`, `pop`, `max`, `find`, `position`), in libraries and binaries, whether the public API reaches it or not. The fix follows the shape of the lookup, and the evidence names it. `first`, `last`, `pop` or `max` of a collection that is never empty: a type that holds the item outside the list. A search over a range without an end (`(1..).map(..).find(..)`): a `loop` that `break`s with the value. A search in a `const` or `static` table: an enum and a `match`; when constants alone pick the row, a `const` for the row or a `const fn` that finds it while compiling. Another search: carry what the first search found. `get_mut` after `insert` or `contains_key` in the same function: the `&mut` that `entry` returns, or `if let`. A key that other code puts in: handle its absence, or keep the value with what holds the key.
+
+### Changed
+
+- Facts wire format updated (`WIRE_VERSION` 60).
+- `panic-reachable-from-pub`: an `unwrap` or `expect` on a lookup in a collection is left to the new `unwrap-on-lookup`, which reports it in all production code. When `unwrap-on-lookup` does not run (`--only panic-reachable-from-pub`, or `enabled = false`), it is reported as before, with the fix for the shape of the lookup. The fix for constant input says that `Option::unwrap` and `Option::expect` run in `const { .. }` since Rust 1.83.
+
+### Fixed
+
+- `panic-reachable-from-pub`: `text.split(..).next().unwrap()` is no longer reported: a text without the separator is its own first item, so the `Option` always holds one.
+- `panic-reachable-from-pub`: a function or closure that a `const` table holds (`const CHECKS: &[(&str, fn(&str) -> bool)] = &[("skills", |dir| &dir[..15] == "..")]`) is reached from every function that reads the table, so a panic in it is reported, with the table in the call path. What a `const` calls while compiling (`const LIMIT: u32 = limit();`) and the closure of a `static` (`LazyLock::new(|| ..)`) still are not.
+
 ## [0.11.0] - 2026-12-18
 
 ### Added
