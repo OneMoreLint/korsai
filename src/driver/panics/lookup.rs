@@ -63,7 +63,8 @@ const SEARCHES: &[&str] = &[
     "core::str::rfind",
 ];
 
-/// Lookups by a key or an index.
+/// Lookups by a key. An index into a list (`slice::get`) is not a key that code puts in: the
+/// fix for indexing fits it.
 const KEYS: &[&str] = &[
     "std::collections::HashMap::get",
     "std::collections::HashMap::get_mut",
@@ -73,11 +74,6 @@ const KEYS: &[&str] = &[
     "alloc::collections::BTreeMap::get_mut",
     "alloc::collections::BTreeMap::get_key_value",
     "alloc::collections::BTreeMap::remove",
-    "core::slice::get",
-    "core::slice::get_mut",
-    "alloc::collections::VecDeque::get",
-    "alloc::collections::VecDeque::get_mut",
-    "alloc::collections::VecDeque::remove",
 ];
 
 /// Adapters that can leave out items, so the end of what they yield is a search.

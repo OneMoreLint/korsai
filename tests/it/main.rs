@@ -1303,6 +1303,17 @@ fn reports(root: PathBuf, lint: &str) -> Vec<korsai::Diagnostic> {
         .collect()
 }
 
+/// The findings of `panic-reachable-from-pub` alone, which then reports the `unwrap`s of
+/// lookups too.
+fn panic_reports(root: PathBuf) -> Vec<korsai::Diagnostic> {
+    run(&Configuration {
+        root,
+        only: vec![korsai::Lint::PanicReachableFromPub],
+        ..Configuration::default()
+    })
+    .unwrap()
+}
+
 fn report<'a>(found: &'a [korsai::Diagnostic], key: &str) -> &'a korsai::Diagnostic {
     found
         .iter()
@@ -2686,7 +2697,7 @@ fn every_finding_says_why_what_to_change_and_when_it_is_fine() {
             assert_finding_quality(&diagnostic);
         }
     }
-    assert_eq!(rules.len(), 29, "{rules:?}");
+    assert_eq!(rules.len(), 30, "{rules:?}");
 
     let found = diagnostics(workspace("prec_async", None));
     let direct = found
@@ -3269,7 +3280,7 @@ const PANIC_REACH_EVADE: &[&str] = &[
     "panic-reachable-from-pub app::wide",
     "panic-reachable-from-pub app::wide_byte",
     "panic-reachable-from-pub app::wide_prefix",
-    "panic-reachable-from-pub app::widest_unchecked",
+    "unwrap-on-lookup app::widest_unchecked",
     "panic-reachable-from-pub app::window_past",
     "panic-reachable-from-pub dep::must!",
     "untyped-json app::json_chain",
@@ -3284,7 +3295,7 @@ fn panic_reachable_from_pub() {
             &[
                 "panic-reachable-from-pub app::<Grid as Index<usize>>::index",
                 "panic-reachable-from-pub app::<Rows as Index<RangeFull>>::index",
-                "panic-reachable-from-pub app::<Wire as Codec>::decode",
+                "unwrap-on-lookup app::<Wire as Codec>::decode",
                 "panic-reachable-from-pub app::bounded",
                 "panic-reachable-from-pub app::digits",
                 "panic-reachable-from-pub app::fail",
@@ -4707,10 +4718,7 @@ fn panic_reachable_local_proofs_batch() {
     .unwrap();
     fs::write(root.join("src/lib.rs"), PANIC_PROOFS_BATCH_SRC).unwrap();
 
-    let found: BTreeSet<String> = reports(root, "panic-reachable-from-pub")
-        .into_iter()
-        .map(|d| d.key)
-        .collect();
+    let found: BTreeSet<String> = panic_reports(root).into_iter().map(|d| d.key).collect();
     assert_eq!(
         found,
         BTreeSet::from([
@@ -6230,10 +6238,7 @@ solo = { path = ".", features = ["testing"] }
     )
     .unwrap();
 
-    let found: BTreeSet<String> = reports(root, "panic-reachable-from-pub")
-        .into_iter()
-        .map(|d| d.key)
-        .collect();
+    let found: BTreeSet<String> = panic_reports(root).into_iter().map(|d| d.key).collect();
     assert_eq!(found, BTreeSet::from(["solo::first".to_owned()]));
 }
 
@@ -6316,10 +6321,7 @@ fn panic_reach_keys_of(name: &str, src: &str) -> BTreeSet<String> {
     )
     .unwrap();
     fs::write(root.join("src/lib.rs"), src).unwrap();
-    reports(root, "panic-reachable-from-pub")
-        .into_iter()
-        .map(|d| d.key)
-        .collect()
+    panic_reports(root).into_iter().map(|d| d.key).collect()
 }
 
 const TRAIT_CONSTANTS_SRC: &str = r"
@@ -6645,11 +6647,22 @@ pub fn section(key: &str) -> &str {
 }
 "#;
 
-/// An `unwrap` or an `expect` on a lookup in a collection gets the fix for the shape of that
-/// lookup, and a search of a constant table for a constant row the fix to let the compiler find
-/// it; the first item of `split` always exists, so it is no panic.
-#[test]
-fn panic_reachable_lookups_get_a_fix_for_their_shape() {
+const LOOKUPS_BIN_SRC: &str = r#"
+use std::collections::HashMap;
+
+fn main() {
+    let panes: HashMap<&str, u32> = HashMap::from([("explorer", 1)]);
+    let id = std::env::args().nth(1).unwrap_or_default();
+    println!("{}", panes.get(id.as_str()).expect("a container is laid out before use"));
+}
+"#;
+
+/// An `unwrap` or an `expect` on a lookup in a collection is an `unwrap-on-lookup` finding with
+/// the fix for the shape of that lookup, in a binary and in a library function that no public
+/// one reaches as well; `panic-reachable-from-pub` leaves it to that rule unless it runs alone.
+/// A search of a constant table for a constant row gets the fix to let the compiler find it;
+/// the first item of `split` always exists, so it is no panic.
+fn lookups_workspace() -> PathBuf {
     let root = workspace("prec_clock", None);
     fs::remove_dir_all(root.join("tests")).unwrap();
     fs::write(
@@ -6657,10 +6670,33 @@ fn panic_reachable_lookups_get_a_fix_for_their_shape() {
         "[package]\nname = \"lookups\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )
     .unwrap();
-    fs::write(root.join("src/lib.rs"), LOOKUPS_SRC).unwrap();
-    let found = reports(root, "panic-reachable-from-pub");
+    fs::write(
+        root.join("src/lib.rs"),
+        format!(
+            "{LOOKUPS_SRC}\nfn unreached(names: &[u32]) -> u32 {{ *names.first().unwrap() }}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("src/main.rs"), LOOKUPS_BIN_SRC).unwrap();
+    root
+}
+
+#[test]
+fn unwrap_on_lookup_gets_a_fix_for_its_shape() {
+    let all = diagnostics(lookups_workspace());
+    let found: Vec<korsai::Diagnostic> = all
+        .iter()
+        .filter(|d| d.lint == korsai::Lint::UnwrapOnLookup)
+        .cloned()
+        .collect();
     let keys: BTreeSet<&str> = found.iter().map(|d| d.key.as_str()).collect();
     assert!(!keys.contains("lookups::section"), "{keys:?}");
+    let reachable: BTreeSet<&str> = all
+        .iter()
+        .filter(|d| d.lint == korsai::Lint::PanicReachableFromPub)
+        .map(|d| d.key.as_str())
+        .collect();
+    assert_eq!(reachable, BTreeSet::from(["lookups::heads"]));
     for (key, evidence, fix) in [
         (
             "lookups::Cursors::primary",
@@ -6702,6 +6738,16 @@ fn panic_reachable_lookups_get_a_fix_for_their_shape() {
             "`Iterator::max` finds nothing",
             "instead of searching again",
         ),
+        (
+            "lookups::unreached",
+            "`slice::first` finds the collection empty",
+            "NonEmpty",
+        ),
+        (
+            "lookups::main",
+            "`HashMap::get` finds nothing for the key",
+            "other code puts this key in",
+        ),
     ] {
         let diagnostic = report(&found, key);
         assert!(
@@ -6713,16 +6759,39 @@ fn panic_reachable_lookups_get_a_fix_for_their_shape() {
             diagnostic.evidence
         );
         assert!(diagnostic.fix.contains(fix), "{key}: {}", diagnostic.fix);
-        assert!(
-            !diagnostic.fix.contains("let a type carry"),
-            "{key}: {}",
-            diagnostic.fix
-        );
     }
+    assert!(
+        report(&found, "lookups::Cursors::primary")
+            .evidence
+            .contains(&"`lookups::Cursors::primary` is public API".to_owned())
+    );
+    assert_eq!(found.len(), 10, "{keys:?}");
     // `next` on an iterator the code keeps is a step of a walk, not the end of a collection.
-    let walk = report(&found, "lookups::heads");
+    let walk = all
+        .iter()
+        .find(|d| d.lint == korsai::Lint::PanicReachableFromPub && d.key == "lookups::heads")
+        .unwrap();
     assert!(walk.fix.contains("let a type carry"), "{}", walk.fix);
-    assert!(!walk.fix.contains("NonEmpty"), "{}", walk.fix);
+}
+
+/// Alone, `panic-reachable-from-pub` reports the lookups that the public API reaches, with the
+/// fix for their shape.
+#[test]
+fn panic_reachable_reports_lookups_when_it_runs_alone() {
+    let alone = run(&Configuration {
+        root: lookups_workspace(),
+        only: vec![korsai::Lint::PanicReachableFromPub],
+        ..Configuration::default()
+    })
+    .unwrap();
+    let reached: BTreeSet<&str> = alone.iter().map(|d| d.key.as_str()).collect();
+    assert!(reached.contains("lookups::Docs::reopen"), "{reached:?}");
+    assert!(!reached.contains("lookups::unreached"), "{reached:?}");
+    assert!(
+        report(&alone, "lookups::Docs::reopen")
+            .fix
+            .contains("entry(key).or_insert(..)")
+    );
 }
 
 const ARITHMETIC_BOUNDS_SRC: &str = r"

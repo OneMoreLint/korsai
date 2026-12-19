@@ -32,8 +32,8 @@ Rule selection:
                  synonym-function, shim-reexport, pub-without-workspace-user,
                  dependency-for-one-item, bool-literal-argument,
                  tuple-return-indexed, forwarding-wrapper,
-                 panic-reachable-from-pub, single-instantiation-generic,
-                 untyped-json
+                 panic-reachable-from-pub, unwrap-on-lookup,
+                 single-instantiation-generic, untyped-json
 
   [workspace.metadata.korsai] in the root Cargo.toml sets the same choices;
   flags override it.

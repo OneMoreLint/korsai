@@ -2,6 +2,9 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 mod locks;
+mod lookups;
+
+pub use lookups::check as check_lookups;
 
 use super::report::{
     Site, counted, is_production_fn, is_production_node, item_display, legit, production_callees,
@@ -76,10 +79,15 @@ enum Subject<'p> {
     Macro(&'p str),
 }
 
-pub fn check(program: &Program, options: &PanicReachableOptions) -> Vec<Diagnostic> {
+/// `lookups_elsewhere`: `unwrap-on-lookup` runs too and reports the `unwrap`s of lookups.
+pub fn check(
+    program: &Program,
+    options: &PanicReachableOptions,
+    lookups_elsewhere: bool,
+) -> Vec<Diagnostic> {
     let mut kept: Vec<&PanicSite> = Vec::new();
     for site in &program.panic_sites {
-        if is_ignored(site, options) {
+        if is_ignored(site, options) || lookups_elsewhere && lookups::is_lookup(site) {
             continue;
         }
         let Some(file) = program.file(site.file) else {
@@ -374,6 +382,19 @@ const KEY_SEEN_FIX: &str = "use what the first call on the collection returned i
 /// How to handle a key that other code puts in.
 const KEY_FIX: &str = "other code puts this key in, and nothing ties the two together: handle a missing key here (`let Some(value) = .. else { return .. }`, or show nothing the way the caller expects), or keep the value with what holds the key (in one struct, or pass the value instead of the key) so the two cannot drift apart";
 
+/// How to hold the value of a lookup of `kind` without an `Option` to unwrap.
+fn lookup_fix(kind: LookupKind) -> &'static str {
+    match kind {
+        LookupKind::End => END_FIX,
+        LookupKind::Endless => ENDLESS_FIX,
+        LookupKind::Table => TABLE_FIX,
+        LookupKind::ConstTable => CONST_TABLE_FIX,
+        LookupKind::Search => SEARCH_FIX,
+        LookupKind::KeySeen => KEY_SEEN_FIX,
+        LookupKind::Key => KEY_FIX,
+    }
+}
+
 /// How to let the compiler compute a value that only `const fn`s build from constants.
 const CONST_FIX: &str = "compute the constant input where the compiler checks it: move the expression into a named `const` item, which `cargo check` evaluates, or wrap it in `const { .. }`, which the build evaluates (`Option::unwrap` and `Option::expect` run there since Rust 1.83: `const { NonZeroUsize::new(20).unwrap() }`, and `NonZeroU32::MIN` is the one); a value that cannot be built then stops the build instead of the program";
 
@@ -465,15 +486,6 @@ fn fix(subject: &str, root: &str, found: &[&PanicSite], lock_fix: Option<&str>) 
             PanicKind::Poisoned => has_poisoned = true,
         }
     }
-    let lookup_fix = |kind: LookupKind| match kind {
-        LookupKind::End => END_FIX,
-        LookupKind::Endless => ENDLESS_FIX,
-        LookupKind::Table => TABLE_FIX,
-        LookupKind::ConstTable => CONST_TABLE_FIX,
-        LookupKind::Search => SEARCH_FIX,
-        LookupKind::KeySeen => KEY_SEEN_FIX,
-        LookupKind::Key => KEY_FIX,
-    };
     let lookup_fixes: Vec<&str> = lookups.iter().map(|&kind| lookup_fix(kind)).collect();
     let can_fail = has_index
         || has_type

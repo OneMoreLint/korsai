@@ -230,6 +230,9 @@ rules! {
     PanicReachableFromPub => "panic-reachable-from-pub", Architecture, ERRORS,
         "Panics (`unwrap`, `expect`, indexing, `panic!`, `assert!`, panicking std calls) that a function a library exports reaches through workspace calls.",
         "make the panic impossible by the shape of the code (iterate instead of indexing, take slices apart, `match` instead of `unwrap`, a type that holds only valid values), or return the failure as an `Option` or a `Result` up to the public function where real input can fail it";
+    UnwrapOnLookup => "unwrap-on-lookup", Architecture, ERRORS,
+        "`unwrap` and `expect` on what a lookup in a collection returns (`get`, `first`, `last`, `pop`, `find`, `position`, `max`), in libraries and binaries.",
+        "hold the value in a shape the compiler checks: a type that is never empty, the `&mut` that `entry` returns, a `match` over an enum instead of a table, a `loop` that `break`s with the value, the item that the first search found; or handle the missing item";
     SingleInstantiationGeneric => "single-instantiation-generic", Architecture, HOLLOW,
         "Type parameters that production code fills with one concrete type only, directly or through other generics; `PhantomData`, marker types, and `()` or `!` for a type's parameter do not count.",
         "replace the parameter with the one type and delete it, or add the second type that needs it";
@@ -274,6 +277,7 @@ impl Lint {
                 | Lint::BoolLiteralArgument
                 | Lint::DuplicateBody
                 | Lint::UntypedJson
+                | Lint::UnwrapOnLookup
         )
     }
 }

@@ -105,8 +105,15 @@ fn collect_tasks(selected: &BTreeSet<Lint>) -> Vec<Task> {
     let has = |lint| selected.contains(&lint);
     if has(Lint::PanicReachableFromPub) {
         tasks.push(Task::Plain(|ctx| {
-            panics::check(ctx.program, &ctx.options.panic_reachable_from_pub)
+            panics::check(
+                ctx.program,
+                &ctx.options.panic_reachable_from_pub,
+                ctx.selected.contains(&Lint::UnwrapOnLookup),
+            )
         }));
+    }
+    if has(Lint::UnwrapOnLookup) {
+        tasks.push(Task::Plain(|ctx| panics::check_lookups(ctx.program)));
     }
     if has(Lint::SingleImplTrait) {
         tasks.push(Task::Plain(|ctx| {
