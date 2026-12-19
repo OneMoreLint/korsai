@@ -6,6 +6,8 @@ All notable changes to `korsai` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-19
+
 ### Added
 
 - `unwrap-on-lookup` (architecture): an `unwrap` or `expect` on what a lookup in a collection returns (`get`, `get_mut`, `remove`, `first`, `last`, `pop`, `max`, `find`, `position`), in libraries and binaries, whether the public API reaches it or not. The fix follows the shape of the lookup, and the evidence names it. `first`, `last`, `pop` or `max` of a collection that is never empty: a type that holds the item outside the list. A search over a range without an end (`(1..).map(..).find(..)`): a `loop` that `break`s with the value. A search in a `const` or `static` table: an enum and a `match`; when constants alone pick the row, a `const` for the row or a `const fn` that finds it while compiling. Another search: carry what the first search found. `get_mut` after `insert` or `contains_key` in the same function: the `&mut` that `entry` returns, or `if let`. A key that other code puts in: handle its absence, or keep the value with what holds the key.
@@ -471,7 +473,8 @@ All notable changes to `korsai` are documented here. The format follows
 - CLI and Cargo subcommand (`korsai check`, `cargo korsai`, `korsai setup`) with `--json`, `--ignore`, `--all-features`, `-F`/`--features`, `--no-default-features`, and `--target`, isolating build artifacts under `target/korsai`.
 - Relocatable standalone release bundles (embedding the pinned `rustc` runtime with no nightly toolchain required on user machines), POSIX one-line installer (`install.sh`), and Homebrew formula automation (`OneMoreLint/homebrew-tap`).
 
-[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.11.0...HEAD
+[unreleased]: https://github.com/PfauLabs/korsai/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/PfauLabs/korsai/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/PfauLabs/korsai/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/PfauLabs/korsai/compare/v0.9.9...v0.10.0
 [0.9.9]: https://github.com/PfauLabs/korsai/compare/v0.9.8...v0.9.9
